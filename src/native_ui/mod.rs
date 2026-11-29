@@ -3,6 +3,7 @@ mod assets;
 mod capture;
 mod chrome;
 mod clips;
+pub(crate) mod editor;
 mod fonts;
 mod overlays;
 pub(crate) mod preferences;

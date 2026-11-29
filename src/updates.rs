@@ -208,6 +208,9 @@ pub fn download(update: &Update, mut progress: impl FnMut(u64)) -> crate::replay
 }
 
 pub fn install(download: Download) -> crate::replay::Result<()> {
+    if crate::instance::editor_is_open() {
+        return Err("Cierra Cut Editor para instalar la actualización.".into());
+    }
     let exe = std::env::current_exe()?;
     let script = r#"
 $ErrorActionPreference='Stop'

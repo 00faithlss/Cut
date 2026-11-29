@@ -15,9 +15,9 @@ use crate::{
     replay::{Result, storage::Frame},
 };
 
-const VIDEO_CLOCK: u32 = 90_000;
-const AUDIO_CLOCK: u32 = 48_000;
-const AAC_BLOCK: u32 = 1024;
+pub const VIDEO_CLOCK: u32 = 90_000;
+pub const AUDIO_CLOCK: u32 = 48_000;
+pub const AAC_BLOCK: u32 = 1024;
 // Múltiplo común de los relojes de video y audio. La librería convierte cada
 // muestra a este reloj por división entera: 1000 acumula segundos de error.
 const MOVIE_CLOCK: u32 = 720_000;
@@ -37,8 +37,124 @@ pub enum Audio {
     Mixed(Option<History>),
 }
 
-fn ticks(time: Duration, timescale: u32) -> u64 {
+pub fn ticks(time: Duration, timescale: u32) -> u64 {
     ((time.as_nanos() * u128::from(timescale) + 500_000_000) / 1_000_000_000) as u64
+}
+
+/// Writes an MP4 piece by piece, with the colour information and track names of Cut.
+pub struct Mux {
+    writer: Mp4Writer<BufWriter<File>>,
+    path: std::path::PathBuf,
+    names: Vec<String>,
+}
+
+impl Mux {
+    pub fn create(
+        path: &Path,
+        file: File,
+        video: &Video,
+        audio: impl Iterator<Item = (String, u16)>,
+    ) -> Result<Self> {
+        let brands = [*b"isom", *b"iso2", *b"avc1", *b"mp41"].map(::mp4::FourCC::from);
+        let mut writer = Mp4Writer::write_start(
+            BufWriter::with_capacity(256 * 1024, file),
+            &Mp4Config {
+                major_brand: brands[0],
+                minor_version: 512,
+                compatible_brands: brands.to_vec(),
+                timescale: MOVIE_CLOCK,
+            },
+        )?;
+        let mut config = TrackConfig::from(AvcConfig {
+            width: video.width.try_into()?,
+            height: video.height.try_into()?,
+            seq_param_set: video.parameters.sps.clone(),
+            pic_param_set: video.parameters.pps.clone(),
+        });
+        config.timescale = VIDEO_CLOCK;
+        writer.add_track(&config)?;
+        let mut names = Vec::new();
+        for (name, channels) in audio {
+            let mut config = TrackConfig::from(AacConfig {
+                bitrate: if channels == 1 { 96_000 } else { 128_000 },
+                chan_conf: if channels == 1 {
+                    ChannelConfig::Mono
+                } else {
+                    ChannelConfig::Stereo
+                },
+                ..Default::default()
+            });
+            config.timescale = AUDIO_CLOCK;
+            writer.add_track(&config)?;
+            names.push(name);
+        }
+        Ok(Self {
+            writer,
+            path: path.to_path_buf(),
+            names,
+        })
+    }
+
+    /// One picture, already length-prefixed. Times in `VIDEO_CLOCK` ticks.
+    pub fn video(&mut self, start: u64, duration: u64, key: bool, bytes: Vec<u8>) -> Result<()> {
+        if bytes.is_empty() {
+            return Err("Paquete H.264 sin datos.".into());
+        }
+        self.writer.write_sample(
+            1,
+            &Mp4Sample {
+                start_time: start,
+                duration: duration.max(1).try_into()?,
+                rendering_offset: 0,
+                is_sync: key,
+                bytes: Bytes::from(bytes),
+            },
+        )?;
+        Ok(())
+    }
+
+    /// One AAC block of 1024 samples; `None` writes silence.
+    pub fn audio(
+        &mut self,
+        track: usize,
+        block: u64,
+        channels: u16,
+        data: Option<&[u8]>,
+    ) -> Result<()> {
+        let silence = if channels == 1 {
+            SILENCE_MONO
+        } else {
+            SILENCE_STEREO
+        };
+        self.writer.write_sample(
+            (track + 2).try_into()?,
+            &Mp4Sample {
+                start_time: block * u64::from(AAC_BLOCK),
+                duration: AAC_BLOCK,
+                rendering_offset: 0,
+                is_sync: true,
+                bytes: data.map_or_else(|| Bytes::from_static(silence), Bytes::copy_from_slice),
+            },
+        )?;
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> Result<()> {
+        self.writer.write_end()?;
+        self.writer.into_writer().flush()?;
+        label_audio_tracks(&self.path, self.names.iter().map(String::as_str))?;
+        Ok(())
+    }
+}
+
+/// Annex B (start codes) to length-prefixed units.
+pub fn length_prefixed(packet: &[u8]) -> Result<Vec<u8>> {
+    let mut avcc = Vec::with_capacity(packet.len());
+    for nalu in crate::annex_b::units(packet).filter(|nalu| !nalu.is_empty()) {
+        avcc.extend_from_slice(&u32::try_from(nalu.len())?.to_be_bytes());
+        avcc.extend_from_slice(nalu);
+    }
+    Ok(avcc)
 }
 
 pub fn write(
@@ -85,38 +201,12 @@ pub fn write(
         }
     };
 
-    let brands = [*b"isom", *b"iso2", *b"avc1", *b"mp41"].map(::mp4::FourCC::from);
-    let mut mux = Mp4Writer::write_start(
-        BufWriter::with_capacity(256 * 1024, file),
-        &Mp4Config {
-            major_brand: brands[0],
-            minor_version: 512,
-            compatible_brands: brands.to_vec(),
-            timescale: MOVIE_CLOCK,
-        },
+    let mut mux = Mux::create(
+        path,
+        file,
+        video,
+        tracks.iter().map(|t| (t.name.clone(), t.channels)),
     )?;
-    let mut config = TrackConfig::from(AvcConfig {
-        width: video.width.try_into()?,
-        height: video.height.try_into()?,
-        seq_param_set: video.parameters.sps.clone(),
-        pic_param_set: video.parameters.pps.clone(),
-    });
-    config.timescale = VIDEO_CLOCK;
-    mux.add_track(&config)?;
-    for track in &tracks {
-        let mut config = TrackConfig::from(AacConfig {
-            bitrate: if track.channels == 1 { 96_000 } else { 128_000 },
-            chan_conf: if track.channels == 1 {
-                ChannelConfig::Mono
-            } else {
-                ChannelConfig::Stereo
-            },
-            ..Default::default()
-        });
-        config.timescale = AUDIO_CLOCK;
-        mux.add_track(&config)?;
-    }
-
     let mut audio = tracks
         .iter()
         .map(|track| AudioSamples::new(track, origin))
@@ -134,44 +224,24 @@ pub fn write(
         let duration = ticks(next.saturating_sub(origin), VIDEO_CLOCK)
             .saturating_sub(start)
             .max(1);
-        let packet = frame.bytes();
-        let mut avcc = Vec::with_capacity(packet.len());
-        for nalu in crate::annex_b::units(packet).filter(|nalu| !nalu.is_empty()) {
-            avcc.extend_from_slice(&u32::try_from(nalu.len())?.to_be_bytes());
-            avcc.extend_from_slice(nalu);
-        }
-        if avcc.is_empty() {
-            return Err("Paquete H.264 sin datos.".into());
-        }
-        mux.write_sample(
-            1,
-            &Mp4Sample {
-                start_time: start,
-                duration: duration.try_into()?,
-                rendering_offset: 0,
-                is_sync: frame.is_keyframe,
-                bytes: Bytes::from(avcc),
-            },
-        )?;
+        let packet = length_prefixed(frame.bytes())?;
+        mux.video(start, duration, frame.is_keyframe, packet)?;
     }
     while block < blocks {
         write_audio_block(&mut mux, &mut audio, block)?;
         block += 1;
     }
-    mux.write_end()?;
-    mux.into_writer().flush()?;
-    label_audio_tracks(path, tracks.iter().map(|track| track.name.as_str()))?;
-    Ok(())
+    mux.finish()
 }
 
-struct AudioSamples<'a> {
+pub struct AudioSamples<'a> {
     packets: Vec<(u64, &'a [u8])>,
     position: usize,
-    silence: &'static [u8],
+    channels: u16,
 }
 
 impl<'a> AudioSamples<'a> {
-    fn new(track: &'a History, origin: Duration) -> Self {
+    pub fn new(track: &'a History, origin: Duration) -> Self {
         let mut packets: Vec<_> = track
             .packets
             .iter()
@@ -186,15 +256,11 @@ impl<'a> AudioSamples<'a> {
         Self {
             packets,
             position: 0,
-            silence: if track.channels == 1 {
-                SILENCE_MONO
-            } else {
-                SILENCE_STEREO
-            },
+            channels: track.channels,
         }
     }
 
-    fn sample(&mut self, index: u64) -> Mp4Sample {
+    pub fn sample(&mut self, index: u64) -> Option<&'a [u8]> {
         while self
             .packets
             .get(self.position)
@@ -202,30 +268,20 @@ impl<'a> AudioSamples<'a> {
         {
             self.position += 1;
         }
-        let bytes = match self.packets.get(self.position) {
+        match self.packets.get(self.position) {
             Some(&(block, data)) if block == index => {
                 self.position += 1;
-                Bytes::copy_from_slice(data)
+                Some(data)
             }
-            _ => Bytes::from_static(self.silence),
-        };
-        Mp4Sample {
-            start_time: index * u64::from(AAC_BLOCK),
-            duration: AAC_BLOCK,
-            rendering_offset: 0,
-            is_sync: true,
-            bytes,
+            _ => None,
         }
     }
 }
 
-fn write_audio_block<W: Write + Seek>(
-    mux: &mut Mp4Writer<W>,
-    tracks: &mut [AudioSamples<'_>],
-    block: u64,
-) -> Result<()> {
+fn write_audio_block(mux: &mut Mux, tracks: &mut [AudioSamples<'_>], block: u64) -> Result<()> {
     for (index, track) in tracks.iter_mut().enumerate() {
-        mux.write_sample((index + 2).try_into()?, &track.sample(block))?;
+        let data = track.sample(block);
+        mux.audio(index, block, track.channels, data)?;
     }
     Ok(())
 }

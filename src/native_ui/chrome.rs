@@ -191,6 +191,7 @@ impl Studio {
 
     pub(super) fn rail(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
         let paused = self.prefs.paused;
+        let light = th.light;
         let hover_bg = th.hover;
         let hover_fg = th.text;
         let muted = th.muted;
@@ -204,6 +205,40 @@ impl Studio {
             .py(px(22.))
             .child(self.nav_item(th, "nav-capture", Tab::Capture, "Captura", "wave", cx))
             .child(self.nav_item(th, "nav-clips", Tab::Clips, "Clips", "film", cx))
+            .child(
+                div()
+                    .id("nav-editor")
+                    .tab_stop(true)
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(7.))
+                    .w(px(70.))
+                    .h(px(68.))
+                    .rounded(px(16.))
+                    .cursor_pointer()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(muted)
+                    .bg(hexa(th.bg, 0.85))
+                    .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(9.))
+                            .right(px(11.))
+                            .child(icon("external", 12., muted)),
+                    )
+                    .child(icon("scissors", 22., muted))
+                    .child("Editor")
+                    .on_click(cx.listener(move |this, _, _, _| {
+                        if let Err(error) = super::editor::launch(light, &this.state.directory) {
+                            this.controller.notice(error.to_string());
+                        }
+                    })),
+            )
             .child(self.nav_item(th, "nav-settings", Tab::Settings, "Ajustes", "sliders", cx))
             .child(div().flex_1())
             .child(

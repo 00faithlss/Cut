@@ -289,6 +289,68 @@ impl Encoder {
         Ok(())
     }
 
+    /// Hardware encoder, or the one of Windows at the same size and at most 30 FPS.
+    pub fn open_any(device: &ID3D11Device, mut config: VideoConfig) -> Result<(Self, VideoConfig)> {
+        match Self::new(device, config) {
+            Ok(encoder) => Ok((encoder, config)),
+            Err(hardware) => {
+                config.fps = config.fps.min(30);
+                config.keyframe_interval = config.fps;
+                let encoder = Self::software(device, config).map_err(|error| {
+                    format!("No se pudo abrir el codificador: {hardware}; {error}")
+                })?;
+                Ok((encoder, config))
+            }
+        }
+    }
+
+    pub fn software(device: &ID3D11Device, config: VideoConfig) -> Result<Self> {
+        unsafe {
+            MEDIA_FOUNDATION
+                .get_or_init(|| MFStartup(MF_VERSION, MFSTARTUP_FULL))
+                .clone()?;
+            Self::open_software(device, config)
+        }
+    }
+
+    /// Wait for every picture still inside the encoder.
+    pub fn drain(&mut self, packets: &mut Vec<EncodedSample>) -> Result<()> {
+        unsafe {
+            self.transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0)?;
+            self.transform
+                .ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)?;
+            let Some(events) = self.events.clone() else {
+                loop {
+                    let before = packets.len();
+                    self.read_packet(packets)?;
+                    if packets.len() == before {
+                        return Ok(());
+                    }
+                }
+            };
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                match events.GetEvent(MF_EVENT_FLAG_NO_WAIT) {
+                    Ok(event) => {
+                        event.GetStatus()?.ok()?;
+                        let kind = event.GetType()?;
+                        if kind == METransformHaveOutput.0 as u32 {
+                            self.read_packet(packets)?;
+                        } else if kind == METransformDrainComplete.0 as u32 {
+                            return Ok(());
+                        }
+                    }
+                    Err(error) if error.code() == MF_E_NO_EVENTS_AVAILABLE => {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Err("El codificador no terminó a tiempo.".into())
+        }
+    }
+
     pub fn poll(&mut self, packets: &mut Vec<EncodedSample>) -> Result<()> {
         unsafe {
             if self.software.is_some() {

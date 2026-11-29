@@ -28,7 +28,7 @@ fn name_at(game: Option<&str>, date: SYSTEMTIME) -> String {
     }
 }
 
-fn safe_game_name(title: &str) -> String {
+pub fn safe_game_name(title: &str) -> String {
     let clean: String = title
         .trim()
         .chars()

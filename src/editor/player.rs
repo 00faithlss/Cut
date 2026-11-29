@@ -1,0 +1,402 @@
+//! Preview of the edit: decoded pictures, thumbnails and sound, each on its own thread.
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+
+use wasapi::{DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
+use windows::Win32::Graphics::Direct3D11::ID3D11Device;
+
+use super::{
+    audio::{Bank, RATE},
+    clip::Clip,
+    compose::{Compositor, View},
+    model::Edit,
+    video::{self, Picture, Reader},
+};
+use crate::replay::Result;
+
+/// A picture in BGRA, as GPUI wants it.
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,
+}
+
+/// What a thread has to draw.
+#[derive(Clone, PartialEq)]
+pub struct Shot {
+    pub path: PathBuf,
+    pub time: f64,
+    pub view: View,
+    pub size: (u32, u32),
+}
+
+/// One box for the newest request: older ones that nobody started are dropped.
+struct Latest<T> {
+    value: Mutex<(Option<T>, bool)>,
+    wake: Condvar,
+}
+
+impl<T> Latest<T> {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            value: Mutex::new((None, false)),
+            wake: Condvar::new(),
+        })
+    }
+
+    fn set(&self, value: T) {
+        self.value.lock().unwrap().0 = Some(value);
+        self.wake.notify_one();
+    }
+
+    fn close(&self) {
+        self.value.lock().unwrap().1 = true;
+        self.wake.notify_one();
+    }
+
+    fn pending(&self) -> bool {
+        let held = self.value.lock().unwrap();
+        held.0.is_some() || held.1
+    }
+
+    fn wait(&self) -> Option<T> {
+        let mut held = self.value.lock().unwrap();
+        loop {
+            if held.1 {
+                return None;
+            }
+            if let Some(value) = held.0.take() {
+                return Some(value);
+            }
+            held = self.wake.wait(held).unwrap();
+        }
+    }
+}
+
+/// Decodes one file and stays near the last position.
+struct Source {
+    path: PathBuf,
+    reader: Reader,
+    current: Option<Picture>,
+    next: Option<Picture>,
+}
+
+impl Source {
+    /// Leave `current` on the picture shown at `time`.
+    fn go(&mut self, time: f64) -> Result<()> {
+        let near = self
+            .current
+            .as_ref()
+            .is_some_and(|p| time >= p.time - 1e-4 && time < p.time + 0.6);
+        if !near {
+            self.reader.seek(time)?;
+            self.current = self.reader.read()?;
+            self.next = self.reader.read()?;
+        }
+        while self.next.as_ref().is_some_and(|p| p.time <= time + 1e-4) {
+            self.current = self.next.take();
+            self.next = self.reader.read()?;
+        }
+        Ok(())
+    }
+}
+
+struct Painter {
+    device: ID3D11Device,
+    compositor: Compositor,
+    source: Option<Source>,
+}
+
+impl Painter {
+    fn new() -> Result<Self> {
+        let device = video::device()?;
+        Ok(Self {
+            compositor: Compositor::new(&device)?,
+            device,
+            source: None,
+        })
+    }
+
+    fn paint(&mut self, shot: &Shot) -> Result<Image> {
+        let result = self.draw(shot);
+        if result.is_err() {
+            self.source = None;
+        }
+        result
+    }
+
+    fn draw(&mut self, shot: &Shot) -> Result<Image> {
+        if self.source.as_ref().is_none_or(|s| s.path != shot.path) {
+            self.source = None;
+            self.source = Some(Source {
+                path: shot.path.clone(),
+                reader: Reader::open(&shot.path, &self.device)?,
+                current: None,
+                next: None,
+            });
+        }
+        let source = self.source.as_mut().ok_or("No hay video.")?;
+        source.go(shot.time)?;
+        let picture = source
+            .current
+            .as_ref()
+            .ok_or("No se pudo leer el fotograma.")?;
+        self.compositor.draw(
+            source.reader.upload(picture)?,
+            source.reader.coded,
+            source.reader.size,
+            &shot.view,
+            shot.size,
+        )?;
+        let (width, height, data) = self.compositor.pixels()?;
+        Ok(Image {
+            width,
+            height,
+            data,
+        })
+    }
+}
+
+/// The preview: draws the newest shot.
+pub struct Screen(Arc<Latest<Shot>>);
+
+impl Screen {
+    pub fn new(ready: impl Fn(Shot, Result<Image>) + Send + 'static) -> Self {
+        let latest = Latest::<Shot>::new();
+        let inbox = latest.clone();
+        std::thread::spawn(move || {
+            let Ok(_com) = crate::com::Mta::enter() else {
+                return;
+            };
+            let mut painter = None;
+            while let Some(shot) = inbox.wait() {
+                let image = (|| {
+                    if painter.is_none() {
+                        painter = Some(Painter::new()?);
+                    }
+                    painter.as_mut().ok_or("Sin video.")?.paint(&shot)
+                })();
+                ready(shot, image);
+            }
+        });
+        Self(latest)
+    }
+
+    pub fn show(&self, shot: Shot) {
+        self.0.set(shot);
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+pub const THUMB_WIDTH: u32 = 142;
+
+/// Frames of the timeline: draws the ones in sight and forgets the previous request.
+pub struct Thumbs(Arc<Latest<Vec<Shot>>>);
+
+impl Thumbs {
+    pub fn new(ready: impl Fn(Shot, Result<Image>) + Send + 'static) -> Self {
+        let latest = Latest::<Vec<Shot>>::new();
+        let inbox = latest.clone();
+        std::thread::spawn(move || {
+            let Ok(_com) = crate::com::Mta::enter() else {
+                return;
+            };
+            let Ok(mut painter) = Painter::new() else {
+                return;
+            };
+            while let Some(shots) = inbox.wait() {
+                for shot in shots {
+                    let image = painter.paint(&shot);
+                    ready(shot, image);
+                    if inbox.pending() {
+                        break;
+                    }
+                }
+            }
+        });
+        Self(latest)
+    }
+
+    pub fn want(&self, shots: Vec<Shot>) {
+        self.0.set(shots);
+    }
+}
+
+impl Drop for Thumbs {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+/// What has to be heard: the edit from `at`, which sounds at the instant `since`.
+#[derive(Clone)]
+pub struct Play {
+    pub clip: Arc<Clip>,
+    pub sources: Vec<Arc<Clip>>,
+    pub edit: Edit,
+    pub solo: Option<usize>,
+    pub at: f64,
+    pub speed: f64,
+    pub since: Instant,
+}
+
+impl Play {
+    /// Timeline time that should be sounding now.
+    pub fn now(&self) -> f64 {
+        self.at + self.since.elapsed().as_secs_f64() * self.speed
+    }
+
+    /// Whether `other` can use the decoders already open.
+    fn same_lanes(&self, other: &Self) -> bool {
+        let (a, b) = (&self.edit.tracks, &other.edit.tracks);
+        Arc::ptr_eq(&self.clip, &other.clip)
+            && a.len() == b.len()
+            && a.iter().zip(b).all(|(a, b)| a.origin == b.origin)
+    }
+}
+
+pub struct Sound {
+    orders: mpsc::Sender<Option<Play>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Sound {
+    pub fn new() -> Self {
+        let (orders, inbox) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let ended = stop.clone();
+        std::thread::spawn(move || {
+            if let Ok(_com) = crate::com::Mta::enter() {
+                speaker(&inbox, &ended);
+            }
+        });
+        Self { orders, stop }
+    }
+
+    /// `None` goes silent.
+    pub fn play(&self, play: Option<Play>) {
+        let _ = self.orders.send(play);
+    }
+}
+
+impl Drop for Sound {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.orders.send(None);
+    }
+}
+
+fn speaker(inbox: &mpsc::Receiver<Option<Play>>, stop: &AtomicBool) {
+    let mut open: Option<(Play, Bank)> = None;
+    let mut order = None;
+    while !stop.load(Ordering::Relaxed) {
+        let Some(play) = order.take() else {
+            match inbox.recv() {
+                Ok(next) => order = next,
+                Err(_) => return,
+            }
+            continue;
+        };
+        let mut bank = match open.take() {
+            Some((known, bank)) if known.same_lanes(&play) => bank,
+            _ => Bank::open(&play.clip, &play.sources, &play.edit),
+        };
+        // Sin salida de sonido, la vista previa sigue en silencio.
+        order = sound(&play, &mut bank, inbox, stop).unwrap_or(None);
+        open = Some((play, bank));
+    }
+}
+
+/// Plays until another order arrives and returns it.
+fn sound(
+    play: &Play,
+    bank: &mut Bank,
+    inbox: &mpsc::Receiver<Option<Play>>,
+    stop: &AtomicBool,
+) -> Result<Option<Play>> {
+    let mut client = DeviceEnumerator::new()?
+        .get_default_device(Direction::Render)?
+        .get_iaudioclient()?;
+    client.initialize_client(
+        &WaveFormat::new(32, 32, SampleType::Float, RATE as usize, 2, None),
+        Direction::Render,
+        StreamMode::PollingShared {
+            autoconvert: true,
+            buffer_duration_hns: 1_000_000,
+        },
+        None,
+    )?;
+    let render = client.get_audiorenderclient()?;
+    let step = play.speed / f64::from(RATE);
+    let end = play.edit.span().1;
+    // Lo que tardó en abrirse la salida ya pasó en pantalla.
+    let mut at = play.now();
+    let mut queue = VecDeque::new();
+    let mut block = vec![[0f32; 2]; 960];
+    let mut started = false;
+    loop {
+        match inbox.try_recv() {
+            Ok(next) => {
+                let _ = client.stop_stream();
+                return Ok(next);
+            }
+            Err(mpsc::TryRecvError::Disconnected) => return Ok(None),
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let space = client.get_available_space_in_frames()? as usize;
+        while queue.len() / 8 < space {
+            let mixed = at < end
+                && bank
+                    .mix(&play.edit, play.solo, at, step, &mut block)
+                    .is_ok();
+            if !mixed {
+                block.fill([0.; 2]);
+            }
+            for sample in block.iter().flatten() {
+                queue.extend(sample.clamp(-1., 1.).to_le_bytes());
+            }
+            at += step * block.len() as f64;
+        }
+        if space > 0 {
+            render.write_to_device_from_deque(space, &mut queue, None)?;
+        }
+        if !started {
+            client.start_stream()?;
+            started = true;
+        }
+        std::thread::sleep(Duration::from_millis(8));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn solo_queda_el_ultimo_pedido() {
+        let latest = Latest::new();
+        latest.set(1);
+        latest.set(2);
+        assert!(latest.pending());
+        assert_eq!(latest.wait(), Some(2));
+        assert!(!latest.pending());
+        latest.close();
+        assert_eq!(latest.wait(), None);
+    }
+}

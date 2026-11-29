@@ -1,0 +1,903 @@
+//! The export dialog and the question before losing changes.
+use super::super::{
+    theme::{self, hex, hexa, px},
+    widgets::icon,
+};
+use super::parts::*;
+use super::preview::{ratio_key, ratio_name, ratio_size};
+use super::smooth::Pane;
+use super::{Editor, Leave, Status};
+use crate::editor::{
+    job,
+    model::{self, AudioOut, BITRATES, FPS, Fit, Lane, MAX_MB, Preset, RES},
+    shell,
+};
+use gpui::{prelude::*, *};
+use windows::Win32::Foundation::HWND;
+
+const PRESETS: [(Preset, &str, &str); 3] = [
+    (
+        Preset::Original,
+        "Sin pérdida",
+        "Igual que el original. Se exporta en segundos.",
+    ),
+    (
+        Preset::Light,
+        "Liviano",
+        "No pasa del tamaño que elijas. Ideal para Discord.",
+    ),
+    (
+        Preset::Social,
+        "Vertical para redes",
+        "9:16 recortado a 1080 × 1920 para TikTok y Shorts.",
+    ),
+];
+
+impl Editor {
+    fn scrim(&self, id: &'static str) -> Stateful<Div> {
+        div()
+            .id(id)
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(24.))
+            .bg(self.th.modal_scrim)
+            .occlude()
+    }
+
+    fn sheet(&self, width: f32) -> Div {
+        let th = self.th;
+        div()
+            .flex()
+            .flex_col()
+            .w(px(width))
+            .max_h_full()
+            .rounded(px(26.))
+            .bg(hex(if th.light { 0xFFFFFF } else { 0x131312 }))
+            .border_1()
+            .border_color(th.ghost_border)
+            .shadow(shadow())
+    }
+
+    fn close_button(&self, id: &'static str) -> Stateful<Div> {
+        ghost(&self.th, id, 34., 11.)
+            .w(px(34.))
+            .child(icon("x", 15., soft(&self.th)))
+    }
+
+    pub(super) fn confirm_dialog(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let th = self.th;
+        let Some(confirm) = self.confirm.clone() else {
+            return div().into_any_element();
+        };
+        let busy = confirm.busy;
+        let switch = matches!(confirm.then, Leave::Switch(_));
+        let (title, leave_label) = match (busy, switch) {
+            (true, _) => (
+                "La exportación sigue en curso",
+                "Cancelar exportación y salir",
+            ),
+            (_, true) => ("¿Abrir otro clip sin exportar?", "Cambiar sin exportar"),
+            _ => ("¿Salir sin exportar?", "Salir sin exportar"),
+        };
+        let body = if busy {
+            "Si sales ahora se cancela y el archivo no se guarda. Faltan unos segundos.".to_owned()
+        } else {
+            format!(
+                "Tus cortes y ajustes no se guardan en el clip original: solo existen en el archivo que exportas. Si {} ahora, se pierden.",
+                if switch { "cambias de clip" } else { "sales" }
+            )
+        };
+        let changes = self.open.as_ref().map(|o| o.changes()).unwrap_or_default();
+        let name = self
+            .open
+            .as_ref()
+            .map_or(String::new(), |o| o.clip.file_name());
+        let then = confirm.then.clone();
+        let later = confirm.then;
+        let stay = |this: &mut Self, cx: &mut Context<Self>| {
+            this.confirm = None;
+            cx.notify();
+        };
+        self.scrim("ed-confirm")
+            .child(
+                self.sheet(540.)
+                    .p(px(28.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .justify_between()
+                            .child(badge(&th, "alert", 46., 14., 22.))
+                            .child(
+                                self.close_button("ed-confirm-x")
+                                    .on_click(cx.listener(move |this, _, _, cx| stay(this, cx))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .mt(px(20.))
+                            .text_size(px(24.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .mt(px(10.))
+                            .text_size(px(13.))
+                            .line_height(relative(1.6))
+                            .text_color(th.secondary)
+                            .child(body),
+                    )
+                    .when(!busy, |d| {
+                        d.child(
+                            div()
+                                .mt(px(18.))
+                                .pb(px(8.))
+                                .rounded(px(16.))
+                                .bg(sunk(&th, 0.3))
+                                .border_1()
+                                .border_color(th.card_border)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap(px(5.))
+                                        .px(px(16.))
+                                        .pt(px(12.))
+                                        .pb(px(6.))
+                                        .text_size(px(12.))
+                                        .text_color(th.muted)
+                                        .child("Cambios sin exportar en")
+                                        .child(
+                                            mono(name, 12., soft(&th))
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .truncate(),
+                                        ),
+                                )
+                                .children(changes.into_iter().map(|text| {
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(10.))
+                                        .px(px(16.))
+                                        .py(px(8.))
+                                        .text_size(px(13.))
+                                        .text_color(soft(&th))
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .w(px(5.))
+                                                .h(px(5.))
+                                                .rounded_full()
+                                                .bg(th.accent),
+                                        )
+                                        .child(div().flex_1().min_w(px(0.)).child(text))
+                                })),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.))
+                            .mt(px(22.))
+                            .child(
+                                ghost(&th, "ed-leave", 46., 14.)
+                                    .px(px(16.))
+                                    .bg(none())
+                                    .border_color(hexa(0xFF8A4C, 0.35))
+                                    .text_color(th.accent_text)
+                                    .text_size(px(13.))
+                                    .child(leave_label)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.leave(then.clone(), cx);
+                                    })),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                ghost(&th, "ed-stay", 46., 14.)
+                                    .px(px(16.))
+                                    .text_size(px(13.))
+                                    .child(if busy { "Esperar" } else { "Seguir editando" })
+                                    .on_click(cx.listener(move |this, _, _, cx| stay(this, cx))),
+                            )
+                            .when(!busy, |d| {
+                                d.child(
+                                    cta(&th, "ed-export-first", 46., 14.)
+                                        .px(px(18.))
+                                        .gap(px(8.))
+                                        .text_size(px(13.))
+                                        .child(icon("upload", 16., th.on_accent))
+                                        .child("Exportar primero")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.confirm = None;
+                                            this.open_export(cx);
+                                            this.after = Some(later.clone());
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(note(&th, "Esc vuelve al editor.").mt(px(16.)).text_center()),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn export_dialog(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let th = self.th;
+        self.probe_copy();
+        let body = match &self.status {
+            Status::Ready => self.export_ready(cx),
+            Status::Exporting(at) => {
+                let at = *at;
+                self.export_running(at, cx)
+            }
+            Status::Done { name, details } => {
+                let (name, details) = (name.clone(), details.clone());
+                self.export_done(name, details, cx)
+            }
+        };
+        self.scrim("ed-export-scrim")
+            .on_key_down(cx.listener(Self::key))
+            .child(
+                self.sheet(620.)
+                    .id("ed-export-sheet")
+                    .overflow_hidden()
+                    .track_scroll(&self.sheet_scroll)
+                    .on_scroll_wheel(cx.listener(|this, event, window, cx| {
+                        this.wheel(Pane::Sheet, event, window, cx);
+                    }))
+                    .p(px(28.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(24.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Exportar recorte"),
+                            )
+                            .child(self.close_button("ed-export-x").on_click(
+                                cx.listener(|this, _, window, cx| this.close_export(window, cx)),
+                            )),
+                    )
+                    .child(body.flex_none()),
+            )
+            .text_color(th.text)
+            .into_any_element()
+    }
+
+    fn row(&self, label: &'static str, content: impl IntoElement) -> Div {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(16.))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(112.))
+                    .text_size(px(13.))
+                    .text_color(self.th.secondary)
+                    .child(label),
+            )
+            .child(div().flex_1().min_w(px(0.)).child(content))
+    }
+
+    fn export_ready(&mut self, cx: &mut Context<Self>) -> Div {
+        let th = self.th;
+        let light = th.light;
+        self.name_field.update(cx, |field, _| field.light = light);
+        let Some(open) = &self.open else { return div() };
+        let settings = open.settings;
+        let recorded = open.clip.recorded;
+        let edit = &open.doc.edit;
+        let total = edit.total();
+        let eff = settings.effective(recorded, total);
+        let framing = open.framing;
+        let (rw, rh) = ratio_size(open, framing.ratio);
+        let ratio = (
+            ratio_key(open, framing.ratio),
+            ratio_name(open, framing.ratio),
+        );
+        let fit = match (framing.changed(), framing.fit) {
+            (false, _) => "sin cambios",
+            (_, Fit::Crop) => "recortado",
+            _ => "completo con franjas",
+        };
+        let dims = open.out_dims();
+        let holes = model::gaps(&edit.video);
+        let fragments = edit.video.len();
+        let added = edit.video.iter().any(|s| s.media.is_some());
+        let lane = |on: bool| {
+            edit.tracks
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.on == on)
+                .map(|(i, _)| open.doc.lane_name(Lane::Audio(i)).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let (included, excluded) = (lane(true), lane(false));
+        let notes = format!(
+            "Original = como se grabó: {}p · {} FPS · {} Mb/s. {}{}",
+            recorded.short(),
+            recorded.fps,
+            model::decimal(recorded.mbps),
+            if included.is_empty() {
+                "Sin audio.".into()
+            } else {
+                format!("Entran: {}.", included.join(", "))
+            },
+            if excluded.is_empty() {
+                String::new()
+            } else {
+                format!(" Silenciadas: {}.", excluded.join(", "))
+            }
+        );
+        let again = settings.reencode(&framing) || !self.copyable;
+        let mut reasons = Vec::new();
+        if settings.preset == Preset::Light {
+            reasons.push("ajusta la calidad al tamaño máximo");
+        } else if settings.res != 0 || settings.fps != 0 || settings.br != 0 {
+            reasons.push("cambiaste la calidad");
+        }
+        if framing.changed() {
+            reasons.push("cambiaste la proporción");
+        }
+        if added {
+            reasons.push("agregaste video al montaje");
+        }
+        let speed = match (again, reasons.is_empty()) {
+            (false, _) => "Todo en Original: el video se copia tal cual, así que se exporta en segundos y sin perder calidad.".to_owned(),
+            (_, true) => "Cut vuelve a codificar el video para respetar los cortes y efectos. Tarda más, y puedes seguir jugando mientras tanto.".into(),
+            _ => format!("Como {}, Cut vuelve a codificar el video. Tarda más, y puedes seguir jugando mientras tanto.", reasons.join(" y ")),
+        };
+        let gap_text = match &holes[..] {
+            [] => None,
+            [gap] => Some(format!(
+                "Queda 1 hueco de {}: se verá en negro.",
+                model::short(gap.len())
+            )),
+            many => Some(format!("Quedan {} huecos: se verán en negro.", many.len())),
+        };
+        let light_note = if eff.low {
+            format!(
+                "El recorte es largo para {} MB y se vería con poca calidad. Prueba un tamaño mayor o acórtalo.",
+                settings.max_mb
+            )
+        } else {
+            format!(
+                "Cut ajusta la calidad para no pasar de {} MB: {} Mb/s · {}p · {} FPS.",
+                settings.max_mb,
+                model::decimal(eff.br),
+                eff.h,
+                eff.fps
+            )
+        };
+
+        let options = |list: &[u32], limit: u32| -> Vec<u32> {
+            std::iter::once(0)
+                .chain(list.iter().copied().filter(|v| *v < limit))
+                .collect()
+        };
+        let res = options(&RES, recorded.short());
+        let fps = options(&FPS, recorded.fps);
+        let br = options(&BITRATES, u32::MAX);
+        let text = |list: &[u32], suffix: &str| -> Vec<SharedString> {
+            list.iter()
+                .map(|v| match v {
+                    0 => "Original".into(),
+                    v => format!("{v}{suffix}").into(),
+                })
+                .collect()
+        };
+        let index = |list: &[u32], value: u32| list.iter().position(|v| *v == value).unwrap_or(0);
+        let group = |id, labels, on, mono| Segments {
+            height: 34.,
+            pad: 4.,
+            mono,
+            ..Segments::new(id, labels, on)
+        };
+        let mut rows = Vec::new();
+        if settings.preset != Preset::Light {
+            let control = group("ed-res", text(&res, "p"), index(&res, settings.res), true);
+            let values = res.clone();
+            let control = self.segments(control, cx, move |this, i, _| {
+                if let Some(open) = &mut this.open {
+                    open.settings.res = values[i];
+                    open.settings.preset = Preset::Custom;
+                }
+            });
+            rows.push(self.row("Resolución", control));
+            let control = group("ed-fps", text(&fps, ""), index(&fps, settings.fps), true);
+            let values = fps.clone();
+            let control = self.segments(control, cx, move |this, i, _| {
+                if let Some(open) = &mut this.open {
+                    open.settings.fps = values[i];
+                    open.settings.preset = Preset::Custom;
+                }
+            });
+            rows.push(self.row("Fotogramas", control));
+            let control = group("ed-br", text(&br, " Mb/s"), index(&br, settings.br), true);
+            let values = br.clone();
+            let control = self.segments(control, cx, move |this, i, _| {
+                if let Some(open) = &mut this.open {
+                    open.settings.br = values[i];
+                    open.settings.preset = Preset::Custom;
+                }
+            });
+            rows.push(self.row("Calidad", control));
+        }
+        let control = group(
+            "ed-audio",
+            vec!["Mezcla en una pista".into(), "Una pista por fuente".into()],
+            usize::from(settings.audio == AudioOut::PerSource),
+            false,
+        );
+        let control = self.segments(control, cx, |this, i, _| {
+            if let Some(open) = &mut this.open {
+                open.settings.audio = if i == 0 {
+                    AudioOut::Mix
+                } else {
+                    AudioOut::PerSource
+                };
+            }
+        });
+        rows.push(self.row("Audio", control));
+        let max = (settings.preset == Preset::Light).then(|| {
+            let control = group(
+                "ed-max",
+                MAX_MB.iter().map(|m| format!("{m} MB").into()).collect(),
+                index(&MAX_MB, settings.max_mb),
+                true,
+            );
+            let control = self.segments(control, cx, |this, i, _| {
+                if let Some(open) = &mut this.open {
+                    open.settings.max_mb = MAX_MB[i];
+                }
+            });
+            div()
+                .mt(px(16.))
+                .child(self.row("Tamaño máximo", control))
+                .child(note(&th, light_note).mt(px(8.)).ml(px(128.)))
+        });
+        let presets: Vec<_> = PRESETS
+            .iter()
+            .enumerate()
+            .map(|(i, &(preset, title, desc))| {
+                let on = settings.preset == preset;
+                let hover = th.hover;
+                div()
+                    .id(("ed-preset", i))
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(4.))
+                    .px(px(14.))
+                    .py(px(12.))
+                    .rounded(px(14.))
+                    .border_1()
+                    .border_color(if on {
+                        hexa(theme::ACCENT, 0.55)
+                    } else {
+                        th.card_border
+                    })
+                    .bg(if on {
+                        hexa(theme::ACCENT, 0.08)
+                    } else {
+                        sunk(&th, 0.25)
+                    })
+                    .when(!on, |d| d.hover(move |s| s.bg(hover)))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(note(&th, desc).line_height(relative(1.4)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_preset(preset, cx)))
+            })
+            .collect();
+        let tile = |label: &'static str, value: String| {
+            div()
+                .flex_1()
+                .px(px(14.))
+                .py(px(12.))
+                .rounded(px(14.))
+                .bg(sunk(&th, 0.3))
+                .border_1()
+                .border_color(th.field_border)
+                .child(div().text_size(px(11.)).text_color(th.muted).child(label))
+                .child(
+                    mono(value, 15., th.text)
+                        .mt(px(4.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .whitespace_nowrap(),
+                )
+        };
+        let label = |text: &'static str| {
+            div()
+                .mt(px(22.))
+                .text_size(px(13.))
+                .text_color(th.secondary)
+                .child(text)
+        };
+        let warn = if again { th.warn_text } else { th.muted };
+        let folder = self.output.to_string_lossy().into_owned();
+        div()
+            .child(label("Nombre del archivo"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(42.))
+                    .mt(px(8.))
+                    .px(px(12.))
+                    .rounded(px(12.))
+                    .bg(sunk(&th, 0.35))
+                    .border_1()
+                    .border_color(th.ghost_border)
+                    .font_family(theme::mono())
+                    .text_size(px(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .child(self.name_field.clone()),
+                    )
+                    .child(div().text_color(th.muted).child(".mp4")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .mt(px(12.))
+                    .child(icon("folder", 16., th.muted))
+                    .child(
+                        mono(folder, 12., soft(&th))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate(),
+                    )
+                    .child(
+                        ghost(&th, "ed-folder", 32., 10.)
+                            .px(px(12.))
+                            .child("Cambiar…")
+                            .on_click(cx.listener(|this, _, _, _| {
+                                job::folder(this.hwnd, this.output.clone(), this.tx.clone());
+                            })),
+                    ),
+            )
+            .child(label("Preparar para"))
+            .child(div().flex().gap(px(8.)).mt(px(8.)).children(presets))
+            .children(max)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.))
+                    .mt(px(20.))
+                    .pt(px(20.))
+                    .border_t_1()
+                    .border_color(th.line)
+                    .child(
+                        self.row(
+                            "Proporción",
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .h(px(42.))
+                                .pl(px(12.))
+                                .pr(px(6.))
+                                .rounded(px(13.))
+                                .bg(sunk(&th, 0.35))
+                                .border_1()
+                                .border_color(th.field_border)
+                                .text_size(px(13.))
+                                .child(shape(&th, rw, rh, 16., false))
+                                .child(
+                                    mono(ratio.0, 13., th.text).font_weight(FontWeight::SEMIBOLD),
+                                )
+                                .child(format!("· {}", ratio.1))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_color(th.muted)
+                                        .child(format!("· {fit}")),
+                                )
+                                .child(
+                                    ghost(&th, "ed-change-ratio", 30., 9.)
+                                        .px(px(10.))
+                                        .child("Cambiar")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.close_export(window, cx);
+                                            this.menu = Some(super::Menu::Ratio);
+                                        })),
+                                ),
+                        ),
+                    )
+                    .children(rows)
+                    .child(note(&th, notes).ml(px(128.))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .mt(px(20.))
+                    .child(tile("Duración", model::clock(total)))
+                    .child(tile("Tamaño estimado", model::size_text(eff.mb)))
+                    .child(tile("Salida MP4", dims)),
+            )
+            .when_some(gap_text, |d, text| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .mt(px(12.))
+                        .px(px(14.))
+                        .py(px(12.))
+                        .rounded(px(14.))
+                        .bg(hexa(theme::ACCENT, 0.08))
+                        .border_1()
+                        .border_color(th.accent_edge)
+                        .child(icon("alert", 15., th.accent))
+                        .child(div().flex_1().min_w(px(0.)).text_size(px(12.)).child(text))
+                        .child(
+                            ghost(&th, "ed-close-gaps", 32., 10.)
+                                .px(px(12.))
+                                .child("Cerrar huecos del video")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.act(cx, |doc| doc.close_all_gaps(Lane::Video));
+                                })),
+                        ),
+                )
+            })
+            .when(holes.is_empty() && fragments > 1, |d| {
+                d.child(
+                    note(
+                        &th,
+                        format!(
+                            "Los {fragments} fragmentos del video van unidos en un solo archivo."
+                        ),
+                    )
+                    .mt(px(12.)),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .mt(px(8.))
+                    .child(icon("info", 15., warn).mt(px(2.)))
+                    .child(note(&th, speed).flex_1().min_w(px(0.)).text_color(warn)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .mt(px(22.))
+                    .child(
+                        ghost(&th, "ed-export-cancel", 46., 14.)
+                            .px(px(18.))
+                            .text_size(px(13.))
+                            .child("Cancelar")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.close_export(window, cx)),
+                            ),
+                    )
+                    .child(
+                        cta(&th, "ed-export-go", 46., 14.)
+                            .px(px(20.))
+                            .text_size(px(14.))
+                            .child(icon("upload", 17., th.on_accent))
+                            .child("Exportar")
+                            .on_click(cx.listener(|this, _, _, cx| this.start_export(cx))),
+                    ),
+            )
+    }
+
+    fn export_running(&self, at: f64, cx: &mut Context<Self>) -> Div {
+        let th = self.th;
+        let lit = (at * 40.).round() as usize;
+        let name = format!("{}.mp4", self.name_field.read(cx).text());
+        let text = self.open.as_ref().map_or(String::new(), |open| {
+            let eff = open
+                .settings
+                .effective(open.clip.recorded, open.doc.edit.total());
+            if open.settings.reencode(&open.framing) || !self.copyable {
+                format!(
+                    "Volviendo a codificar a {} · {} FPS · {} Mb/s. La captura de Cut sigue activa.",
+                    open.out_dims(),
+                    eff.fps,
+                    model::decimal(eff.br)
+                )
+            } else {
+                "Copiando el video sin recodificar. La captura de Cut sigue activa.".into()
+            }
+        });
+        div()
+            .mt(px(24.))
+            .child(mono(name, 12., soft(&th)).truncate())
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .mt(px(18.))
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Exportando…")
+                    .child(mono(
+                        format!("{} %", (at * 100.).round()),
+                        14.,
+                        th.accent_text,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(3.))
+                    .mt(px(12.))
+                    .children((0..40).map(|i| {
+                        div().flex_1().h(px(20.)).rounded(px(2.)).bg(if i >= lit {
+                            th.tile_off
+                        } else if i < 24 {
+                            hex(0xFF8A4C)
+                        } else {
+                            th.accent
+                        })
+                    })),
+            )
+            .child(note(&th, text).mt(px(14.)))
+            .child(
+                div().flex().justify_end().mt(px(20.)).child(
+                    ghost(&th, "ed-stop", 42., 13.)
+                        .px(px(16.))
+                        .text_size(px(13.))
+                        .child("Cancelar exportación")
+                        .on_click(cx.listener(|this, _, _, _| this.cancel_export())),
+                ),
+            )
+    }
+
+    fn export_done(&self, name: String, details: String, cx: &mut Context<Self>) -> Div {
+        let th = self.th;
+        let total = self.open.as_ref().map_or(0., |open| open.doc.edit.total());
+        let copied = self.copied;
+        let main = match &self.after {
+            Some(Leave::Switch(_)) => "Abrir el otro clip",
+            Some(Leave::Close) => "Cerrar el editor",
+            None => "Seguir editando",
+        };
+        div()
+            .mt(px(24.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(32.))
+                            .h(px(32.))
+                            .rounded_full()
+                            .bg(th.accent)
+                            .child(icon("check", 17., th.on_accent)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Recorte guardado"),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(14.))
+                    .px(px(16.))
+                    .py(px(14.))
+                    .rounded(px(14.))
+                    .bg(sunk(&th, 0.3))
+                    .border_1()
+                    .border_color(th.field_border)
+                    .child(mono(name, 12., soft(&th)).truncate())
+                    .child(
+                        mono(
+                            format!("{} · {details}", model::clock(total)),
+                            11.,
+                            th.muted,
+                        )
+                        .mt(px(6.)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap(px(8.))
+                    .mt(px(20.))
+                    .child(
+                        toggle(&th, "ed-copy", copied)
+                            .h(px(42.))
+                            .px(px(16.))
+                            .rounded(px(13.))
+                            .text_size(px(13.))
+                            .when(!copied, |d| d.text_color(soft(&th)))
+                            .child(icon(
+                                "copy",
+                                16.,
+                                if copied { th.accent_text } else { soft(&th) },
+                            ))
+                            .child(if copied {
+                                "Copiado: pégalo donde quieras"
+                            } else {
+                                "Copiar archivo"
+                            })
+                            .tooltip(hint(
+                                &th,
+                                "Copia el archivo para pegarlo en Discord, WhatsApp o una carpeta",
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let Some(path) = &this.exported else { return };
+                                match shell::copy(HWND(this.hwnd as *mut _), path) {
+                                    Ok(()) => this.copied = true,
+                                    Err(error) => this.fail(error.to_string()),
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        ghost(&th, "ed-reveal", 42., 13.)
+                            .px(px(16.))
+                            .text_size(px(13.))
+                            .child(icon("folder", 16., soft(&th)))
+                            .child("Mostrar en carpeta")
+                            .on_click(cx.listener(|this, _, _, _| {
+                                if let Some(path) = this.exported.clone() {
+                                    job::reveal(path, this.tx.clone());
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("ed-done")
+                            .flex()
+                            .items_center()
+                            .h(px(42.))
+                            .px(px(18.))
+                            .rounded(px(13.))
+                            .bg(th.chip_on)
+                            .text_color(th.chip_on_text)
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.88))
+                            .child(main)
+                            .on_click(cx.listener(|this, _, window, cx| match this.after.take() {
+                                Some(then) => this.leave(then, cx),
+                                None => this.close_export(window, cx),
+                            })),
+                    ),
+            )
+    }
+}

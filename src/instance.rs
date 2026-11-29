@@ -1,10 +1,26 @@
 use windows::{
     Win32::{
         Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0},
-        System::Threading::{CreateEventW, CreateMutexW, SetEvent, WaitForSingleObject},
+        System::Threading::{
+            CreateEventW, CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE, SetEvent,
+            WaitForSingleObject,
+        },
     },
-    core::w,
+    core::{PCWSTR, w},
 };
+
+pub const EDITOR_MUTEX: PCWSTR = w!("Local\\CutClipper.Editor");
+
+pub fn editor_is_open() -> bool {
+    if let Ok(handle) = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, EDITOR_MUTEX) } {
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        true
+    } else {
+        false
+    }
+}
 
 pub struct Instance {
     event: HANDLE,

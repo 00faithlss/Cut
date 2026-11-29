@@ -109,6 +109,29 @@ impl Mix {
         }
     }
 
+    /// Add stereo samples at an exact position; the limiter takes care of the peaks.
+    pub fn add_samples(&mut self, mut sample: u64, mut frames: &[[f32; 2]]) {
+        while !frames.is_empty() {
+            let index = sample / FRAMES as u64;
+            let offset = (sample % FRAMES as u64) as usize;
+            let (now, rest) = frames.split_at((FRAMES - offset).min(frames.len()));
+            let pcm = self.pending.entry(index).or_insert_with(|| {
+                self.spare
+                    .take()
+                    .unwrap_or_else(|| Box::new([0; FRAMES * 2]))
+            });
+            let channels = usize::from(self.channels);
+            for (n, frame) in now.iter().enumerate() {
+                for (c, value) in frame.iter().take(channels).enumerate() {
+                    let at = (offset + n) * channels + c;
+                    pcm[at] = pcm[at].saturating_add((value * 32768.).round() as i32);
+                }
+            }
+            sample += now.len() as u64;
+            frames = rest;
+        }
+    }
+
     pub fn render(&mut self, time: Duration, history: &mut History) -> Result<()> {
         let ready = samples_at(time).saturating_sub(self.delay_frames) / FRAMES as u64;
         self.render_before(ready, history)

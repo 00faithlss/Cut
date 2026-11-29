@@ -208,7 +208,7 @@ impl Controller {
         f(&mut s);
         s.revision = s.revision.wrapping_add(1);
     }
-    fn notice(&self, message: impl Into<String>) {
+    pub(crate) fn notice(&self, message: impl Into<String>) {
         self.change(|s| s.notice = message.into());
     }
     fn run(self, rx: mpsc::Receiver<Command>) {
@@ -607,7 +607,9 @@ impl Controller {
                         }
                     }
                     Command::InstallUpdate if self.read(|s| s.progress.is_none()) => {
-                        if let Some(release) = self.read(|s| s.update.clone()) {
+                        if crate::instance::editor_is_open() {
+                            self.notice("Cierra Cut Editor para instalar la actualización.");
+                        } else if let Some(release) = self.read(|s| s.update.clone()) {
                             self.change(|s| s.progress = Some(0));
                             let tx = self.tx.clone();
                             thread::spawn(move || {

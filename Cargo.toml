@@ -1,6 +1,6 @@
 [package]
 name = "cut"
-version = "0.3.3"
+version = "0.4.0"
 edition = "2024"
 default-run = "Cut"
 autobins = false
@@ -8,7 +8,7 @@ autobins = false
 [features]
 default = ["native-gpui"]
 legacy-web = ["dep:tao", "dep:wry"]
-native-gpui = ["dep:gpui"]
+native-gpui = ["dep:gpui", "dep:image"]
 
 # The app. Named "Cut" so Windows shows Cut.exe.
 [[bin]]
@@ -28,6 +28,7 @@ embed-resource = "3"
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 gpui = { version = "=0.2.2", default-features = false, features = ["windows-manifest"], optional = true }
+image = { version = "0.25", default-features = false, optional = true }
 memchr = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -36,7 +37,7 @@ wry = { version = "0.55", optional = true }
 windows-capture = "2"
 win-native-media = "0.1.1"
 winreg = "0.55"
-windows = { version = "0.62", features = ["Security_Authorization_AppCapabilityAccess", "Win32_Graphics_Direct3D_Fxc", "Win32_Media_Audio", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Performance", "Win32_System_Variant", "Win32_System_WinRT_Graphics_Capture", "Win32_System_Threading", "Win32_Security"] }
+windows = { version = "0.62", features = ["Security_Authorization_AppCapabilityAccess", "Win32_Graphics_Direct3D_Fxc", "Win32_Media_Audio", "Win32_Media_MediaFoundation", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_UI_Shell_Common", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Performance", "Win32_System_Variant", "Win32_System_WinRT_Graphics_Capture", "Win32_System_Threading", "Win32_System_Time", "Win32_Security"] }
 wasapi = "0.27"
 windows-core = "0.62"
 tray-icon = { version = "0.26", default-features = false }

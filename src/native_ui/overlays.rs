@@ -11,51 +11,41 @@ use std::time::Duration;
 
 const RELEASES: &str = "https://github.com/00faithlss/Cut/releases";
 
-const ITEMS: [(&str, &str, &str); 9] = [
+const ITEMS: [(&str, &str, &str); 7] = [
     (
-        "wave",
-        "Audio con menos distorsión",
-        "Atenúa los picos de la mezcla y reduce cortes al grabar.",
+        "scissors",
+        "Cut Editor",
+        "Abre un MP4 en su propia ventana y edítalo mientras Cut sigue capturando.",
     ),
     (
         "sliders",
-        "Pistas por aplicación",
-        "Cut comprueba si tu equipo puede separar el audio de las aplicaciones, también en Windows 10 y LTSC.",
+        "Edición por pista",
+        "Corta el video y cada pista de audio por separado, cierra huecos y ajusta el volumen y los fundidos.",
     ),
     (
-        "sliders",
-        "Recuperación de pistas",
-        "Si la captura por aplicación tarda en iniciar, Cut vuelve a intentarlo durante la grabación.",
-    ),
-    (
-        "sliders",
-        "Pistas por salida de audio",
-        "Si la captura por aplicación no está disponible, puedes grabar en pistas distintas las salidas que selecciones en el mezclador.",
-    ),
-    (
-        "film",
-        "Captura más estable",
-        "Reduce los tirones cuando el historial del replay está ocupado.",
-    ),
-    (
-        "film",
-        "Captura con menos carga",
-        "Reduce el trabajo de la GPU cuando el cursor está oculto durante la captura de pantalla completa.",
+        "play",
+        "Vista previa del recorte",
+        "Revisa el clip con sonido y a pantalla completa, y guarda fotogramas como imágenes.",
     ),
     (
         "cursor",
-        "Mouse en ambos atajos",
-        "Puedes asignar clic izquierdo, derecho, central o botones laterales tanto a Guardar clip como a Pulsar para Hablar.",
+        "Línea de tiempo fluida",
+        "Acércala, desplázate con suavidad y usa marcadores para volver a cada jugada.",
     ),
     (
-        "key",
-        "Combinaciones en ambos atajos",
-        "Combina teclas y botones del mouse para guardar clips o hablar, y pulsa Esc para cancelar la asignación.",
+        "film",
+        "Montajes con varios archivos",
+        "Agrega videos y audio; si traen varias pistas, cada una llega por separado.",
     ),
     (
-        "mic",
-        "Escucha tu micrófono",
-        "Prueba tu voz desde Ajustes y escucha los cambios de volumen, mono y supresión de ruido, incluso con la captura en pausa.",
+        "fit",
+        "Proporción y encuadre",
+        "Adapta el recorte a vertical, cuadrado u otros formatos, y elige qué parte se ve.",
+    ),
+    (
+        "save",
+        "Exportación de clips",
+        "Guarda el audio en una sola mezcla o con una pista por fuente, elige la calidad y copia el archivo o ábrelo en su carpeta.",
     ),
 ];
 

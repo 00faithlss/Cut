@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0
+
+- **Cut Editor.** Abre un MP4 en su propia ventana y edítalo mientras Cut sigue capturando.
+- **Edición por pista.** Corta el video y cada pista de audio por separado, cierra huecos y ajusta el volumen y los fundidos.
+- **Vista previa del recorte.** Revisa el clip con sonido y a pantalla completa, y guarda fotogramas como imágenes.
+- **Línea de tiempo fluida.** Acércala, desplázate con suavidad y usa marcadores para volver a cada jugada.
+- **Montajes con varios archivos.** Agrega videos y audio; si traen varias pistas, cada una llega por separado.
+- **Proporción y encuadre.** Adapta el recorte a vertical, cuadrado u otros formatos, y elige qué parte se ve.
+- **Exportación de clips.** Guarda el audio en una sola mezcla o con una pista por fuente, elige la calidad y copia el archivo o ábrelo en su carpeta.
+
 ## 0.3.3
 
 - **Audio con menos distorsión.** Atenúa los picos de la mezcla y reduce cortes al grabar.

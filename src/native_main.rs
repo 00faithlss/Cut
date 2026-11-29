@@ -19,6 +19,8 @@ mod controller;
 #[cfg(windows)]
 mod cursor;
 #[cfg(windows)]
+mod editor;
+#[cfg(windows)]
 mod export_folder;
 #[cfg(windows)]
 mod gpu;
@@ -48,7 +50,20 @@ mod updates;
 #[cfg(windows)]
 fn main() {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() == Some(std::ffi::OsStr::new(export_folder::PICKER_ARG)) {
+    let command = args.next();
+    if command.as_deref() == Some(std::ffi::OsStr::new(native_ui::editor::ARG)) {
+        let light = args.next().is_some_and(|value| value == "light");
+        let directory = args
+            .next()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(export_folder::load);
+        if let Err(error) = native_ui::editor::run(light, directory, args.next().map(Into::into)) {
+            editor::shell::error(None, &error.to_string());
+            std::process::exit(1);
+        }
+        return;
+    }
+    if command.as_deref() == Some(std::ffi::OsStr::new(export_folder::PICKER_ARG)) {
         let owner = args.next().and_then(|value| value.to_str()?.parse().ok());
         let Some((owner, path)) = owner.zip(args.next()) else {
             std::process::exit(2);
