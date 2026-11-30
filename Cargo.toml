@@ -7,7 +7,6 @@ autobins = false
 
 [features]
 default = ["native-gpui"]
-legacy-web = ["dep:tao", "dep:wry"]
 native-gpui = ["dep:gpui", "dep:image"]
 
 # The app. Named "Cut" so Windows shows Cut.exe.
@@ -15,12 +14,6 @@ native-gpui = ["dep:gpui", "dep:image"]
 name = "Cut"
 path = "src/native_main.rs"
 required-features = ["native-gpui"]
-
-# The previous WebView2 interface, kept for reference until it is removed.
-[[bin]]
-name = "cut-legacy"
-path = "src/main.rs"
-required-features = ["legacy-web"]
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
@@ -32,8 +25,6 @@ image = { version = "0.25", default-features = false, optional = true }
 memchr = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tao = { version = "0.35", optional = true }
-wry = { version = "0.55", optional = true }
 windows-capture = "2"
 win-native-media = "0.1.1"
 winreg = "0.55"

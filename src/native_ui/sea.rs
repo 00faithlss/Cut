@@ -1,4 +1,4 @@
-//! Background: top-down ASCII sharks (port of `docs/.../concepts/cut-ascii.html`).
+//! Background: top-down ASCII sharks.
 //! A hammerhead and two makos swim an elliptical circuit; each occupied cell of a
 //! character grid gets one glyph on a faint tile, so the bodies read as ASCII mosaics.
 use super::theme::{self, SCALE, Theme, hex, hexa, px};
