@@ -157,6 +157,31 @@ pub fn length_prefixed(packet: &[u8]) -> Result<Vec<u8>> {
     Ok(avcc)
 }
 
+/// Como `length_prefixed`, pero sin copiar el paquete cuando todos sus códigos de
+/// inicio son de 4 bytes (lo habitual en el codificador): cada código se reemplaza
+/// por la longitud de su unidad en el mismo lugar.
+pub fn into_length_prefixed(mut packet: Vec<u8>) -> Result<Vec<u8>> {
+    let base = packet.as_ptr() as usize;
+    let layout: Vec<(usize, usize)> = crate::annex_b::units(&packet)
+        .filter(|nalu| !nalu.is_empty())
+        .map(|nalu| (nalu.as_ptr() as usize - base, nalu.len()))
+        .collect();
+    let mut end = 0;
+    for &(start, len) in &layout {
+        if start != end + 4 || packet[end..start] != [0, 0, 0, 1] {
+            return length_prefixed(&packet);
+        }
+        end = start + len;
+    }
+    if layout.is_empty() || end != packet.len() {
+        return length_prefixed(&packet);
+    }
+    for (start, len) in layout {
+        packet[start - 4..start].copy_from_slice(&u32::try_from(len)?.to_be_bytes());
+    }
+    Ok(packet)
+}
+
 pub fn write(
     path: &Path,
     file: File,
@@ -464,4 +489,33 @@ fn invalid_atoms() -> io::Error {
         io::ErrorKind::InvalidData,
         "El índice MP4 de Media Foundation tiene una estructura inesperada.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn convierte_en_el_lugar_igual_que_copiando() {
+        let packets: [&[u8]; 4] = [
+            &[
+                0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 4, 5, 6,
+            ],
+            // Código de 3 bytes: se copia.
+            &[0, 0, 1, 0x65, 1, 2, 0, 0, 0, 1, 0x41, 3],
+            // Datos antes del primer código: se copia.
+            &[9, 0, 0, 0, 1, 0x65, 7],
+            &[0, 0, 0, 1, 0x65],
+        ];
+        for packet in packets {
+            let copied = length_prefixed(packet).unwrap();
+            let original = packet.to_vec();
+            let pointer = original.as_ptr();
+            let converted = into_length_prefixed(original).unwrap();
+            assert_eq!(converted, copied, "{packet:?}");
+            if packet.starts_with(&[0, 0, 0, 1]) {
+                assert_eq!(converted.as_ptr(), pointer, "{packet:?}");
+            }
+        }
+    }
 }

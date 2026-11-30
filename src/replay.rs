@@ -466,12 +466,31 @@ fn record_frames(
     } = request;
     // El hilo posee la sesión de captura, las texturas y el codificador.
     let _apartment = crate::com::Mta::enter()?;
-    let mut capture =
-        Capture::open(target, include_cursor).map_err(|error| format!("Captura: {error}"))?;
+    let _boost = crate::priority::boost_thread(
+        "Capture",
+        windows::Win32::System::Threading::THREAD_PRIORITY_HIGHEST,
+    );
+    let mut capture = Capture::open(target, include_cursor, config.fps)
+        .map_err(|error| format!("Captura: {error}"))?;
+    crate::priority::boost_gpu(capture.device());
     let (mut encoder, config, software) =
         Encoder::select(capture.device(), config, force_software)?;
+    let source_size = capture.size();
+    crate::log_info!(
+        "Captura abierta: {} de {}x{} → {}x{} a {} FPS",
+        match target {
+            CaptureTarget::Monitor(_) => "pantalla",
+            CaptureTarget::Window(_) => "ventana",
+        },
+        source_size.0,
+        source_size.1,
+        config.width,
+        config.height,
+        config.fps
+    );
     let mut nv12 = Scaler::new(
         capture.device(),
+        source_size,
         config.width,
         config.height,
         config.fps,
@@ -480,6 +499,7 @@ fn record_frames(
     let mut cursor = if include_cursor && matches!(target, CaptureTarget::Monitor(_)) {
         let bgra = Scaler::new(
             capture.device(),
+            source_size,
             config.width,
             config.height,
             config.fps,
@@ -507,7 +527,9 @@ fn record_frames(
     // Deja cuatro de las doce muestras del pool para el MFT y la imagen retenida.
     // CPU sólo dispone de dos texturas alternadas: no preparar varias por delante.
     let capacity = if software { 1 } else { 8 };
+    let mut stats = CaptureStats::new(config.fps);
     while !stop.load(Ordering::Relaxed) {
+        stats.report();
         encoder
             .poll(&mut packets)
             .map_err(|error| format!("Salida del codificador H.264: {error}"))?;
@@ -532,6 +554,7 @@ fn record_frames(
         if now >= next && prepared.len() < capacity {
             let Some(input) = encoder.input_frame()? else {
                 // Deja que el codificador recupere todas las superficies si se saturó.
+                stats.busy += 1;
                 last_frame = None;
                 timer.wait(Duration::from_millis(1));
                 continue;
@@ -563,12 +586,17 @@ fn record_frames(
                 if let Some(previous) = last_frame.as_ref().filter(|_| !source) {
                     encoder.repeat(previous, &input);
                 }
-                if now.saturating_sub(next) >= interval {
+                let behind = now.saturating_sub(next);
+                if behind >= interval {
+                    stats.late += (behind.as_nanos() / interval.as_nanos()) as u64;
                     next = now;
                 }
                 // Retiene la muestra para que el pool no recicle la imagen que se repite.
                 if source {
+                    stats.fresh += 1;
                     last_frame = Some(input.clone());
+                } else {
+                    stats.repeated += 1;
                 }
                 prepared.push_back((input, next));
                 next += interval;
@@ -584,6 +612,49 @@ fn record_frames(
     drop(capture);
     let _ = encoder.finish();
     Ok(())
+}
+
+/// Cuenta lo que realmente entra al replay para el registro de diagnóstico: un clip
+/// "a 120 FPS" con 60 imágenes nuevas por segundo se ve como uno a 60.
+struct CaptureStats {
+    fps: u32,
+    since: std::time::Instant,
+    fresh: u64,
+    repeated: u64,
+    late: u64,
+    busy: u64,
+}
+
+impl CaptureStats {
+    const PERIOD: Duration = Duration::from_secs(30);
+
+    fn new(fps: u32) -> Self {
+        Self {
+            fps,
+            since: std::time::Instant::now(),
+            fresh: 0,
+            repeated: 0,
+            late: 0,
+            busy: 0,
+        }
+    }
+
+    fn report(&mut self) {
+        let elapsed = self.since.elapsed();
+        if elapsed < Self::PERIOD {
+            return;
+        }
+        let seconds = elapsed.as_secs_f64();
+        crate::log_info!(
+            "Captura, últimos {seconds:.0} s: {:.1} imágenes nuevas/s y {:.1} repetidas/s (objetivo {} FPS); {} huecos por retraso; {} esperas del codificador.",
+            self.fresh as f64 / seconds,
+            self.repeated as f64 / seconds,
+            self.fps,
+            self.late,
+            self.busy
+        );
+        *self = Self::new(self.fps);
+    }
 }
 
 struct FrameTimer(Option<HANDLE>);

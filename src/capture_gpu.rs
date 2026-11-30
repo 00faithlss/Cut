@@ -33,7 +33,7 @@ pub enum Capture {
 }
 
 impl Capture {
-    pub fn open(target: CaptureTarget, include_cursor: bool) -> Result<Self> {
+    pub fn open(target: CaptureTarget, include_cursor: bool, fps: u32) -> Result<Self> {
         match target {
             CaptureTarget::Monitor(index) => {
                 let monitor = Monitor::enumerate()?
@@ -45,6 +45,7 @@ impl Capture {
             CaptureTarget::Window(handle) => Ok(Self::Window(Box::new(WindowCapture::open(
                 HWND(handle as *mut _),
                 include_cursor,
+                fps,
             )?))),
         }
     }
@@ -53,6 +54,17 @@ impl Capture {
         match self {
             Self::Monitor(screen) => screen.device(),
             Self::Window(window) => &window.device,
+        }
+    }
+
+    /// Tamaño actual de la imagen de origen.
+    pub fn size(&self) -> (u32, u32) {
+        match self {
+            Self::Monitor(screen) => (screen.width(), screen.height()),
+            Self::Window(window) => (
+                window.size.Width.max(1) as u32,
+                window.size.Height.max(1) as u32,
+            ),
         }
     }
 
@@ -92,6 +104,53 @@ impl Capture {
     }
 }
 
+/// Con dos búferes, a 120 FPS Windows a veces no tiene dónde dejar la imagen nueva
+/// mientras Cut todavía escala la anterior.
+const POOL_BUFFERS: i32 = 3;
+
+/// Dispositivo D3D11 en la GPU conectada a la pantalla donde está la ventana.
+fn device_for_window(hwnd: HWND) -> Option<ID3D11Device> {
+    use windows::Win32::{
+        Foundation::HMODULE,
+        Graphics::{
+            Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1},
+            Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice},
+            Dxgi::{CreateDXGIFactory1, IDXGIFactory1},
+            Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
+        },
+    };
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        let mut index = 0;
+        while let Ok(adapter) = factory.EnumAdapters1(index) {
+            index += 1;
+            let mut output = 0;
+            while let Ok(candidate) = adapter.EnumOutputs(output) {
+                output += 1;
+                if candidate.GetDesc().ok()?.Monitor != monitor {
+                    continue;
+                }
+                let mut device = None;
+                D3D11CreateDevice(
+                    &adapter,
+                    D3D_DRIVER_TYPE_UNKNOWN,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    Some(&[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]),
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    None,
+                )
+                .ok()?;
+                return device;
+            }
+        }
+        None
+    }
+}
+
 pub struct WindowCapture {
     hwnd: HWND,
     device: ID3D11Device,
@@ -104,7 +163,7 @@ pub struct WindowCapture {
 }
 
 impl WindowCapture {
-    fn open(hwnd: HWND, include_cursor: bool) -> Result<Self> {
+    fn open(hwnd: HWND, include_cursor: bool, fps: u32) -> Result<Self> {
         let capabilities = Capabilities::current()?;
         capabilities.check_window_capture(include_cursor)?;
         if !GraphicsCaptureSession::IsSupported()? {
@@ -120,7 +179,12 @@ impl WindowCapture {
                 )
             })?;
         require_borderless_access(access)?;
-        let (device, _) = d3d11::create_d3d_device()?;
+        // En equipos con varias GPU, trabajar en la que muestra la ventana evita copiar
+        // cada imagen entre adaptadores.
+        let device = match device_for_window(hwnd) {
+            Some(device) => device,
+            None => d3d11::create_d3d_device()?.0,
+        };
         let winrt = d3d11::create_direct3d_device(&device)?;
         let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
         let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd)? };
@@ -128,10 +192,23 @@ impl WindowCapture {
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &winrt,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            2,
+            POOL_BUFFERS,
             size,
         )?;
         let session = pool.CreateCaptureSession(&item)?;
+        // Sin este ajuste Windows entrega como máximo unas 60 imágenes por segundo de
+        // la ventana. Se pide el doble del objetivo para no perder imágenes por desfase.
+        // Disponible desde Windows 11 24H2; en versiones anteriores se ignora.
+        let interval = 10_000_000 / i64::from(fps.max(30) * 2);
+        match session.SetMinUpdateInterval(windows::Foundation::TimeSpan { Duration: interval }) {
+            Ok(()) => crate::log_info!(
+                "Captura de ventana: intervalo mínimo {:.1} ms.",
+                interval as f64 / 10_000.
+            ),
+            Err(error) => crate::log_warn!(
+                "Esta versión de Windows no permite ajustar el intervalo de la captura de ventana ({error}); puede quedar limitada a unos 60 FPS."
+            ),
+        }
         session
             .SetIsCursorCaptureEnabled(include_cursor)
             .map_err(|error| {
@@ -178,14 +255,16 @@ impl WindowCapture {
             }
             Err(error) => return Err(error.into()),
         };
-        // Evita codificar el fotograma retrasado si el otro búfer ya tiene uno más reciente.
-        match self.pool.TryGetNextFrame() {
-            Ok(newest) => {
-                frame.Close()?;
-                frame = newest;
+        // Evita codificar un fotograma retrasado si otro búfer ya tiene uno más reciente.
+        loop {
+            match self.pool.TryGetNextFrame() {
+                Ok(newest) => {
+                    frame.Close()?;
+                    frame = newest;
+                }
+                Err(error) if error.code().0 == 0 => break,
+                Err(error) => return Err(error.into()),
             }
-            Err(error) if error.code().0 == 0 => {}
-            Err(error) => return Err(error.into()),
         }
         let size = frame.ContentSize()?;
         if size.Width <= 0 || size.Height <= 0 {
@@ -196,7 +275,7 @@ impl WindowCapture {
             self.pool.Recreate(
                 &self.winrt,
                 DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                2,
+                POOL_BUFFERS,
                 size,
             )?;
             self.size = size;
@@ -241,6 +320,31 @@ impl Drop for WindowCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Requiere la ventana de prueba animada «Cut WGC 4x3 test pattern» y una pantalla de más de 60 Hz"]
+    fn ventana_entrega_mas_de_60_imagenes_por_segundo() -> Result<()> {
+        let _com = crate::com::Mta::enter()?;
+        let window = windows_capture::window::Window::from_name("Cut WGC 4x3 test pattern")?;
+        let mut capture = Capture::open(
+            CaptureTarget::Window(window.as_raw_hwnd() as isize),
+            false,
+            120,
+        )?;
+        let clock = Clock::new()?;
+        let start = Instant::now();
+        let mut fresh = 0_u32;
+        while start.elapsed() < Duration::from_secs(3) {
+            if capture.with_frame(&clock, None, |_, _| Ok(()))? {
+                fresh += 1;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let rate = f64::from(fresh) / start.elapsed().as_secs_f64();
+        println!("Ventana: {rate:.1} imágenes nuevas por segundo");
+        assert!(rate > 70., "{rate:.1} imágenes/s");
+        Ok(())
+    }
 
     #[test]
     fn only_confirmed_borderless_permission_allows_window_capture() {

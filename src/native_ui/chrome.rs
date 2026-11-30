@@ -262,11 +262,20 @@ impl Studio {
                     .line_height(relative(1.2))
                     .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
                     .child(icon(if paused { "play" } else { "pause" }, 20., muted))
-                    .child(if paused {
-                        "Animar fondo"
-                    } else {
-                        "Pausar fondo"
-                    })
+                    // Dos líneas fijas: dejar que el texto se parta solo lo movía de
+                    // lugar al cambiar el estilo con el mouse encima.
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .child(div().whitespace_nowrap().child(if paused {
+                                "Animar"
+                            } else {
+                                "Pausar"
+                            }))
+                            .child(div().whitespace_nowrap().child("fondo")),
+                    )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.prefs.paused = !this.prefs.paused;
                         this.persist();

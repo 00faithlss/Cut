@@ -25,6 +25,8 @@ mod hotkey;
 #[cfg(windows)]
 mod instance;
 #[cfg(windows)]
+mod logs;
+#[cfg(windows)]
 mod microphone;
 #[cfg(windows)]
 mod mix;
@@ -32,6 +34,8 @@ mod mix;
 mod mixer_cache;
 #[cfg(windows)]
 mod mp4;
+#[cfg(windows)]
+mod priority;
 #[cfg(windows)]
 mod replay;
 #[cfg(windows)]

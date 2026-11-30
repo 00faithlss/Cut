@@ -505,6 +505,7 @@ impl Studio {
         let minimize = self.prefs.minimize_on_close;
         let cursor = self.state.profile.cursor;
         let sound = self.prefs.sound;
+        let auto_update = self.prefs.auto_update;
         card(th)
             .px(px(28.))
             .pt(px(28.))
@@ -562,11 +563,30 @@ impl Studio {
                     "Sonido al guardar",
                     "Un tono breve confirma cada clip, sin nada en pantalla.",
                     sound,
-                    true,
+                    false,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.prefs.sound = !this.prefs.sound;
                     this.persist();
+                    cx.notify();
+                })),
+            )
+            .child(
+                self.setting_row(
+                    th,
+                    "set-auto-update",
+                    "Actualización automática",
+                    "Descarga cada versión nueva y la instala cuando dejas de usar el equipo unos minutos.",
+                    auto_update,
+                    true,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.prefs.auto_update = !this.prefs.auto_update;
+                    this.persist();
+                    if this.prefs.auto_update {
+                        // Revisa enseguida en vez de esperar a la próxima búsqueda.
+                        this.controller.send(C::CheckUpdates);
+                    }
                     cx.notify();
                 })),
             )
@@ -638,6 +658,8 @@ impl Studio {
         let downloading = self.state.progress.is_some();
         let label = if downloading {
             "Descargando…"
+        } else if self.state.update_ready {
+            "Instalar ahora"
         } else if has_update {
             "Descargar actualización"
         } else {
@@ -684,6 +706,10 @@ impl Studio {
                                 Some(progress) => {
                                     format!("Descargando {} · {progress} %", update.version)
                                 }
+                                None if self.state.update_ready => format!(
+                                    "Versión {} descargada. Se instalará cuando dejes de usar el equipo unos minutos.",
+                                    update.version
+                                ),
                                 None => format!(
                                     "Versión {} disponible. Se instalará y Cut se abrirá de nuevo.",
                                     update.version
@@ -720,6 +746,15 @@ impl Studio {
                     .child(icon("spark", 15., th.text))
                     .child("Novedades")
                     .on_click(cx.listener(|this, _, _, cx| this.open_news(cx))),
+            )
+            .child(
+                ghost(th, "open-logs")
+                    .h(px(38.))
+                    .px(px(14.))
+                    .rounded(px(12.))
+                    .child(icon("folder", 15., th.text))
+                    .child("Registros")
+                    .on_click(cx.listener(|this, _, _, _| this.controller.send(C::Logs))),
             )
     }
 

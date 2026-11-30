@@ -32,12 +32,22 @@ fn clock(seconds: u64) -> String {
 impl Studio {
     /// Switch between whole-monitor and single-window capture.
     pub(super) fn pick_kind(&mut self, monitor: bool) {
+        if !monitor && let Some(reason) = self.state.window_capture.clone() {
+            // Sin esto la elección se mostraba un instante y volvía a pantalla completa.
+            self.controller.send(C::Error(reason));
+            return;
+        }
         let sources = if monitor {
             &self.state.monitors
         } else {
             &self.state.windows
         };
-        let Some(first) = sources.first().cloned() else {
+        let candidate = if monitor {
+            sources.first()
+        } else {
+            crate::controller::preferred_window(sources, self.state.last_window.as_ref())
+        };
+        let Some(first) = candidate.cloned() else {
             self.controller.send(C::Error(
                 "No hay fuentes disponibles. Actualiza la lista.".into(),
             ));
@@ -101,7 +111,11 @@ impl Studio {
                 .map_or_else(|| empty.to_string(), |s| s.label.clone())
         };
         let mon_sub = sub(&self.state.monitors, "Sin pantallas detectadas");
-        let win_sub = sub(&self.state.windows, "Sin ventanas detectadas");
+        let win_sub = if self.state.window_capture.is_some() {
+            "No disponible en esta versión de Windows".to_string()
+        } else {
+            sub(&self.state.windows, "Sin ventanas detectadas")
+        };
         deferred(
             div()
                 .absolute()

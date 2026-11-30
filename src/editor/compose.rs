@@ -335,15 +335,22 @@ impl Compositor {
         let target = self.target.as_ref().ok_or("Todavía no hay imagen.")?;
         let (w, h) = target.size;
         let row = w as usize * 4;
-        let mut out = vec![0u8; row * h as usize];
+        // Sin rellenar con ceros: cada byte se sobrescribe enseguida.
+        let mut out = Vec::with_capacity(row * h as usize);
         unsafe {
             self.context.CopyResource(&target.staging, &target.texture);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.context
                 .Map(&target.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
-            for (y, line) in out.chunks_exact_mut(row).enumerate() {
-                let from = mapped.pData.cast::<u8>().add(y * mapped.RowPitch as usize);
-                line.copy_from_slice(std::slice::from_raw_parts(from, row));
+            let base = mapped.pData.cast::<u8>();
+            if mapped.RowPitch as usize == row {
+                // Filas contiguas: una sola copia.
+                out.extend_from_slice(std::slice::from_raw_parts(base, row * h as usize));
+            } else {
+                for y in 0..h as usize {
+                    let from = base.add(y * mapped.RowPitch as usize);
+                    out.extend_from_slice(std::slice::from_raw_parts(from, row));
+                }
             }
             self.context.Unmap(&target.staging, 0);
         }

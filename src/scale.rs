@@ -19,6 +19,8 @@ pub struct Scaler {
     enumerator: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
     outputs: Vec<(ID3D11Texture2D, u32, ID3D11VideoProcessorOutputView)>,
+    // Las capturas reutilizan pocas texturas: crear la vista en cada imagen sobra.
+    inputs: Vec<(ID3D11Texture2D, ID3D11VideoProcessorInputView)>,
     width: u32,
     height: u32,
     format: DXGI_FORMAT,
@@ -27,6 +29,7 @@ pub struct Scaler {
 impl Scaler {
     pub fn new(
         device: &ID3D11Device,
+        input: (u32, u32),
         width: u32,
         height: u32,
         fps: u32,
@@ -42,12 +45,12 @@ impl Scaler {
             let desc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
                 InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
                 InputFrameRate: rate,
-                InputWidth: width,
-                InputHeight: height,
+                InputWidth: input.0.max(1),
+                InputHeight: input.1.max(1),
                 OutputFrameRate: rate,
                 OutputWidth: width,
                 OutputHeight: height,
-                Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
+                Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
             };
             let enumerator = video.CreateVideoProcessorEnumerator(&desc)?;
             let processor = video.CreateVideoProcessor(&enumerator, 0)?;
@@ -79,6 +82,7 @@ impl Scaler {
                 enumerator,
                 processor,
                 outputs: Vec::new(),
+                inputs: Vec::new(),
                 width,
                 height,
                 format,
@@ -159,6 +163,30 @@ impl Scaler {
         }
     }
 
+    fn input_view(&mut self, texture: &ID3D11Texture2D) -> Result<ID3D11VideoProcessorInputView> {
+        if let Some((_, view)) = self.inputs.iter().find(|(resource, _)| resource == texture) {
+            return Ok(view.clone());
+        }
+        let mut view = None;
+        unsafe {
+            self.device.CreateVideoProcessorInputView(
+                texture,
+                &self.enumerator,
+                &D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+                    ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+                    ..Default::default()
+                },
+                Some(&mut view),
+            )?;
+        }
+        let view = view.unwrap();
+        if self.inputs.len() == 8 {
+            self.inputs.remove(0);
+        }
+        self.inputs.push((texture.clone(), view.clone()));
+        Ok(view)
+    }
+
     pub fn stretch(
         &mut self,
         frame: &CapturedFrame,
@@ -192,16 +220,7 @@ impl Scaler {
         }
         unsafe {
             let output = self.output_view(target, index)?;
-            let mut input = None;
-            self.device.CreateVideoProcessorInputView(
-                texture,
-                &self.enumerator,
-                &D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-                    ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-                    ..Default::default()
-                },
-                Some(&mut input),
-            )?;
+            let input = Some(self.input_view(texture)?);
             let source = rect(width.min(desc.Width), height.min(desc.Height));
             self.context
                 .VideoProcessorSetStreamSourceRect(&self.processor, 0, true, Some(&source));
@@ -284,7 +303,7 @@ mod tests {
                 Some(&mut source),
             )?;
         }
-        let mut scaler = Scaler::new(&device, w, h, 30, DXGI_FORMAT_NV12)?;
+        let mut scaler = Scaler::new(&device, (w, h), w, h, 30, DXGI_FORMAT_NV12)?;
         let mut target = None;
         unsafe {
             device

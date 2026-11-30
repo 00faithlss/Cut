@@ -53,6 +53,54 @@ struct SegMem {
     generation: usize,
 }
 
+/// Desplazamiento suavizado: la rueda fija un destino y cada fotograma recorre
+/// parte del camino que falta, en vez de saltar de golpe.
+#[derive(Default)]
+struct SmoothScroll {
+    handle: ScrollHandle,
+    target: Option<f32>,
+    tick: Option<std::time::Instant>,
+}
+
+impl SmoothScroll {
+    fn wheel(&mut self, delta: f32) {
+        let max = f32::from(self.handle.max_offset().height);
+        let from = self
+            .target
+            .unwrap_or_else(|| f32::from(self.handle.offset().y));
+        self.target = Some((from + delta).clamp(-max, 0.));
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Un fotograma del movimiento; pide otro mientras no llegue al destino.
+    fn animate(&mut self, window: &mut Window) {
+        let Some(target) = self.target else {
+            self.tick = None;
+            return;
+        };
+        let now = std::time::Instant::now();
+        let dt = self
+            .tick
+            .map_or(1. / 60., |t| (now - t).as_secs_f32().min(0.05));
+        let mut offset = self.handle.offset();
+        let current = f32::from(offset.y);
+        let mut next = current + (target - current) * (1. - (-dt * 16.).exp());
+        if (target - next).abs() < 0.5 {
+            next = target;
+            self.target = None;
+            self.tick = None;
+        } else {
+            self.tick = Some(now);
+            window.request_animation_frame();
+        }
+        offset.y = gpui::px(next);
+        self.handle.set_offset(offset);
+    }
+}
+
 struct Studio {
     hwnd: isize,
     _tray: Option<tray_icon::TrayIcon>,
@@ -65,6 +113,8 @@ struct Studio {
     news_closing: bool,
     news_gen: usize,
     news_from: String,
+    /// Versión cuyo aviso de actualización se cerró en esta sesión.
+    update_hidden: Option<String>,
     focus: FocusHandle,
     /// Some(false) = capturing the save key, Some(true) = capturing the talk key.
     editing: Option<bool>,
@@ -76,6 +126,10 @@ struct Studio {
     test_talk: bool,
     visible: bool,
     frame: u32,
+    /// Algún medidor de audio estaba en movimiento en el último tick.
+    meters_live: bool,
+    /// Estado de pulsar para hablar en el último tick.
+    was_talking: bool,
     controller: crate::controller::Controller,
     state: crate::controller::State,
     sea: Entity<sea::SeaView>,
@@ -89,6 +143,8 @@ struct Studio {
     /// Where a smooth scroll is heading, while it is still moving.
     scroll_target: Option<f32>,
     scroll_tick: Option<std::time::Instant>,
+    /// La lista de Novedades, con el mismo desplazamiento suave que la página.
+    news_scroll: SmoothScroll,
     /// The dropdown that is open, and where each closed one is drawn.
     select: Option<Select>,
     select_bounds: HashMap<Select, Rc<RefCell<Bounds<Pixels>>>>,
@@ -166,6 +222,7 @@ impl Studio {
     }
 
     fn open_news(&mut self, cx: &mut Context<Self>) {
+        self.news_scroll.reset();
         self.news = true;
         self.news_closing = false;
         self.news_gen += 1;
@@ -365,6 +422,14 @@ impl Studio {
                     *fresh = value.clone();
                 }
             }
+        }
+        // Copiar todo el estado (ventanas, dispositivos, medidores) cada tick sobra si
+        // el motor no cambió nada y no hay una elección esperando confirmación.
+        if self.pending_profile.is_none()
+            && self.pending_settings.is_none()
+            && self.controller.revision() == self.state.revision
+        {
+            return false;
         }
         let mut fresh = self.controller.snapshot();
         keep(&mut self.pending_profile, &mut fresh.profile);
@@ -678,7 +743,7 @@ impl Studio {
 
     /// Quiet status note (errors and hints from the engine). Success is never shown.
     /// It floats at the bottom of the page so appearing never pushes the layout around.
-    fn notice_toast(&self, th: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn notice_toast(&self, th: &Theme) -> Option<AnyElement> {
         let text = self.state.notice.clone();
         if text.is_empty() || text.starts_with("Clip guardado") {
             return None;
@@ -686,7 +751,10 @@ impl Studio {
         let bad = text.starts_with("No se pudo")
             || text.contains("inválid")
             || text.contains("Elige un atajo");
-        let update = self.state.update.is_some() && text == "Hay una actualización disponible.";
+        // La tarjeta de arriba a la derecha ya lo anuncia.
+        if text == "Hay una actualización disponible." {
+            return None;
+        }
         Some(
             div()
                 .id("notice-toast")
@@ -705,15 +773,129 @@ impl Studio {
                 .line_height(relative(1.5))
                 .text_color(if bad { th.warn_text } else { th.secondary })
                 .child(text)
-                .when(update, |d| {
-                    d.cursor_pointer()
-                        .child(" Pulsa para descargar.")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.set_tab(Tab::Settings, cx);
-                            this.scroll_target = None;
-                            this.scroll.scroll_to_top_of_item(5);
-                        }))
+                .into_any_element(),
+        )
+    }
+
+    /// Aviso de versión nueva, arriba a la derecha y en el color de acento: el aviso
+    /// discreto de abajo pasaba desapercibido.
+    fn update_card(&self, th: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let update = self.state.update.as_ref()?;
+        if self.update_hidden.as_deref() == Some(update.version.as_str()) {
+            return None;
+        }
+        let progress = self.state.progress;
+        let ready = self.state.update_ready;
+        let detail = match progress {
+            Some(p) => format!("Descargando… {p} %"),
+            None if ready => {
+                "Ya está descargada. Se instalará cuando dejes de usar el equipo unos minutos."
+                    .to_string()
+            }
+            None => "Incluye arreglos y mejoras. Cut se cierra un momento y vuelve a abrirse."
+                .to_string(),
+        };
+        let action = if ready {
+            "Instalar ahora"
+        } else {
+            "Actualizar"
+        };
+        let accent = th.accent;
+        Some(
+            div()
+                .id("update-card")
+                .absolute()
+                .top(px(58.))
+                .right(px(24.))
+                .w(px(316.))
+                .p(px(16.))
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .rounded(px(16.))
+                .bg(th.menu)
+                .border_1()
+                .border_color(accent)
+                .shadow_lg()
+                .occlude()
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .w(px(34.))
+                                .h(px(34.))
+                                .rounded(px(10.))
+                                .bg(accent)
+                                .child(widgets::icon("upload", 18., th.on_accent)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.))
+                                .child(
+                                    div()
+                                        .text_size(px(14.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(format!("Cut {} disponible", update.version)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .line_height(relative(1.45))
+                                        .text_color(th.secondary)
+                                        .child(detail),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("update-hide")
+                                .flex_none()
+                                .p(px(4.))
+                                .rounded(px(8.))
+                                .cursor_pointer()
+                                .hover({
+                                    let hover = th.ghost_hover;
+                                    move |s| s.bg(hover)
+                                })
+                                .child(widgets::icon("x", 13., th.muted))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.update_hidden =
+                                        this.state.update.as_ref().map(|u| u.version.clone());
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .when(progress.is_none(), |d| {
+                    d.child(
+                        widgets::cta(th, "update-install")
+                            .h(px(36.))
+                            .rounded(px(11.))
+                            .text_size(px(13.))
+                            .child(action)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.controller.send(C::InstallUpdate);
+                                cx.notify();
+                            })),
+                    )
                 })
+                .with_animation(
+                    ("update-card-in", update.version.len()),
+                    Animation::new(Duration::from_millis(320)),
+                    |el, d| {
+                        let k = widgets::ease_out(d);
+                        el.opacity(k).mt(px(-10. * (1. - k)))
+                    },
+                )
                 .into_any_element(),
         )
     }
@@ -741,6 +923,9 @@ impl Studio {
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.animate_scroll(window);
+        if self.news {
+            self.news_scroll.animate(window);
+        }
         let th = self.theme();
         let tab = self.tab;
         let page_children: Vec<AnyElement> = match tab {
@@ -783,7 +968,8 @@ impl Render for Studio {
         let news = self.news.then(|| self.news_sheet(&th, cx));
         let conflict = self.conflict.map(|c| self.conflict_modal(&th, c, cx));
         let select = self.select_overlay(&th, window, cx);
-        let toast = self.notice_toast(&th, cx);
+        let toast = self.notice_toast(&th);
+        let update_card = self.update_card(&th, cx);
         div()
             .id("cut-root")
             .on_action(cx.listener(|_, _: &NextFocus, window, _| window.focus_next()))
@@ -845,6 +1031,7 @@ impl Render for Studio {
                     .child(page),
             )
             .children(toast)
+            .children(update_card)
             .children(select)
             .children(news)
             .children(conflict)
@@ -950,7 +1137,12 @@ pub fn run() -> crate::replay::Result<()> {
                                     .await;
                                 if this
                                     .update(cx, |this, cx| {
-                                        tray::poll(this.hwnd, &this.controller);
+                                        if tray::poll(this.hwnd, &this.controller)
+                                            && let Err(error) =
+                                                editor::launch(this.light, &this.state.directory)
+                                        {
+                                            this.controller.notice(error.to_string());
+                                        }
                                         if this
                                             ._instance
                                             .as_ref()
@@ -1003,7 +1195,7 @@ pub fn run() -> crate::replay::Result<()> {
                                             }
                                         }
                                         this.frame = this.frame.wrapping_add(1);
-                                        if this.prefs.system && this.frame % 13 == 0 {
+                                        if visible && this.prefs.system && this.frame % 13 == 0 {
                                             let light = this.prefs.is_light();
                                             redraw |= light != this.light;
                                             this.light = light;
@@ -1037,11 +1229,23 @@ pub fn run() -> crate::replay::Result<()> {
                                             t.sample_level(level);
                                         });
                                         if this.state.exit_ready {
+                                            crate::log_info!("Cut se cerró.");
+                                            crate::logs::flush();
                                             cx.quit();
                                         }
-                                        // The page is rebuilt only when something on it changed;
-                                        // the live meters on Captura are the one steady exception.
-                                        if visible && (redraw || this.tab == Tab::Capture) {
+                                        // The page is rebuilt only when something on it changed.
+                                        // The meters on Captura animate while there is sound,
+                                        // plus one more tick to settle back to silence.
+                                        let sounding =
+                                            this.state.levels.values().any(|l| *l > 0.002);
+                                        let talking = this.talking();
+                                        let meters = this.tab == Tab::Capture
+                                            && (sounding
+                                                || this.meters_live
+                                                || talking != this.was_talking);
+                                        this.meters_live = sounding;
+                                        this.was_talking = talking;
+                                        if visible && (redraw || meters) {
                                             cx.notify();
                                         }
                                     })
@@ -1064,6 +1268,7 @@ pub fn run() -> crate::replay::Result<()> {
                             news_closing: false,
                             news_gen: 0,
                             news_from,
+                            update_hidden: None,
                             focus,
                             editing: None,
                             conflict: None,
@@ -1074,6 +1279,8 @@ pub fn run() -> crate::replay::Result<()> {
                             test_talk: false,
                             visible: true,
                             frame: 0,
+                            meters_live: false,
+                            was_talking: false,
                             controller,
                             state,
                             sea,
@@ -1086,6 +1293,7 @@ pub fn run() -> crate::replay::Result<()> {
                             scroll: ScrollHandle::new(),
                             scroll_target: None,
                             scroll_tick: None,
+                            news_scroll: SmoothScroll::default(),
                             select: None,
                             select_bounds: HashMap::new(),
                             pending_profile: None,

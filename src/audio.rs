@@ -875,6 +875,10 @@ pub fn run(
     notices: &Notices,
 ) -> Result<()> {
     let _apartment = crate::com::Mta::enter()?;
+    let _boost = crate::priority::boost_thread(
+        "Audio",
+        windows::Win32::System::Threading::THREAD_PRIORITY_ABOVE_NORMAL,
+    );
     let mut mode = audio_mode();
     let mut groups = HashMap::<String, Group>::new();
     let mut pending = HashMap::<u32, process_loopback::Activation>::new();

@@ -21,9 +21,10 @@ use windows::Win32::{
         },
         WindowsAndMessaging::{
             CallNextHookEx, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_UP, MSG,
-            MSLLHOOKSTRUCT, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
-            WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_RBUTTONDOWN,
-            WM_RBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
+            MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
+            UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+            WM_MBUTTONDOWN, WM_MBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN,
+            WM_XBUTTONUP,
         },
     },
 };
@@ -85,6 +86,36 @@ static TALK_EDITING: AtomicBool = AtomicBool::new(false);
 static TALK_GENERATION: AtomicU32 = AtomicU32::new(0);
 static TALK_KEY_AT: AtomicU64 = AtomicU64::new(0);
 static CAPTURED: Mutex<Option<Binding>> = Mutex::new(None);
+/// Hilo que posee los hooks; recibe `REFRESH_MOUSE` cuando cambian los atajos.
+static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
+const REFRESH_MOUSE: u32 = WM_APP + 7;
+
+/// Si algún atajo usa un botón del mouse, o se está grabando uno nuevo.
+fn mouse_wanted() -> bool {
+    if TALK_EDITING.load(Ordering::SeqCst)
+        || TALK_BINDING
+            .lock()
+            .unwrap()
+            .is_some_and(Binding::uses_mouse)
+    {
+        return true;
+    }
+    SHORTCUT.with_borrow(|state| {
+        state.as_ref().is_some_and(|state| {
+            state.editing.load(Ordering::Relaxed) || state.binding.lock().unwrap().uses_mouse()
+        })
+    })
+}
+
+/// Vuelve a decidir si hace falta el hook del mouse; llamar después de cambiar un atajo.
+pub fn refresh_mouse_hook() {
+    let thread = HOOK_THREAD.load(Ordering::SeqCst);
+    if thread != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(thread, REFRESH_MOUSE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
 
 pub fn take_captured() -> Option<Binding> {
     CAPTURED.lock().unwrap().take()
@@ -114,14 +145,18 @@ pub fn set_editing(editing: bool) {
         blocked[key] = unsafe { GetAsyncKeyState(key as i32) < 0 };
     }
     CAPTURE_GENERATION.fetch_add(1, Ordering::SeqCst);
+    drop(blocked);
     close_talk();
+    refresh_mouse_hook();
 }
 
 pub fn configure_talk(binding: Option<Binding>) {
     let mut current = TALK_BINDING.lock().unwrap();
     if *current != binding {
         *current = binding;
+        drop(current);
         close_talk();
+        refresh_mouse_hook();
     }
 }
 
@@ -252,6 +287,10 @@ impl Binding {
                 Some(key as u8)
             })
         })
+    }
+    /// Botones del mouse: izquierdo, derecho, central, lateral 1 y lateral 2.
+    fn uses_mouse(self) -> bool {
+        self.keys().any(|key| matches!(key, 1 | 2 | 4 | 5 | 6))
     }
     fn contains(self, key: u8) -> bool {
         self.key == key || self.extra_keys[usize::from(key) / 64] & (1u64 << (key % 64)) != 0
@@ -431,35 +470,72 @@ pub fn listen(
                     talk_generation: 0,
                 }));
             });
+            // Windows quita un hook que tarda en responder y el juego nota cada demora:
+            // este hilo no debe esperar detrás de otros.
+            crate::priority::raise_thread(
+                windows::Win32::System::Threading::THREAD_PRIORITY_HIGHEST,
+            );
             let hooks = unsafe {
                 GetModuleHandleW(None).and_then(|module| {
-                    let keyboard = SetWindowsHookExW(
-                        WH_KEYBOARD_LL,
-                        Some(on_key),
-                        Some(HINSTANCE(module.0)),
-                        0,
-                    )?;
-                    match SetWindowsHookExW(
-                        WH_MOUSE_LL,
-                        Some(on_mouse),
-                        Some(HINSTANCE(module.0)),
-                        0,
-                    ) {
-                        Ok(mouse) => Ok((keyboard, mouse)),
-                        Err(error) => {
-                            let _ = UnhookWindowsHookEx(keyboard);
-                            Err(error)
-                        }
-                    }
+                    SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), Some(HINSTANCE(module.0)), 0)
+                        .map(|keyboard| (module, keyboard))
                 })
             };
-            let _ = ready.send(hooks.is_ok());
-            if let Ok((keyboard, mouse)) = hooks {
-                let mut message = MSG::default();
-                while unsafe { GetMessageW(&mut message, None, 0, 0).0 } > 0 {}
-                let _ = unsafe { UnhookWindowsHookEx(keyboard) };
-                let _ = unsafe { UnhookWindowsHookEx(mouse) };
+            // Crea la cola de mensajes antes de publicar el hilo.
+            let mut message = MSG::default();
+            unsafe {
+                let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
             }
+            HOOK_THREAD.store(
+                unsafe { windows::Win32::System::Threading::GetCurrentThreadId() },
+                Ordering::SeqCst,
+            );
+            let _ = ready.send(hooks.is_ok());
+            if let Ok((module, keyboard)) = hooks {
+                // El hook del mouse recibe cada movimiento (hasta 8000 por segundo con
+                // un mouse gamer): sólo se instala mientras algún atajo lo necesita.
+                let mut mouse = None;
+                let sync_mouse = |mouse: &mut Option<_>| {
+                    let wanted = mouse_wanted();
+                    match (wanted, mouse.is_some()) {
+                        (true, false) => match unsafe {
+                            SetWindowsHookExW(
+                                WH_MOUSE_LL,
+                                Some(on_mouse),
+                                Some(HINSTANCE(module.0)),
+                                0,
+                            )
+                        } {
+                            Ok(hook) => *mouse = Some(hook),
+                            Err(error) => crate::log_warn!(
+                                "No se pudo activar el atajo con botón del mouse: {error}"
+                            ),
+                        },
+                        (false, true) => {
+                            if let Some(hook) = mouse.take() {
+                                let _ = unsafe { UnhookWindowsHookEx(hook) };
+                            }
+                            SHORTCUT.with_borrow_mut(|state| {
+                                if let Some(state) = state {
+                                    state.swallowed_mouse = 0;
+                                }
+                            });
+                        }
+                        _ => {}
+                    }
+                };
+                sync_mouse(&mut mouse);
+                while unsafe { GetMessageW(&mut message, None, 0, 0).0 } > 0 {
+                    if message.hwnd.is_invalid() && message.message == REFRESH_MOUSE {
+                        sync_mouse(&mut mouse);
+                    }
+                }
+                let _ = unsafe { UnhookWindowsHookEx(keyboard) };
+                if let Some(hook) = mouse {
+                    let _ = unsafe { UnhookWindowsHookEx(hook) };
+                }
+            }
+            HOOK_THREAD.store(0, Ordering::SeqCst);
             close_talk();
         })
         .is_err()

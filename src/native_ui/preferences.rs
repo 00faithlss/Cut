@@ -15,6 +15,8 @@ pub struct Preferences {
     pub sound: bool,
     /// Close button minimizes to the taskbar instead of hiding to the tray.
     pub minimize_on_close: bool,
+    /// Descarga sola cada versión nueva y la instala cuando no estás usando el equipo.
+    pub auto_update: bool,
 }
 
 impl Default for Preferences {
@@ -26,6 +28,7 @@ impl Default for Preferences {
             seen_version: String::new(),
             sound: true,
             minimize_on_close: false,
+            auto_update: true,
         }
     }
 }

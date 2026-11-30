@@ -35,6 +35,7 @@ pub fn create() -> crate::replay::Result<TrayIcon> {
     let menu = Menu::new();
     menu.append_items(&[
         &MenuItem::with_id("show", "Abrir Cut", true, None),
+        &MenuItem::with_id("editor", "Abrir Cut Editor", true, None),
         &MenuItem::with_id("capture", "Pausar / reanudar captura", true, None),
         &MenuItem::with_id("save", "Guardar clip", true, None),
         &MenuItem::with_id("exit", "Salir de Cut", true, None),
@@ -58,15 +59,19 @@ pub fn create() -> crate::replay::Result<TrayIcon> {
         .with_icon(icon)
         .build()?)
 }
-pub fn poll(hwnd: isize, controller: &crate::controller::Controller) {
+/// Atiende el menú de la bandeja. Devuelve `true` si se pidió abrir Cut Editor.
+pub fn poll(hwnd: isize, controller: &crate::controller::Controller) -> bool {
+    let mut editor = false;
     while let Ok(event) = MenuEvent::receiver().try_recv() {
         use crate::controller::Command as C;
         match event.id().as_ref() {
             "show" => show(hwnd),
+            "editor" => editor = true,
             "capture" => controller.send(C::Toggle),
             "save" => controller.send(C::Save),
             "exit" => controller.send(C::Exit),
             _ => {}
         }
     }
+    editor
 }

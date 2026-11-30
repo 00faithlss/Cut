@@ -11,41 +11,51 @@ use std::time::Duration;
 
 const RELEASES: &str = "https://github.com/00faithlss/Cut/releases";
 
-const ITEMS: [(&str, &str, &str); 7] = [
+const ITEMS: [(&str, &str, &str); 9] = [
+    (
+        "window",
+        "Ventana del juego a 90 y 120 FPS",
+        "En Windows 11 reciente, la captura de ventana ya no se limita a 60 FPS.",
+    ),
+    (
+        "game",
+        "Ventana recordada",
+        "Cut vuelve a encontrar tu juego aunque cambie el título de su ventana, como FiveM.",
+    ),
+    (
+        "alert",
+        "Fuente de captura estable",
+        "Si Windows no permite capturar una ventana, la opción lo indica y no vuelve sola a pantalla completa.",
+    ),
+    (
+        "monitor",
+        "Aviso de frecuencia",
+        "Cut te avisa si eliges más FPS que los Hz de tu pantalla.",
+    ),
+    (
+        "spark",
+        "Captura con prioridad",
+        "Pierde menos imágenes cuando el juego exige la CPU y la GPU.",
+    ),
+    (
+        "upload",
+        "Actualización automática",
+        "Cut descarga cada versión nueva y la instala cuando dejas de usar el equipo. Puedes desactivarla en Ajustes.",
+    ),
     (
         "scissors",
-        "Cut Editor",
-        "Abre un MP4 en su propia ventana y edítalo mientras Cut sigue capturando.",
+        "Cut Editor en la bandeja",
+        "Ábrelo directamente desde el icono de Cut junto al reloj.",
+    ),
+    (
+        "folder",
+        "Registros de diagnóstico",
+        "Si algo falla, abre Ajustes › Registros y comparte el archivo.",
     ),
     (
         "sliders",
-        "Edición por pista",
-        "Corta el video y cada pista de audio por separado, cierra huecos y ajusta el volumen y los fundidos.",
-    ),
-    (
-        "play",
-        "Vista previa del recorte",
-        "Revisa el clip con sonido y a pantalla completa, y guarda fotogramas como imágenes.",
-    ),
-    (
-        "cursor",
-        "Línea de tiempo fluida",
-        "Acércala, desplázate con suavidad y usa marcadores para volver a cada jugada.",
-    ),
-    (
-        "film",
-        "Montajes con varios archivos",
-        "Agrega videos y audio; si traen varias pistas, cada una llega por separado.",
-    ),
-    (
-        "fit",
-        "Proporción y encuadre",
-        "Adapta el recorte a vertical, cuadrado u otros formatos, y elige qué parte se ve.",
-    ),
-    (
-        "save",
-        "Exportación de clips",
-        "Guarda el audio en una sola mezcla o con una pista por fuente, elige la calidad y copia el archivo o ábrelo en su carpeta.",
+        "Detalles de la interfaz",
+        "El aviso de actualización destaca arriba a la derecha, Novedades se desplaza con suavidad y Pausar fondo ya no se mueve.",
     ),
 ];
 
@@ -96,7 +106,14 @@ impl Studio {
             .id("news-list")
             .flex_1()
             .min_h(px(0.))
-            .overflow_y_scroll()
+            // Oculto en vez de scroll: la rueda se suaviza con `SmoothScroll`.
+            .overflow_hidden()
+            .track_scroll(&self.news_scroll.handle)
+            .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, window, cx| {
+                let delta = f32::from(ev.delta.pixel_delta(window.line_height()).y);
+                this.news_scroll.wheel(delta);
+                cx.notify();
+            }))
             .px(px(28.))
             .mt(px(24.));
         for (ic, title, body) in ITEMS {

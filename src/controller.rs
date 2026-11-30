@@ -13,10 +13,21 @@ use std::{
 use windows_capture::{monitor::Monitor, window::Window};
 use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Source {
     pub id: String,
     pub label: String,
+    /// Ejecutable de la ventana, sin extensión; vacío en las pantallas.
+    pub process: String,
+}
+
+/// Cómo reconocer una ventana aunque Windows le asigne otro HWND o cambie su título
+/// (FiveM, por ejemplo, pone el nombre del servidor en el título).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct WindowIdentity {
+    pub label: String,
+    #[serde(default)]
+    pub process: String,
 }
 
 // Conserva el JSON anterior (Profile) y añade la identidad de la ventana para
@@ -27,29 +38,79 @@ struct StoredCapture {
     profile: Profile,
     #[serde(default)]
     source_label: Option<String>,
+    #[serde(default)]
+    source_process: Option<String>,
+    /// Última ventana elegida, aunque ahora se capture la pantalla completa.
+    #[serde(default)]
+    last_window: Option<WindowIdentity>,
+}
+
+fn unique(sources: &[Source], matches: impl Fn(&Source) -> bool) -> Option<&Source> {
+    let mut found = sources.iter().filter(|source| matches(source));
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
 }
 
 fn resolve_source<'a>(
     profile: &Profile,
     label: Option<&str>,
+    process: Option<&str>,
     sources: &'a [Source],
 ) -> Option<&'a Source> {
     let by_id = sources.iter().find(|source| source.id == profile.id);
+    let process = process.filter(|process| !process.is_empty());
     if let Some(label) = label {
         if let Some(source) = by_id.filter(|source| source.label == label) {
             return Some(source);
         }
-        let mut matches = sources.iter().filter(|source| source.label == label);
-        if let Some(source) = matches.next()
-            && matches.next().is_none()
-        {
+        if let Some(source) = unique(sources, |source| source.label == label) {
             return Some(source);
         }
         if !profile.monitor {
+            // Mismo HWND y mismo programa: sólo cambió el título.
+            if let Some(process) = process {
+                if let Some(source) = by_id.filter(|source| source.process == process) {
+                    return Some(source);
+                }
+                return unique(sources, |source| source.process == process);
+            }
             return None;
         }
     }
     by_id.or_else(|| profile.monitor.then(|| sources.first()).flatten())
+}
+
+/// La ventana que conviene ofrecer al pasar a "Ventana del juego": la última usada si
+/// sigue abierta, si no la primera de la lista.
+pub fn preferred_window<'a>(
+    windows: &'a [Source],
+    last: Option<&WindowIdentity>,
+) -> Option<&'a Source> {
+    last.and_then(|last| {
+        unique(windows, |source| source.label == last.label).or_else(|| {
+            (!last.process.is_empty())
+                .then(|| unique(windows, |source| source.process == last.process))
+                .flatten()
+        })
+    })
+    .or_else(|| windows.first())
+}
+
+fn describe(profile: &Profile, label: Option<&str>) -> String {
+    format!(
+        "{} «{}» · {}p · {} FPS · {} Mb/s · {} s · cursor {}",
+        if profile.monitor {
+            "pantalla"
+        } else {
+            "ventana"
+        },
+        label.unwrap_or("?"),
+        profile.height,
+        profile.fps,
+        profile.bitrate,
+        profile.seconds,
+        if profile.cursor { "sí" } else { "no" }
+    )
 }
 
 fn profile_should_start(paused: bool) -> bool {
@@ -94,7 +155,15 @@ pub struct State {
     pub startup: bool,
     pub update: Option<crate::updates::Update>,
     pub progress: Option<u64>,
+    /// La actualización ya se descargó sola y espera a instalarse.
+    pub update_ready: bool,
     pub exit_ready: bool,
+    /// Por qué no se puede capturar una ventana en este equipo; `None` si se puede.
+    pub window_capture: Option<String>,
+    /// Última ventana elegida, para volver a ella al pasar a "Ventana del juego".
+    pub last_window: Option<WindowIdentity>,
+    /// Frecuencia de la pantalla que se captura: más FPS que esto sólo repite imágenes.
+    pub display_hz: Option<u32>,
 }
 pub enum Command {
     Profile(Profile),
@@ -127,6 +196,8 @@ pub enum Command {
     Progress(u64),
     Download(Result<crate::updates::Download, String>),
     Picked(Result<Option<PathBuf>, String>),
+    /// Abre la carpeta de registros de diagnóstico.
+    Logs,
 }
 
 fn release_command(pending: &mut Option<Profile>) -> Option<Command> {
@@ -187,7 +258,14 @@ impl Controller {
             startup: startup_value(),
             update: None,
             progress: None,
+            update_ready: false,
             exit_ready: false,
+            window_capture: crate::compat::Capabilities::current()
+                .map_err(|error| error.to_string())
+                .and_then(|cap| cap.check_window_capture(false).map_err(str::to_owned))
+                .err(),
+            last_window: None,
+            display_hz: None,
         }));
         let controller = Self { tx, state };
         let worker = controller.clone();
@@ -196,6 +274,10 @@ impl Controller {
     }
     pub fn send(&self, command: Command) {
         let _ = self.tx.send(command);
+    }
+    /// Cambia cada vez que cambia el estado; leerlo no copia nada.
+    pub fn revision(&self) -> u64 {
+        self.state.lock().unwrap().revision
     }
     pub fn snapshot(&self) -> State {
         self.state.lock().unwrap().clone()
@@ -234,9 +316,19 @@ impl Controller {
         let mut persist_at: Option<Instant> = None;
         let mut monitor = None;
         let mut next_update = Instant::now();
+        let mut manual_check = false;
+        // La descarga la empezó Cut solo: se instala cuando no se está usando el equipo.
+        let mut auto_download = false;
+        let mut ready: Option<crate::updates::Download> = None;
+        let started = Instant::now();
+        let mut next_install_check = Instant::now();
         let mut checking = false;
         let mut choosing = false;
         let mut next_retry = Instant::now();
+        crate::logs::system_report();
+        if !registered && std::env::var_os("CUT_NATIVE_VALIDATION").is_none() {
+            crate::log_warn!("No se pudieron registrar los atajos globales de teclado y mouse.");
+        }
         self.refresh_sources();
         let stored = std::fs::read(MixerCache::path().with_file_name("captura.json"))
             .ok()
@@ -245,6 +337,22 @@ impl Controller {
         let mut source_label = stored
             .as_ref()
             .and_then(|capture| capture.source_label.clone());
+        let mut source_process = stored
+            .as_ref()
+            .and_then(|capture| capture.source_process.clone());
+        let mut last_window = stored.as_ref().and_then(|capture| {
+            capture.last_window.clone().or_else(|| {
+                // Configuraciones anteriores sólo guardaban la fuente actual.
+                (!capture.profile.monitor)
+                    .then(|| capture.source_label.clone())
+                    .flatten()
+                    .map(|label| WindowIdentity {
+                        label,
+                        process: capture.source_process.clone().unwrap_or_default(),
+                    })
+            })
+        });
+        self.change(|s| s.last_window.clone_from(&last_window));
         if let Some(capture) = stored {
             let mut profile = capture.profile;
             let source = self.read(|s| {
@@ -253,12 +361,22 @@ impl Controller {
                 } else {
                     &s.windows
                 };
-                resolve_source(&profile, source_label.as_deref(), sources).cloned()
+                resolve_source(
+                    &profile,
+                    source_label.as_deref(),
+                    source_process.as_deref(),
+                    sources,
+                )
+                .cloned()
             });
             if let Some(source) = source {
                 profile.id = source.id;
                 self.send(Command::Profile(profile));
             } else {
+                crate::log_info!(
+                    "Esperando la fuente guardada: {}",
+                    describe(&profile, source_label.as_deref())
+                );
                 self.change(|s| s.profile = profile);
                 self.notice("Esperando la fuente de captura…");
             }
@@ -267,12 +385,15 @@ impl Controller {
             profile.id = source.id;
             self.send(Command::Profile(profile));
         }
+        let mut previous_notices = std::collections::HashMap::<String, String>::new();
+        let mut was_active = false;
         loop {
             if let Ok(command) = rx.recv_timeout(Duration::from_millis(150)) {
                 let command = resolve_start(command, || self.read(|s| s.profile.clone()));
                 match command {
                     Command::Profile(profile) if !exiting => {
                         if profile.dimensions().is_err() {
+                            crate::log_warn!("Perfil de captura inválido: {profile:?}");
                             self.notice("Perfil de captura inválido.");
                             continue;
                         }
@@ -283,13 +404,14 @@ impl Controller {
                                         .map_err(std::io::Error::other)
                                 });
                             if let Err(error) = supported {
+                                crate::log_warn!("Captura de ventana rechazada: {error}");
                                 self.notice(error.to_string());
                                 continue;
                             }
                         }
                         let paused = self.read(|s| s.paused);
                         let unchanged = self.read(|s| s.profile == profile);
-                        let selected_label = self.read(|s| {
+                        let selected = self.read(|s| {
                             let sources = if profile.monitor {
                                 &s.monitors
                             } else {
@@ -298,14 +420,29 @@ impl Controller {
                             sources
                                 .iter()
                                 .find(|source| source.id == profile.id)
-                                .map(|source| source.label.clone())
+                                .cloned()
                         });
-                        if selected_label.is_some() || !unchanged {
-                            source_label = selected_label;
+                        if selected.is_some() || !unchanged {
+                            source_label = selected.as_ref().map(|s| s.label.clone());
+                            source_process = selected
+                                .as_ref()
+                                .map(|s| s.process.clone())
+                                .filter(|p| !p.is_empty());
+                        }
+                        if let Some(source) = selected.as_ref().filter(|_| !profile.monitor) {
+                            last_window = Some(WindowIdentity {
+                                label: source.label.clone(),
+                                process: source.process.clone(),
+                            });
+                            self.change(|s| s.last_window.clone_from(&last_window));
                         }
                         if unchanged && !paused && replay.as_ref().is_some_and(|r| !r.stalled()) {
                             continue;
                         }
+                        crate::log_info!(
+                            "Perfil de captura: {}",
+                            describe(&profile, source_label.as_deref())
+                        );
                         self.change(|s| {
                             s.profile = profile.clone();
                             if !paused {
@@ -315,10 +452,13 @@ impl Controller {
                         if let Ok(bytes) = serde_json::to_vec_pretty(&StoredCapture {
                             profile: profile.clone(),
                             source_label: source_label.clone(),
+                            source_process: source_process.clone(),
+                            last_window: last_window.clone(),
                         }) {
                             let path = MixerCache::path().with_file_name("captura.json");
                             let _ = std::fs::create_dir_all(path.parent().unwrap());
                             if let Err(e) = std::fs::write(path, bytes) {
+                                crate::log_warn!("No se pudo guardar captura.json: {e}");
                                 self.notice(e.to_string());
                             }
                         }
@@ -338,21 +478,51 @@ impl Controller {
                                 let _ = tx.send(Command::Released);
                             });
                         } else {
+                            let hz = display_hz(&profile);
                             match Replay::start(profile, settings.clone()) {
                                 Ok(value) => {
+                                    crate::log_info!(
+                                        "Replay iniciado: {}x{} a {} FPS, {} Mb/s, codificador {}{}",
+                                        value.profile.height * 16 / 9,
+                                        value.profile.height,
+                                        value.profile.fps,
+                                        value.profile.bitrate,
+                                        if value.software_encoding {
+                                            "por CPU"
+                                        } else {
+                                            "por hardware"
+                                        },
+                                        hz.map_or_else(String::new, |hz| format!(
+                                            ", pantalla a {hz} Hz"
+                                        ))
+                                    );
+                                    let fps = value.profile.fps;
                                     self.change(|s| {
                                         s.profile = value.profile.clone();
                                         s.software_encoding = value.software_encoding;
+                                        s.display_hz = hz;
                                     });
                                     let software = value.software_encoding;
                                     replay = Some(value);
-                                    self.notice(if software {
+                                    let notice = if software {
                                         "H.264 por CPU: respaldo de Windows, máximo 1080p y 30 FPS."
+                                            .to_string()
+                                    } else if let Some(hz) = hz.filter(|hz| fps > hz + 1) {
+                                        crate::log_warn!(
+                                            "Se piden {fps} FPS, pero la pantalla funciona a {hz} Hz."
+                                        );
+                                        format!(
+                                            "Tu pantalla funciona a {hz} Hz: a {fps} FPS el clip repetirá imágenes. Sube la frecuencia en la configuración de pantalla de Windows."
+                                        )
                                     } else {
-                                        ""
-                                    });
+                                        String::new()
+                                    };
+                                    self.notice(notice);
                                 }
-                                Err(e) => self.notice(e.to_string()),
+                                Err(e) => {
+                                    crate::log_error!("No se pudo iniciar el replay: {e}");
+                                    self.notice(e.to_string());
+                                }
                             }
                         }
                     }
@@ -395,6 +565,7 @@ impl Controller {
                         match value.save() {
                             Ok(()) => {
                                 *binding.lock().unwrap() = value;
+                                crate::hotkey::refresh_mouse_hook();
                                 self.change(|s| {
                                     s.hotkey = value;
                                     s.notice = format!("Guardar clip → {}", value.label());
@@ -430,6 +601,7 @@ impl Controller {
                         }
                         *settings.lock().unwrap() = Arc::new(next.clone());
                         *binding.lock().unwrap() = save;
+                        crate::hotkey::refresh_mouse_hook();
                         crate::hotkey::configure_talk(talk);
                         persist_at = None;
                         self.change(|s| {
@@ -485,6 +657,7 @@ impl Controller {
                                     s.mic_preview_ready = false;
                                     s.mic_preview_level = 0.;
                                 });
+                                crate::log_warn!("Prueba de micrófono interrumpida: {error}");
                                 self.notice(format!(
                                     "No se pudo continuar la prueba de micrófono: {error}"
                                 ));
@@ -498,6 +671,7 @@ impl Controller {
                         crate::hotkey::close_talk();
                         crate::hotkey::set_editing(value);
                         editing.store(value, std::sync::atomic::Ordering::Relaxed);
+                        crate::hotkey::refresh_mouse_hook();
                     }
                     Command::Save if !exiting => {
                         if queued.is_some() {
@@ -519,19 +693,28 @@ impl Controller {
                                     self.export(snapshot, directory);
                                 }
                             }
-                            Err(error) => self.notice(error.to_string()),
+                            Err(error) => {
+                                crate::log_warn!("No se pudo tomar el clip: {error}");
+                                self.notice(error.to_string());
+                            }
                         }
                     }
                     Command::Saved(result) => {
                         saving = false;
                         match result {
                             Ok(path) => {
+                                crate::log_info!(
+                                    "Clip guardado: {} ({:.1} MB)",
+                                    path.file_name().unwrap_or_default().to_string_lossy(),
+                                    std::fs::metadata(&path).map_or(0., |m| m.len() as f64) / 1e6
+                                );
                                 if crate::native_ui::preferences::Preferences::load().sound {
                                     play_saved();
                                 }
                                 self.notice(format!("Clip guardado en {}", path.display()));
                             }
                             Err(error) => {
+                                crate::log_error!("No se pudo guardar el clip: {error}");
                                 self.notice(format!("No se pudo guardar el clip. {error}"))
                             }
                         }
@@ -543,7 +726,15 @@ impl Controller {
                     Command::Sources => self.refresh_sources(),
                     Command::Devices(value) => self.change(|s| s.devices = value),
                     Command::Tracks(value) => self.change(|s| s.tracks = value),
-                    Command::Error(error) => self.notice(error),
+                    Command::Error(error) => {
+                        crate::log_warn!("{error}");
+                        self.notice(error);
+                    }
+                    Command::Logs => {
+                        if let Err(e) = crate::export_folder::open(&crate::logs::directory()) {
+                            self.notice(format!("No se pudo abrir la carpeta de registros: {e}"));
+                        }
+                    }
                     Command::Directory => {
                         if let Err(e) =
                             crate::export_folder::open(&self.read(|s| s.directory.clone()))
@@ -580,6 +771,7 @@ impl Controller {
                         if visible && !value {
                             self.send(Command::MicPreview(false));
                             editing.store(false, std::sync::atomic::Ordering::Relaxed);
+                            crate::hotkey::refresh_mouse_hook();
                             crate::hotkey::set_editing(false);
                             crate::hotkey::take_captured();
                             crate::hotkey::close_talk();
@@ -588,51 +780,87 @@ impl Controller {
                     }
                     Command::CheckUpdates => {
                         next_update = Instant::now();
+                        manual_check = true;
                         self.notice("Buscando actualizaciones…");
                     }
                     Command::Update(result) => {
                         checking = false;
-                        next_update = Instant::now() + Duration::from_secs(21600);
+                        let automatic = auto_update_enabled();
+                        // Con la actualización automática se revisa cada hora para que la
+                        // versión nueva llegue poco después de publicarse.
+                        next_update = Instant::now()
+                            + Duration::from_secs(if automatic { 3600 } else { 21600 });
+                        let manual = std::mem::take(&mut manual_check);
                         match result {
-                            Ok(value) => self.change(|s| {
-                                s.update = value;
-                                s.notice = if s.update.is_some() {
-                                    "Hay una actualización disponible."
-                                } else {
-                                    "Tienes la última versión."
+                            Ok(value) => {
+                                let found = value.clone();
+                                self.change(|s| {
+                                    s.update = value;
+                                    if s.update.is_some() {
+                                        s.notice = "Hay una actualización disponible.".into();
+                                    } else if manual {
+                                        s.notice = "Tienes la última versión.".into();
+                                    }
+                                });
+                                if let Some(release) = found
+                                    && automatic
+                                    && ready.is_none()
+                                    && self.read(|s| s.progress.is_none())
+                                {
+                                    crate::log_info!(
+                                        "Descargando la versión {} automáticamente.",
+                                        release.version
+                                    );
+                                    auto_download = true;
+                                    self.download_update(release);
                                 }
-                                .into();
-                            }),
-                            Err(e) => self.notice(e),
+                            }
+                            Err(e) => {
+                                crate::log_warn!("No se pudo buscar actualizaciones: {e}");
+                                if manual {
+                                    self.notice(e);
+                                }
+                            }
+                        }
+                    }
+                    Command::InstallUpdate if ready.is_some() => {
+                        if crate::instance::editor_is_open() {
+                            self.notice("Cierra Cut Editor para instalar la actualización.");
+                        } else if let Some(download) = ready.take() {
+                            self.install_update(download);
                         }
                     }
                     Command::InstallUpdate if self.read(|s| s.progress.is_none()) => {
                         if crate::instance::editor_is_open() {
                             self.notice("Cierra Cut Editor para instalar la actualización.");
                         } else if let Some(release) = self.read(|s| s.update.clone()) {
-                            self.change(|s| s.progress = Some(0));
-                            let tx = self.tx.clone();
-                            thread::spawn(move || {
-                                let result = crate::updates::download(&release, |p| {
-                                    let _ = tx.send(Command::Progress(p));
-                                })
-                                .map_err(|e| e.to_string());
-                                let _ = tx.send(Command::Download(result));
-                            });
+                            auto_download = false;
+                            self.download_update(release);
                         }
+                    }
+                    Command::InstallUpdate => {
+                        // Ya se está descargando sola: al terminar se instala enseguida.
+                        auto_download = false;
                     }
                     Command::Progress(value) => self.change(|s| s.progress = Some(value)),
                     Command::Download(result) => match result {
-                        Ok(value) => match crate::updates::install(value) {
-                            Ok(()) => self.send(Command::Exit),
-                            Err(e) => {
-                                self.change(|s| s.progress = None);
-                                self.notice(e.to_string());
-                            }
-                        },
+                        Ok(value) if auto_download => {
+                            crate::log_info!(
+                                "Actualización descargada; se instalará cuando no uses el equipo."
+                            );
+                            ready = Some(value);
+                            self.change(|s| {
+                                s.progress = None;
+                                s.update_ready = true;
+                            });
+                        }
+                        Ok(value) => self.install_update(value),
                         Err(e) => {
+                            crate::log_error!("No se pudo descargar la actualización: {e}");
                             self.change(|s| s.progress = None);
-                            self.notice(e);
+                            if !auto_download {
+                                self.notice(e);
+                            }
                         }
                     },
                     Command::Exit => {
@@ -665,6 +893,19 @@ impl Controller {
                 .save(&MixerCache::path())
                 {
                     self.notice(format!("No se pudo guardar la configuración: {e}"));
+                }
+            }
+            if ready.is_some() && !exiting && !saving && Instant::now() >= next_install_check {
+                next_install_check = Instant::now() + Duration::from_secs(10);
+                // Al poco de abrir Cut el replay está casi vacío; después, sólo cuando
+                // nadie toca el teclado ni el mouse, para no cortar una partida.
+                let quiet = started.elapsed() < Duration::from_secs(180)
+                    || idle_time() >= Duration::from_secs(300);
+                if quiet && auto_update_enabled() && !crate::instance::editor_is_open() {
+                    crate::log_info!("Instalando la actualización descargada.");
+                    if let Some(download) = ready.take() {
+                        self.install_update(download);
+                    }
                 }
             }
             if exiting && !retiring && !saving {
@@ -706,6 +947,20 @@ impl Controller {
             }
             let paused = self.read(|s| s.paused);
             let active = !paused && replay.as_ref().is_some_and(|r| !r.stalled());
+            if active != was_active {
+                if active {
+                    crate::log_info!("La captura está recibiendo video.");
+                } else if !paused && !exiting && replay.is_some() {
+                    crate::log_warn!(
+                        "La captura dejó de recibir video ({}).",
+                        replay
+                            .as_ref()
+                            .and_then(|r| r.status().1)
+                            .unwrap_or_else(|| "sin fotogramas recientes".into())
+                    );
+                }
+                was_active = active;
+            }
             if self.read(|s| s.active) != active {
                 self.change(|s| s.active = active);
             }
@@ -718,7 +973,13 @@ impl Controller {
                     } else {
                         &s.windows
                     };
-                    resolve_source(&s.profile, source_label.as_deref(), sources).map(|source| {
+                    resolve_source(
+                        &s.profile,
+                        source_label.as_deref(),
+                        source_process.as_deref(),
+                        sources,
+                    )
+                    .map(|source| {
                         let mut profile = s.profile.clone();
                         profile.id.clone_from(&source.id);
                         profile
@@ -728,6 +989,18 @@ impl Controller {
                     self.send(Command::Profile(profile));
                 }
             }
+            let notices = replay
+                .as_ref()
+                .map(Replay::audio_notices)
+                .unwrap_or_default();
+            if notices != previous_notices {
+                for (id, message) in &notices {
+                    if previous_notices.get(id) != Some(message) {
+                        crate::log_warn!("Audio «{id}»: {message}");
+                    }
+                }
+                previous_notices.clone_from(&notices);
+            }
             if visible {
                 let buffer_bytes = replay.as_ref().map_or(0, Replay::buffer_bytes);
                 let (seconds, error) = replay.as_ref().map_or((0, None), Replay::status);
@@ -736,20 +1009,27 @@ impl Controller {
                     .filter(|_| active)
                     .map(Replay::levels)
                     .unwrap_or_default();
-                let notices = replay
-                    .as_ref()
-                    .map(Replay::audio_notices)
-                    .unwrap_or_default();
-                self.change(|s| {
-                    s.seconds = seconds;
-                    s.buffer_bytes = buffer_bytes;
-                    s.active = active;
-                    s.levels = levels;
-                    s.notices = notices;
-                    if let Some(error) = error {
-                        s.notice = error;
-                    }
+                // Sólo avisa a la interfaz cuando algo cambió.
+                let changed = self.read(|s| {
+                    s.seconds != seconds
+                        || s.buffer_bytes != buffer_bytes
+                        || s.active != active
+                        || s.levels != levels
+                        || s.notices != notices
+                        || error.as_ref().is_some_and(|error| *error != s.notice)
                 });
+                if changed {
+                    self.change(|s| {
+                        s.seconds = seconds;
+                        s.buffer_bytes = buffer_bytes;
+                        s.active = active;
+                        s.levels = levels;
+                        s.notices = notices;
+                        if let Some(error) = error {
+                            s.notice = error;
+                        }
+                    });
+                }
             }
         }
     }
@@ -762,6 +1042,30 @@ impl Controller {
                     .unwrap_or_else(|_| Err("El exportador se interrumpió.".into()));
             let _ = tx.send(Command::Saved(result));
         });
+    }
+    fn download_update(&self, release: crate::updates::Update) {
+        self.change(|s| s.progress = Some(0));
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let result = crate::updates::download(&release, |p| {
+                let _ = tx.send(Command::Progress(p));
+            })
+            .map_err(|e| e.to_string());
+            let _ = tx.send(Command::Download(result));
+        });
+    }
+    fn install_update(&self, download: crate::updates::Download) {
+        match crate::updates::install(download) {
+            Ok(()) => self.send(Command::Exit),
+            Err(e) => {
+                crate::log_error!("No se pudo instalar la actualización: {e}");
+                self.change(|s| {
+                    s.progress = None;
+                    s.update_ready = false;
+                });
+                self.notice(e.to_string());
+            }
+        }
     }
     fn refresh_sources(&self) {
         let (monitors, windows) = capture_sources();
@@ -792,6 +1096,7 @@ fn capture_sources() -> (Vec<Source>, Vec<Source>) {
                 Source {
                     id: index.to_string(),
                     label,
+                    process: String::new(),
                 },
             )
         })
@@ -806,13 +1111,59 @@ fn capture_sources() -> (Vec<Source>, Vec<Source>) {
             if title.trim().is_empty() || title == "Cut" {
                 return None;
             }
+            let process = window
+                .process_name()
+                .ok()
+                .and_then(|name| {
+                    std::path::Path::new(&name)
+                        .file_stem()
+                        .map(|stem| stem.to_string_lossy().into_owned())
+                })
+                .unwrap_or_default();
             Some(Source {
                 id: (window.as_raw_hwnd() as isize).to_string(),
                 label: title,
+                process,
             })
         })
         .collect();
     (monitors, windows)
+}
+
+/// Frecuencia de la pantalla que se va a capturar (la que contiene la ventana).
+fn auto_update_enabled() -> bool {
+    std::env::var_os("CUT_NATIVE_VALIDATION").is_none()
+        && crate::native_ui::preferences::Preferences::load().auto_update
+}
+
+/// Tiempo desde la última vez que se usó el teclado o el mouse en Windows.
+fn idle_time() -> Duration {
+    use windows::Win32::{
+        System::SystemInformation::GetTickCount,
+        UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+    };
+    let mut info = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    if !unsafe { GetLastInputInfo(&mut info) }.as_bool() {
+        return Duration::ZERO;
+    }
+    let now = unsafe { GetTickCount() };
+    Duration::from_millis(u64::from(now.wrapping_sub(info.dwTime)))
+}
+
+fn display_hz(profile: &Profile) -> Option<u32> {
+    let monitor = if profile.monitor {
+        Monitor::enumerate()
+            .ok()?
+            .get(profile.id.parse::<usize>().ok()?)
+            .copied()?
+    } else {
+        let handle: isize = profile.id.parse().ok()?;
+        Window::from_raw_hwnd(handle as *mut _).monitor()?
+    };
+    monitor.refresh_rate().ok().filter(|hz| *hz > 1)
 }
 
 fn startup_value() -> bool {
@@ -901,12 +1252,16 @@ mod tests {
         let sources = vec![Source {
             id: "202".into(),
             label: "Juego".into(),
+            ..Default::default()
         }];
         assert_eq!(
-            resolve_source(&profile(false, "101"), Some("Juego"), &sources).map(|s| s.id.as_str()),
+            resolve_source(&profile(false, "101"), Some("Juego"), None, &sources)
+                .map(|s| s.id.as_str()),
             Some("202")
         );
-        assert!(resolve_source(&profile(false, "101"), Some("Otro juego"), &sources).is_none());
+        assert!(
+            resolve_source(&profile(false, "101"), Some("Otro juego"), None, &sources).is_none()
+        );
     }
 
     #[test]
@@ -915,14 +1270,17 @@ mod tests {
             Source {
                 id: "101".into(),
                 label: "Correo".into(),
+                ..Default::default()
             },
             Source {
                 id: "202".into(),
                 label: "Juego".into(),
+                ..Default::default()
             },
         ];
         assert_eq!(
-            resolve_source(&profile(false, "101"), Some("Juego"), &sources).map(|s| s.id.as_str()),
+            resolve_source(&profile(false, "101"), Some("Juego"), None, &sources)
+                .map(|s| s.id.as_str()),
             Some("202")
         );
     }
@@ -933,15 +1291,18 @@ mod tests {
             Source {
                 id: "202".into(),
                 label: "Juego".into(),
+                ..Default::default()
             },
             Source {
                 id: "303".into(),
                 label: "Juego".into(),
+                ..Default::default()
             },
         ];
-        assert!(resolve_source(&profile(false, "101"), Some("Juego"), &sources).is_none());
+        assert!(resolve_source(&profile(false, "101"), Some("Juego"), None, &sources).is_none());
         assert_eq!(
-            resolve_source(&profile(false, "202"), Some("Juego"), &sources).map(|s| s.id.as_str()),
+            resolve_source(&profile(false, "202"), Some("Juego"), None, &sources)
+                .map(|s| s.id.as_str()),
             Some("202")
         );
     }
@@ -968,16 +1329,86 @@ mod tests {
         let sources = vec![Source {
             id: "0".into(),
             label: "Pantalla".into(),
+            ..Default::default()
         }];
         assert_eq!(
-            resolve_source(&profile(true, "1"), None, &sources).map(|s| s.id.as_str()),
+            resolve_source(&profile(true, "1"), None, None, &sources).map(|s| s.id.as_str()),
             Some("0")
         );
         assert_eq!(
-            resolve_source(&profile(false, "0"), None, &sources).map(|s| s.id.as_str()),
+            resolve_source(&profile(false, "0"), None, None, &sources).map(|s| s.id.as_str()),
             Some("0")
         );
-        assert!(resolve_source(&profile(false, "1"), None, &sources).is_none());
+        assert!(resolve_source(&profile(false, "1"), None, None, &sources).is_none());
+    }
+
+    fn window(id: &str, label: &str, process: &str) -> Source {
+        Source {
+            id: id.into(),
+            label: label.into(),
+            process: process.into(),
+        }
+    }
+
+    #[test]
+    fn window_whose_title_changes_is_recovered_by_its_program() {
+        // FiveM pone el nombre del servidor en el título.
+        let sources = vec![
+            window("101", "Correo", "outlook"),
+            window(
+                "202",
+                "FiveM® by Cfx.re - Otro servidor",
+                "FiveM_GTAProcess",
+            ),
+        ];
+        let found = resolve_source(
+            &profile(false, "202"),
+            Some("FiveM® by Cfx.re - MysticosRP"),
+            Some("FiveM_GTAProcess"),
+            &sources,
+        );
+        assert_eq!(found.map(|s| s.id.as_str()), Some("202"));
+        let reopened = resolve_source(
+            &profile(false, "999"),
+            Some("FiveM® by Cfx.re - MysticosRP"),
+            Some("FiveM_GTAProcess"),
+            &sources,
+        );
+        assert_eq!(reopened.map(|s| s.id.as_str()), Some("202"));
+        let twice = [
+            sources.clone(),
+            vec![window("303", "FiveM", "FiveM_GTAProcess")],
+        ]
+        .concat();
+        assert!(
+            resolve_source(
+                &profile(false, "999"),
+                Some("Juego"),
+                Some("FiveM_GTAProcess"),
+                &twice
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn switching_to_window_mode_prefers_the_last_window() {
+        let sources = vec![
+            window("101", "Correo", "outlook"),
+            window("202", "Servidor nuevo", "FiveM_GTAProcess"),
+        ];
+        let last = WindowIdentity {
+            label: "Servidor viejo".into(),
+            process: "FiveM_GTAProcess".into(),
+        };
+        assert_eq!(
+            preferred_window(&sources, Some(&last)).map(|s| s.id.as_str()),
+            Some("202")
+        );
+        assert_eq!(
+            preferred_window(&sources, None).map(|s| s.id.as_str()),
+            Some("101")
+        );
     }
 
     #[test]

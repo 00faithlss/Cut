@@ -173,7 +173,7 @@ pub fn render(
                     active(progress, 0.82 * relative / edit.total())?;
                     let (key, packet) = if i < part.encode {
                         let packet = boundary.next().ok_or("Falta un fotograma del corte.")?;
-                        (packet.is_keyframe, mp4::length_prefixed(&packet.data)?)
+                        (packet.is_keyframe, mp4::into_length_prefixed(packet.data)?)
                     } else {
                         Clip::read(&mut source, sample, &mut bytes)?;
                         (sample.key, bytes.clone())
@@ -475,7 +475,7 @@ fn encode(
     let first = super::clip::media(clip, sources, medium).ok_or("Falta un video importado.")?;
     let mut reader = Reader::open(&first.path, &device)?;
     let mut compositor = Compositor::new(&device)?;
-    let mut scaler = Scaler::new(&device, w, h, fps, DXGI_FORMAT_NV12)?;
+    let mut scaler = Scaler::new(&device, (w, h), w, h, fps, DXGI_FORMAT_NV12)?;
     let mut current = reader.read()?;
     let mut next = None;
     let mut last_segment = None;
@@ -507,7 +507,7 @@ fn encode(
                 start,
                 end.saturating_sub(start),
                 packet.is_keyframe,
-                mp4::length_prefixed(&packet.data)?,
+                mp4::into_length_prefixed(packet.data)?,
             )?;
             processed += 1;
         }

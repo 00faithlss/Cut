@@ -29,6 +29,8 @@ mod hotkey;
 #[cfg(windows)]
 mod instance;
 #[cfg(windows)]
+mod logs;
+#[cfg(windows)]
 mod mic_preview;
 #[cfg(windows)]
 mod microphone;
@@ -41,6 +43,8 @@ mod mp4;
 #[cfg(windows)]
 mod native_ui;
 #[cfg(windows)]
+mod priority;
+#[cfg(windows)]
 mod replay;
 #[cfg(windows)]
 mod scale;
@@ -52,12 +56,15 @@ fn main() {
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
     if command.as_deref() == Some(std::ffi::OsStr::new(native_ui::editor::ARG)) {
+        logs::init("editor");
         let light = args.next().is_some_and(|value| value == "light");
         let directory = args
             .next()
             .map(std::path::PathBuf::from)
             .unwrap_or_else(export_folder::load);
         if let Err(error) = native_ui::editor::run(light, directory, args.next().map(Into::into)) {
+            log_error!("Cut Editor terminó con un error: {error}");
+            logs::flush();
             editor::shell::error(None, &error.to_string());
             std::process::exit(1);
         }
@@ -74,9 +81,12 @@ fn main() {
         }
         return;
     }
+    logs::init("cut");
     if let Err(error) = native_ui::run() {
+        log_error!("Cut terminó con un error: {error}");
         eprintln!("Cut: {error}");
     }
+    logs::flush();
 }
 
 #[cfg(not(windows))]

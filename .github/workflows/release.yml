@@ -19,6 +19,8 @@ jobs:
     timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
+      # La compilación incremental no sirve en CI y agranda la caché.
+      CARGO_INCREMENTAL: 0
     defaults:
       run:
         shell: pwsh
@@ -61,6 +63,13 @@ jobs:
             choco install innosetup --yes --no-progress
             if ($LASTEXITCODE) { throw 'No se pudo instalar Inno Setup.' }
           }
+      # Guarda las dependencias ya compiladas (GPUI y demás) entre releases: sin esto
+      # cada publicación las compilaba desde cero. Solo se recompila Cut.
+      - name: Reutilizar la compilación de dependencias
+        if: steps.version.outputs.skip != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: cut-windows
       - name: Probar y construir el instalador
         if: steps.version.outputs.skip != 'true'
         run: |

@@ -230,7 +230,10 @@ impl Thumbs {
         Self(latest)
     }
 
-    pub fn want(&self, shots: Vec<Shot>) {
+    pub fn want(&self, mut shots: Vec<Shot>) {
+        // En orden de archivo y tiempo, cada miniatura sigue decodificando desde la
+        // anterior en vez de volver al fotograma clave (hasta 1 s de video por miniatura).
+        shots.sort_by(|a, b| a.path.cmp(&b.path).then(a.time.total_cmp(&b.time)));
         self.0.set(shots);
     }
 }

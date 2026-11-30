@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.1 · Hotfix
+
+- **Ventana del juego a 90 y 120 FPS.** En Windows 11 reciente, la captura de ventana ya no se limita a 60 FPS.
+- **Ventana recordada.** Cut vuelve a encontrar tu juego aunque cambie el título de su ventana, como FiveM.
+- **Fuente de captura estable.** Si Windows no permite capturar una ventana, la opción lo indica y no vuelve sola a pantalla completa.
+- **Aviso de frecuencia.** Cut te avisa si eliges más FPS que los Hz de tu pantalla.
+- **Captura con prioridad.** Pierde menos imágenes cuando el juego exige la CPU y la GPU.
+- **Actualización automática.** Cut descarga cada versión nueva y la instala cuando dejas de usar el equipo. Puedes desactivarla en Ajustes.
+- **Cut Editor en la bandeja.** Ábrelo directamente desde el icono de Cut junto al reloj.
+- **Registros de diagnóstico.** Si algo falla, abre Ajustes › Registros y comparte el archivo.
+- **Detalles de la interfaz.** El aviso de actualización destaca arriba a la derecha, Novedades se desplaza con suavidad y Pausar fondo ya no se mueve.
+
 ## 0.4.0
 
 - **Cut Editor.** Abre un MP4 en su propia ventana y edítalo mientras Cut sigue capturando.

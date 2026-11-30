@@ -142,6 +142,7 @@ impl Studio {
         let dur_idx = DURATIONS.iter().position(|d| *d == p.seconds).unwrap_or(5);
         let source_value = self.source_label();
         let mix = self.state.settings.clip_audio == ClipAudio::Mixed;
+        let window_unavailable = self.state.window_capture.is_some();
 
         // --- Fuente de captura ---
         let source_section = card(th)
@@ -168,18 +169,25 @@ impl Studio {
                 div()
                     .flex()
                     .gap(px(12.))
-                    .child(self.source_card(
-                        th,
-                        "src-window",
-                        (
-                            "window",
-                            "Ventana del juego",
-                            "Solo esa ventana. Si se cierra, Cut espera a que vuelva.",
-                        ),
-                        !monitor,
-                        cx,
-                        false,
-                    ))
+                    .child(
+                        self.source_card(
+                            th,
+                            "src-window",
+                            (
+                                "window",
+                                "Ventana del juego",
+                                if window_unavailable {
+                                    "No disponible en esta versión de Windows. Usa la pantalla completa."
+                                } else {
+                                    "Solo esa ventana. Si se cierra, Cut espera a que vuelva."
+                                },
+                            ),
+                            !monitor,
+                            cx,
+                            false,
+                        )
+                        .when(window_unavailable, |card| card.opacity(0.55)),
+                    )
                     .child(self.source_card(
                         th,
                         "src-monitor",
@@ -276,6 +284,22 @@ impl Studio {
                         set_fps,
                         cx,
                     ))
+                    .when_some(
+                        self.state.display_hz.filter(|hz| p.fps > hz + 1),
+                        |d, hz| {
+                            d.child(
+                                div()
+                                    .ml(px(132.))
+                                    .mt(px(-10.))
+                                    .text_size(px(12.))
+                                    .line_height(relative(1.5))
+                                    .text_color(th.muted)
+                                    .child(format!(
+                                        "Tu pantalla funciona a {hz} Hz: por encima de eso el clip repite imágenes."
+                                    )),
+                            )
+                        },
+                    )
                     .child(group(
                         self,
                         "Bitrate",
