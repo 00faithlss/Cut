@@ -106,7 +106,19 @@ pub fn reveal(path: &Path) -> Result<()> {
 }
 
 pub fn copy(owner: HWND, path: &Path) -> Result<()> {
-    let filename: Vec<_> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+    copy_many(owner, &[path.to_path_buf()])
+}
+
+/// Varios archivos a la vez: la lista CF_HDROP lleva cada ruta terminada en cero y
+/// un cero más al final.
+pub fn copy_many(owner: HWND, paths: &[PathBuf]) -> Result<()> {
+    let mut filename: Vec<u16> = Vec::new();
+    for path in paths {
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.clone());
+        filename.extend(absolute.as_os_str().encode_wide());
+        filename.push(0);
+    }
+    filename.push(0);
     let header = DROPFILES {
         pFiles: size_of::<DROPFILES>() as u32,
         fWide: true.into(),

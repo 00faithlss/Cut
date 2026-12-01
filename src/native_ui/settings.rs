@@ -756,6 +756,24 @@ impl Studio {
                     .child("Registros")
                     .on_click(cx.listener(|this, _, _, _| this.controller.send(C::Logs))),
             )
+            .child(
+                ghost(th, "open-website")
+                    .h(px(38.))
+                    .px(px(14.))
+                    .rounded(px(12.))
+                    .child(icon("globe", 15., th.text))
+                    .child("Página web")
+                    .on_click(|_, _, cx| cx.open_url(super::overlays::WEBSITE)),
+            )
+            .child(
+                ghost(th, "open-repository")
+                    .h(px(38.))
+                    .px(px(14.))
+                    .rounded(px(12.))
+                    .child(icon("github", 15., th.text))
+                    .child("Repositorio")
+                    .on_click(|_, _, cx| cx.open_url(super::overlays::REPOSITORY)),
+            )
     }
 
     pub(super) fn settings(&mut self, th: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {

@@ -199,6 +199,38 @@ impl Theme {
         }
     }
 
+    /// Velo neutro: blanco en el tema oscuro y negro en el claro, con la opacidad dada.
+    pub fn ink(&self, a: f32) -> Hsla {
+        hexa(if self.light { 0x000000 } else { 0xFFFFFF }, a)
+    }
+    /// Texto de cuerpo, un punto menos intenso que `text`.
+    pub fn body(&self) -> Hsla {
+        hex(if self.light { 0x1E1E1C } else { 0xE4E4E0 })
+    }
+    /// Superficie de los diálogos y del reproductor.
+    pub fn dialog(&self) -> Hsla {
+        hex(if self.light { 0xFFFFFF } else { 0x131312 })
+    }
+    /// Rojo de "Eliminar" como texto.
+    pub fn danger(&self) -> Hsla {
+        hex(if self.light { 0xB42318 } else { 0xFF7A6E })
+    }
+    pub fn danger_fill(&self) -> Hsla {
+        hex(if self.light { 0xB42318 } else { 0xC4261D })
+    }
+    pub fn danger_fill_hover(&self) -> Hsla {
+        hex(if self.light { 0xA51F17 } else { 0xD63A2F })
+    }
+    pub fn danger_tint(&self) -> Hsla {
+        hexa(0xC4261D, if self.light { 0.08 } else { 0.10 })
+    }
+    pub fn danger_edge(&self) -> Hsla {
+        hexa(0xC4261D, 0.38)
+    }
+    pub fn danger_soft(&self) -> Hsla {
+        hexa(0xC4261D, 0.16)
+    }
+
     /// Ink ramp for the ASCII sharks (bright → dim) plus the accent as last entry.
     pub fn shark_inks(&self) -> [u32; 7] {
         if self.light {

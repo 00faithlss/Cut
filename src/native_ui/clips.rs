@@ -439,7 +439,7 @@ impl Studio {
                 "seg-duration",
                 DURATION_LABELS.iter().map(|s| s.to_string()).collect(),
                 dur_idx,
-                true,
+                false,
                 44.,
                 14.,
                 true,
@@ -549,7 +549,7 @@ impl Studio {
                                     .font_family(theme::mono())
                                     .text_size(px(12.))
                                     .truncate()
-                                    .child(self.state.directory.to_string_lossy().to_string()),
+                                    .child(super::widgets::short_path(&self.state.directory, 22)),
                             ),
                     )
                     .child(

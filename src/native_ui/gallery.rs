@@ -1,0 +1,2497 @@
+//! Pestaña Biblioteca: los clips grabados en cuadrícula o lista, con búsqueda,
+//! filtros, selección de varios, papelera con deshacer y el reproductor flotante.
+use super::{
+    Studio, Tab,
+    editor::field::Field,
+    theme::{self, Theme, hex, hexa, px},
+    viewer::{Mode, Viewer, ViewerEvent},
+    widgets::{self, cta, ghost, icon},
+};
+use crate::{
+    editor::{
+        compose::View,
+        model::Framing,
+        player::{Image, Screen, Shot, Thumbs},
+    },
+    library::{self, Entry, Local},
+};
+use gpui::{prelude::*, *};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+};
+
+/// Tamaño en que se decodifican las miniaturas.
+const POSTER: (u32, u32) = (448, 252);
+/// Ancho mínimo de una tarjeta y separación de la cuadrícula, en píxeles del diseño.
+const CARD_MIN: f32 = 240.;
+const GAP: f32 = 20.;
+/// Cuánto ofrece "Deshacer" antes de mandar los archivos a la papelera.
+const UNDO: Duration = Duration::from_secs(6);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    All,
+    Replays,
+    Cuts,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sort {
+    Recent,
+    Old,
+    Long,
+    Heavy,
+}
+
+const SORTS: [(Sort, &str); 4] = [
+    (Sort::Recent, "Más recientes"),
+    (Sort::Old, "Más antiguos"),
+    (Sort::Long, "Más largos"),
+    (Sort::Heavy, "Más pesados"),
+];
+
+#[derive(Clone, PartialEq)]
+pub(super) enum Menu {
+    Games,
+    Sort,
+    Clip(PathBuf),
+}
+
+enum Msg {
+    Poster(PathBuf, Option<Image>),
+    Scrub(Shot, Option<Image>),
+}
+
+struct Toast {
+    text: String,
+    undo: bool,
+}
+
+struct Group {
+    title: String,
+    sub: String,
+    items: Vec<Arc<Entry>>,
+}
+
+pub(super) struct Gallery {
+    entries: Vec<Arc<Entry>>,
+    loaded: bool,
+    scanning: bool,
+    again: bool,
+    signature: u64,
+    checked: Instant,
+    found_tx: mpsc::Sender<(Vec<Arc<Entry>>, bool)>,
+    found_rx: mpsc::Receiver<(Vec<Arc<Entry>>, bool)>,
+    rx: mpsc::Receiver<Msg>,
+    thumbs: Thumbs,
+    scrub: Screen,
+    posters: HashMap<PathBuf, Arc<RenderImage>>,
+    asked: usize,
+    scrubbed: Option<(PathBuf, Arc<RenderImage>)>,
+    scrub_asked: Option<(PathBuf, u64)>,
+    pub(super) trash: Vec<Arc<RenderImage>>,
+    pub(super) search: Entity<Field>,
+    kind: Kind,
+    sort: Sort,
+    game: Option<String>,
+    pub(super) menu: Option<Menu>,
+    hover: Option<PathBuf>,
+    x: f32,
+    areas: HashMap<PathBuf, Rc<Cell<Bounds<Pixels>>>>,
+    sel: Vec<PathBuf>,
+    pub(super) confirm: Option<Vec<PathBuf>>,
+    removed: HashSet<PathBuf>,
+    pending: Vec<PathBuf>,
+    toast: Option<Toast>,
+    toast_gen: u64,
+    width: Rc<Cell<f32>>,
+    seen: u64,
+    pub(super) viewer: Option<Entity<Viewer>>,
+    /// El buscador tiene el foco (se lee en cada dibujo, donde hay ventana).
+    pub(super) search_focused: bool,
+}
+
+fn picture(image: Image) -> Option<Arc<RenderImage>> {
+    let buffer = image::RgbaImage::from_raw(image.width, image.height, image.data)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+fn shot(entry: &Entry, time: f64) -> Shot {
+    let r = entry.clip.recorded;
+    let last = entry.dur() - 0.5 / f64::from(r.fps.max(1));
+    Shot {
+        path: entry.clip.path.clone(),
+        time: time.min(last).max(0.),
+        view: View::on_canvas(&Framing::default(), (r.w, r.h), POSTER),
+        size: POSTER,
+    }
+}
+
+/// Lo que está debajo del dibujo de un clip: el cuadro decodificado.
+fn frame(image: Option<Arc<RenderImage>>, radius: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            if let Some(image) = image {
+                let _ = window.paint_image(bounds, Corners::all(px(radius)), image, 0, false);
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// Chip oscuro sobre la miniatura (igual en tema claro y oscuro).
+fn chip(text: impl Into<SharedString>, mono: bool) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .h(px(24.))
+        .px(px(8.))
+        .rounded(px(8.))
+        .bg(hexa(0x080808, 0.74))
+        .border_1()
+        .border_color(hexa(0xFAFAF7, 0.10))
+        .text_size(px(11.))
+        .text_color(hex(0xF2F2EF))
+        .whitespace_nowrap()
+        .when(mono, |d| {
+            d.font_family(theme::mono()).font_weight(FontWeight::MEDIUM)
+        })
+        .when(!mono, |d| d.font_weight(FontWeight::SEMIBOLD))
+        .child(text.into())
+}
+
+/// Casilla de selección de 24 × 24.
+fn checkbox(th: &Theme, on: bool, over_video: bool, strong: bool) -> Div {
+    let base = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(px(24.))
+        .h(px(24.))
+        .rounded(px(8.))
+        .border(gpui::px(1.5));
+    if on {
+        base.bg(th.accent)
+            .border_color(th.accent)
+            .child(icon("check", 14., hex(0x0A0A0B)))
+    } else if over_video {
+        base.bg(hexa(0x080808, 0.5))
+            .border_color(hexa(0xFAFAF7, 0.6))
+    } else {
+        base.border_color(th.ink(if strong { 0.34 } else { 0.16 }))
+    }
+}
+
+fn menu_box(th: &Theme, width: f32) -> Div {
+    div()
+        .w(px(width))
+        .p(px(6.))
+        .rounded(px(16.))
+        .bg(th.menu)
+        .border_1()
+        .border_color(th.ghost_border)
+        .shadow_lg()
+        .occlude()
+}
+
+fn menu_item(th: &Theme, id: impl Into<ElementId>) -> Stateful<Div> {
+    let hover = th.ink(0.06);
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .w_full()
+        .px(px(12.))
+        .py(px(10.))
+        .rounded(px(11.))
+        .text_size(px(13.))
+        .text_color(th.body())
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+}
+
+fn menu_line(th: &Theme) -> Div {
+    div().h(px(1.)).mx(px(8.)).my(px(6.)).bg(th.line)
+}
+
+impl Gallery {
+    pub(super) fn new(light: bool, cx: &mut Context<Studio>) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let (found_tx, found_rx) = mpsc::channel();
+        let poster = tx.clone();
+        let search = cx.new(|cx| {
+            let mut field = Field::new(String::new(), cx);
+            field.light = light;
+            field
+        });
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        Self {
+            entries: Vec::new(),
+            loaded: false,
+            scanning: false,
+            again: false,
+            signature: 0,
+            checked: Instant::now(),
+            found_tx,
+            found_rx,
+            rx,
+            thumbs: Thumbs::new(move |shot, image| {
+                let _ = poster.send(Msg::Poster(shot.path, image.ok()));
+            }),
+            scrub: Screen::new(move |shot, image| {
+                let _ = tx.send(Msg::Scrub(shot, image.ok()));
+            }),
+            posters: HashMap::new(),
+            asked: usize::MAX,
+            scrubbed: None,
+            scrub_asked: None,
+            trash: Vec::new(),
+            search,
+            kind: Kind::All,
+            sort: Sort::Recent,
+            game: None,
+            menu: None,
+            hover: None,
+            x: 0.35,
+            areas: HashMap::new(),
+            sel: Vec::new(),
+            confirm: None,
+            removed: HashSet::new(),
+            pending: Vec::new(),
+            toast: None,
+            toast_gen: 0,
+            width: Rc::new(Cell::new(0.)),
+            seen: 0,
+            viewer: None,
+            search_focused: false,
+        }
+    }
+
+    fn live(&self) -> impl Iterator<Item = &Arc<Entry>> {
+        self.entries
+            .iter()
+            .filter(|e| !self.removed.contains(&e.path))
+    }
+
+    fn find(&self, path: &PathBuf) -> Option<Arc<Entry>> {
+        self.entries.iter().find(|e| &e.path == path).cloned()
+    }
+
+    /// Ya se leyó la carpeta y no quedó ningún clip.
+    pub(super) fn loaded_empty(&self) -> bool {
+        self.loaded && self.live().next().is_none()
+    }
+
+    fn is_new(&self, entry: &Entry) -> bool {
+        self.seen > 0 && entry.seconds() > self.seen
+    }
+}
+
+impl Studio {
+    // ---------- datos ----------
+
+    fn rescan(&mut self) {
+        if self.gallery.scanning {
+            self.gallery.again = true;
+            return;
+        }
+        self.gallery.scanning = true;
+        self.gallery.signature = library::signature(&self.state.directory);
+        self.gallery.checked = Instant::now();
+        let known = self
+            .gallery
+            .entries
+            .iter()
+            .map(|e| (e.path.clone(), e.clone()))
+            .collect();
+        library::scan(
+            self.state.directory.clone(),
+            known,
+            self.gallery.found_tx.clone(),
+        );
+    }
+
+    /// Al entrar en la pestaña: relee la carpeta y fija qué cuenta como nuevo.
+    pub(super) fn gallery_enter(&mut self) {
+        self.gallery.seen = self.prefs.library_seen;
+        self.prefs.library_seen = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.persist();
+        self.rescan();
+    }
+
+    pub(super) fn gallery_leave(&mut self) {
+        self.gallery.menu = None;
+        self.gallery.hover = None;
+        self.gallery.sel.clear();
+        self.gallery.confirm = None;
+    }
+
+    /// Respuestas de los hilos y vigilancia de la carpeta. Devuelve si hay que redibujar.
+    pub(super) fn gallery_poll(&mut self, visible: bool) -> bool {
+        let mut redraw = false;
+        while let Ok((list, done)) = self.gallery.found_rx.try_recv() {
+            let keep: HashSet<_> = list.iter().map(|e| e.path.clone()).collect();
+            let gone: Vec<_> = self
+                .gallery
+                .posters
+                .keys()
+                .filter(|p| !keep.contains(*p))
+                .cloned()
+                .collect();
+            for path in gone {
+                if let Some(image) = self.gallery.posters.remove(&path) {
+                    self.gallery.trash.push(image);
+                }
+            }
+            self.gallery.sel.retain(|p| keep.contains(p));
+            self.gallery.entries = list;
+            if done {
+                self.gallery.loaded = true;
+                self.gallery.scanning = false;
+                if std::mem::take(&mut self.gallery.again) {
+                    self.rescan();
+                }
+            }
+            redraw = true;
+        }
+        while let Ok(msg) = self.gallery.rx.try_recv() {
+            match msg {
+                Msg::Poster(path, image) => {
+                    if let Some(image) = image.and_then(picture)
+                        && let Some(old) = self.gallery.posters.insert(path, image)
+                    {
+                        self.gallery.trash.push(old);
+                    }
+                }
+                Msg::Scrub(shot, image) => {
+                    if let Some(image) = image.and_then(picture)
+                        && let Some((_, old)) = self.gallery.scrubbed.replace((shot.path, image))
+                    {
+                        self.gallery.trash.push(old);
+                    }
+                }
+            }
+            redraw = true;
+        }
+        // Miniaturas que faltan, de una vez: el hilo descarta el pedido anterior.
+        let missing: Vec<Shot> = self
+            .gallery
+            .live()
+            .filter(|e| !self.gallery.posters.contains_key(&e.path))
+            .map(|e| shot(e, e.dur() * 0.35))
+            .collect();
+        if missing.len() != self.gallery.asked {
+            self.gallery.asked = missing.len();
+            if !missing.is_empty() {
+                self.gallery.thumbs.want(missing);
+            }
+        }
+        if visible
+            && self.tab == Tab::Library
+            && !self.gallery.scanning
+            && self.gallery.checked.elapsed() > Duration::from_millis(1500)
+        {
+            self.gallery.checked = Instant::now();
+            if library::signature(&self.state.directory) != self.gallery.signature {
+                self.rescan();
+            }
+        }
+        redraw
+    }
+
+    fn query(&self, cx: &App) -> String {
+        self.gallery.search.read(cx).text().trim().to_lowercase()
+    }
+
+    fn visible_entries(&self, cx: &App) -> Vec<Arc<Entry>> {
+        let g = &self.gallery;
+        let q = self.query(cx);
+        let mut list: Vec<_> = g
+            .live()
+            .filter(|e| match g.kind {
+                Kind::All => true,
+                Kind::Replays => !e.cut,
+                Kind::Cuts => e.cut,
+            })
+            .filter(|e| g.game.as_ref().is_none_or(|game| &e.game == game))
+            .filter(|e| {
+                q.is_empty() || format!("{} {}", e.game, e.file).to_lowercase().contains(&q)
+            })
+            .cloned()
+            .collect();
+        match g.sort {
+            Sort::Recent => {}
+            Sort::Old => list.reverse(),
+            Sort::Long => list.sort_by(|a, b| b.dur().total_cmp(&a.dur())),
+            Sort::Heavy => list.sort_by_key(|e| std::cmp::Reverse(e.bytes)),
+        }
+        list
+    }
+
+    fn groups(&self, list: Vec<Arc<Entry>>) -> Vec<Group> {
+        let today = Local::now();
+        match self.gallery.sort {
+            Sort::Recent | Sort::Old => {
+                let mut groups: Vec<(i64, Group)> = Vec::new();
+                for entry in list {
+                    let day = entry.when.ordinal();
+                    match groups.last_mut() {
+                        Some((d, group)) if *d == day => group.items.push(entry),
+                        _ => {
+                            let (title, sub) = library::day_title(entry.when, today);
+                            groups.push((
+                                day,
+                                Group {
+                                    title,
+                                    sub,
+                                    items: vec![entry],
+                                },
+                            ));
+                        }
+                    }
+                }
+                groups.into_iter().map(|(_, g)| g).collect()
+            }
+            Sort::Long | Sort::Heavy if !list.is_empty() => vec![Group {
+                title: if self.gallery.sort == Sort::Long {
+                    "Más largos primero"
+                } else {
+                    "Más pesados primero"
+                }
+                .into(),
+                sub: String::new(),
+                items: list,
+            }],
+            _ => Vec::new(),
+        }
+    }
+
+    // ---------- acciones ----------
+
+    fn say(&mut self, text: impl Into<String>, undo: bool, cx: &mut Context<Self>) {
+        self.gallery.toast_gen += 1;
+        let generation = self.gallery.toast_gen;
+        self.gallery.toast = Some(Toast {
+            text: text.into(),
+            undo,
+        });
+        let wait = if undo {
+            UNDO
+        } else {
+            Duration::from_millis(3200)
+        };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.gallery.toast_gen == generation {
+                    this.gallery.toast = None;
+                    if undo {
+                        this.gallery_flush();
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Manda a la papelera lo que ya no se puede deshacer.
+    pub(super) fn gallery_flush(&mut self) {
+        let paths = std::mem::take(&mut self.gallery.pending);
+        if paths.is_empty() {
+            return;
+        }
+        let controller = self.controller.clone();
+        std::thread::spawn(move || {
+            if let Err(error) = library::recycle(&paths) {
+                crate::log_warn!("Biblioteca: {error}");
+                controller.notice(format!("No se pudieron eliminar los clips. {error}"));
+            }
+        });
+    }
+
+    /// Al salir de Cut: sin esperar al hilo, para que nada quede a medias.
+    pub(super) fn gallery_flush_now(&mut self) {
+        let paths = std::mem::take(&mut self.gallery.pending);
+        if let Err(error) = library::recycle(&paths) {
+            crate::log_warn!("Biblioteca: {error}");
+        }
+    }
+
+    fn ask_delete(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.gallery.menu = None;
+        self.gallery.toast = None;
+        self.gallery.confirm = Some(paths);
+        cx.notify();
+    }
+
+    fn delete(&mut self, cx: &mut Context<Self>) {
+        let Some(paths) = self.gallery.confirm.take() else {
+            return;
+        };
+        // Lo anterior ya no se puede deshacer.
+        self.gallery_flush();
+        for path in &paths {
+            self.gallery.removed.insert(path.clone());
+        }
+        self.gallery.sel.retain(|p| !paths.contains(p));
+        let n = paths.len();
+        self.gallery.pending = paths;
+        self.say(
+            if n == 1 {
+                "Clip enviado a la papelera.".to_string()
+            } else {
+                format!("{n} clips enviados a la papelera.")
+            },
+            true,
+            cx,
+        );
+    }
+
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        let back = std::mem::take(&mut self.gallery.pending);
+        for path in &back {
+            self.gallery.removed.remove(path);
+        }
+        let n = back.len();
+        self.say(
+            if n == 1 {
+                "Clip restaurado.".to_string()
+            } else {
+                format!("{n} clips restaurados.")
+            },
+            false,
+            cx,
+        );
+    }
+
+    fn copy_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        match library::copy(self.hwnd, &paths) {
+            Ok(()) => {
+                let text = if paths.len() == 1 {
+                    "Archivo copiado. Pégalo directo en Discord o WhatsApp.".to_string()
+                } else {
+                    format!("{} archivos copiados. Pégalos donde quieras.", paths.len())
+                };
+                self.gallery.sel.clear();
+                self.say(text, false, cx);
+            }
+            Err(error) => self.say(format!("No se pudo copiar. {error}"), false, cx),
+        }
+    }
+
+    fn reveal_files(&mut self, paths: Vec<PathBuf>) {
+        std::thread::spawn(move || {
+            let _com = crate::com::Mta::enter();
+            if let Err(error) = library::reveal(&paths) {
+                crate::log_warn!("Biblioteca: no se pudo mostrar en la carpeta. {error}");
+            }
+        });
+    }
+
+    fn open_editor(&mut self, path: &Path, cx: &mut Context<Self>) {
+        match super::editor::launch_clip(self.light, &self.state.directory, path) {
+            Ok(()) => {
+                let file = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.say(format!("{file} se abre en Cut Editor."), false, cx);
+            }
+            Err(error) => self.say(format!("No se pudo abrir Cut Editor. {error}"), false, cx),
+        }
+    }
+
+    fn open_viewer(
+        &mut self,
+        path: &PathBuf,
+        mode: Mode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.gallery.find(path) else {
+            return;
+        };
+        self.gallery.menu = None;
+        self.gallery.toast = None;
+        let light = self.light;
+        let directory = self.state.directory.clone();
+        let viewer = cx.new(|cx| Viewer::new(entry, mode, light, directory, window, cx));
+        cx.subscribe_in(
+            &viewer,
+            window,
+            |this, _, event: &ViewerEvent, window, cx| {
+                this.viewer_event(event, window, cx);
+            },
+        )
+        .detach();
+        window.focus(&viewer.read(cx).focus.clone());
+        self.gallery.viewer = Some(viewer);
+        cx.notify();
+    }
+
+    fn viewer_event(&mut self, event: &ViewerEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.gallery.viewer = None;
+        window.focus(&self.focus);
+        match event {
+            ViewerEvent::Close => {}
+            ViewerEvent::Editor(path) => self.open_editor(&path.clone(), cx),
+            ViewerEvent::Saved(path, muted) => {
+                let file = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let tail = if *muted {
+                    " (con pistas silenciadas)."
+                } else {
+                    "."
+                };
+                self.say(format!("Recorte guardado: {file}{tail}"), false, cx);
+                self.rescan();
+            }
+        }
+        cx.notify();
+    }
+
+    fn toggle_sel(&mut self, path: &PathBuf, cx: &mut Context<Self>) {
+        if let Some(i) = self.gallery.sel.iter().position(|p| p == path) {
+            self.gallery.sel.remove(i);
+        } else {
+            self.gallery.sel.push(path.clone());
+        }
+        self.gallery.toast = None;
+        cx.notify();
+    }
+
+    /// El clip al que apuntan los atajos: el único seleccionado o el que está bajo el mouse.
+    fn target(&self) -> Option<PathBuf> {
+        match self.gallery.sel.as_slice() {
+            [one] => Some(one.clone()),
+            [] => self.gallery.hover.clone(),
+            _ => None,
+        }
+    }
+
+    fn targets(&self) -> Vec<PathBuf> {
+        if self.gallery.sel.is_empty() {
+            self.gallery.hover.clone().into_iter().collect()
+        } else {
+            self.gallery.sel.clone()
+        }
+    }
+
+    pub(super) fn gallery_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tab != Tab::Library
+            || self.gallery.confirm.is_some()
+            || self.gallery.viewer.is_some()
+            || self.gallery.search.read(cx).focused(window)
+        {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        let ctrl = event.keystroke.modifiers.control;
+        match (key, ctrl) {
+            ("enter", false) => {
+                if let Some(path) = self.target() {
+                    self.open_viewer(&path, Mode::Play, window, cx);
+                }
+            }
+            ("r", false) => {
+                if let Some(path) = self.target() {
+                    self.open_viewer(&path, Mode::Trim, window, cx);
+                }
+            }
+            ("e", false) => {
+                if let Some(path) = self.target() {
+                    self.open_editor(&path, cx);
+                }
+            }
+            ("c", true) => {
+                let paths = self.targets();
+                if !paths.is_empty() {
+                    self.copy_files(paths, cx);
+                }
+            }
+            ("delete", false) => {
+                let paths = self.targets();
+                self.ask_delete(paths, cx);
+            }
+            ("a", true) => {
+                self.gallery.sel = self
+                    .visible_entries(cx)
+                    .into_iter()
+                    .map(|e| e.path.clone())
+                    .collect();
+                cx.notify();
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// Cierra un menú un instante después: un clic en su propio botón no lo reabre.
+    fn dismiss_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(180))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.gallery.menu.as_ref() == Some(&menu) {
+                    this.gallery.menu = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
+        self.gallery.menu = if self.gallery.menu.as_ref() == Some(&menu) {
+            None
+        } else {
+            Some(menu)
+        };
+        cx.notify();
+    }
+
+    fn scrub_to(&mut self, path: &PathBuf, x: f32, cx: &mut Context<Self>) {
+        let x = x.clamp(0., 1.);
+        let moved = self.gallery.hover.as_ref() != Some(path) || (x - self.gallery.x).abs() > 0.004;
+        if !moved {
+            return;
+        }
+        self.gallery.hover = Some(path.clone());
+        self.gallery.x = x;
+        if let Some(entry) = self.gallery.find(path) {
+            // Un cuadro cada 0,2 s del clip basta para recorrerlo.
+            let time = f64::from(x) * entry.dur();
+            let step = (time * 5.).round() as u64;
+            if self.gallery.scrub_asked.as_ref() != Some(&(path.clone(), step)) {
+                self.gallery.scrub_asked = Some((path.clone(), step));
+                self.gallery.scrub.show(shot(&entry, step as f64 / 5.));
+            }
+        }
+        cx.notify();
+    }
+
+    // ---------- página ----------
+
+    pub(super) fn library(&mut self, th: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let live: Vec<_> = self.gallery.live().cloned().collect();
+        let total: u64 = live.iter().map(|e| e.bytes).sum();
+        let summary = if live.is_empty() {
+            "Sin clips".to_string()
+        } else {
+            format!(
+                "{} · {}",
+                plural(live.len(), "clip", "clips"),
+                library::size(total)
+            )
+        };
+        let mut out = vec![
+            div()
+                .flex()
+                .flex_wrap()
+                .items_end()
+                .justify_between()
+                .gap(px(16.))
+                .mb(px(28.))
+                .child(widgets::h1(th, "Biblioteca"))
+                .child(
+                    widgets::halo(th)
+                        .flex()
+                        .items_center()
+                        .gap(px(16.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .child(widgets::mono_text(summary, 12., th.secondary))
+                        .child(
+                            ghost(th, "lib-folder")
+                                .h(px(36.))
+                                .pl(px(12.))
+                                .pr(px(14.))
+                                .rounded(px(12.))
+                                .child(icon("folder", 16., th.secondary))
+                                .child("Abrir carpeta")
+                                .on_click(cx.listener(|this, _, _, _| {
+                                    let _ = crate::export_folder::open(&this.state.directory);
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        ];
+        if !self.gallery.loaded && live.is_empty() {
+            out.push(
+                widgets::backed(
+                    th,
+                    div()
+                        .text_size(px(13.))
+                        .text_color(th.muted)
+                        .child("Leyendo la carpeta de clips…"),
+                )
+                .into_any_element(),
+            );
+            return out;
+        }
+        if live.is_empty() {
+            out.push(self.empty_library(th, cx).into_any_element());
+            return out;
+        }
+        out.push(self.toolbar(th, cx).into_any_element());
+        let list = self.visible_entries(cx);
+        if list.is_empty() {
+            out.push(self.no_results(th, cx).into_any_element());
+            return out;
+        }
+        let list_view = self.prefs.library_list;
+        if list_view {
+            let head = |text: &'static str, w: Option<f32>| {
+                let d = div().child(text);
+                match w {
+                    Some(w) => d.w(px(w)).flex_none(),
+                    None => d.flex_1().min_w(px(0.)),
+                }
+            };
+            out.push(
+                // Alineado con las filas: 8 de la tarjeta, 1 de su borde y el relleno de la fila.
+                widgets::halo(th)
+                    .flex()
+                    .gap(px(20.))
+                    .pl(px(25.))
+                    .pr(px(21.))
+                    .py(px(6.))
+                    .mb(px(6.))
+                    .font_family(theme::mono())
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(th.muted)
+                    .child(head("", Some(24.)))
+                    .child(head("", Some(120.)))
+                    .child(head("CLIP", None))
+                    .child(head("DURACIÓN", Some(64.)))
+                    .child(head("CALIDAD", Some(112.)))
+                    .child(head("TAMAÑO", Some(76.)))
+                    .child(head("HORA", Some(52.)))
+                    .child(head("", Some(34.)))
+                    .into_any_element(),
+            );
+        }
+        let width = self.gallery.width.clone();
+        let measured = width.get();
+        let scale = theme::SCALE;
+        let columns = if measured > 0. {
+            (((measured + GAP * scale) / ((CARD_MIN + GAP) * scale)).floor() as usize).max(1)
+        } else {
+            4
+        };
+        let card_w = if measured > 0. {
+            (measured - GAP * scale * (columns as f32 - 1.)) / columns as f32
+        } else {
+            0.
+        };
+        let mut sections = div().relative().flex().flex_col().gap(px(44.)).child(
+            canvas(
+                move |bounds, window, _| {
+                    let w = f32::from(bounds.size.width);
+                    if (width.get() - w).abs() > 0.5 {
+                        width.set(w);
+                        window.refresh();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h(gpui::px(1.)),
+        );
+        for (gi, group) in self.groups(list).into_iter().enumerate() {
+            let bytes: u64 = group.items.iter().map(|e| e.bytes).sum();
+            let meta = format!(
+                "{} · {}",
+                plural(group.items.len(), "clip", "clips"),
+                library::size(bytes)
+            );
+            let header = div()
+                .flex()
+                .items_end()
+                .justify_between()
+                .gap(px(16.))
+                .px(px(4.))
+                .child(widgets::backed(
+                    th,
+                    div()
+                        .flex()
+                        .items_end()
+                        .gap(px(12.))
+                        .child(widgets::h2(group.title))
+                        .when(!group.sub.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .pb(px(2.))
+                                    .text_size(px(14.))
+                                    .text_color(th.muted)
+                                    .child(group.sub),
+                            )
+                        }),
+                ))
+                .child(widgets::backed(
+                    th,
+                    widgets::mono_text(meta, 11., th.muted).whitespace_nowrap(),
+                ));
+            let body = if list_view {
+                let mut rows = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .p(px(8.))
+                    .rounded(px(24.))
+                    .bg(th.card)
+                    .border_1()
+                    .border_color(th.card_border);
+                for entry in &group.items {
+                    rows = rows.child(self.clip_row(th, entry, cx));
+                }
+                rows
+            } else {
+                let mut grid = div().flex().flex_col().gap(px(GAP));
+                for chunk in group.items.chunks(columns) {
+                    let mut row = div().flex().gap(px(GAP)).items_start();
+                    for entry in chunk {
+                        row = row.child(self.clip_card(th, entry, card_w, cx));
+                    }
+                    for _ in chunk.len()..columns {
+                        row = row.child(div().flex_1().min_w(px(0.)));
+                    }
+                    grid = grid.child(row);
+                }
+                grid
+            };
+            sections = sections.child(
+                div()
+                    .id(("lib-group", gi))
+                    .flex()
+                    .flex_col()
+                    .gap(px(18.))
+                    .child(header)
+                    .child(body),
+            );
+        }
+        out.push(sections.into_any_element());
+        // Espacio para la barra de selección y los avisos.
+        out.push(div().flex_none().h(px(96.)).into_any_element());
+        out
+    }
+
+    fn toolbar(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
+        let has_q = !self.gallery.search.read(cx).text().is_empty();
+        let kind = match self.gallery.kind {
+            Kind::All => 0,
+            Kind::Replays => 1,
+            Kind::Cuts => 2,
+        };
+        let kinds = self.segmented(
+            th,
+            "lib-kind",
+            vec!["Todo".into(), "Replays".into(), "Recortes".into()],
+            kind,
+            false,
+            34.,
+            12.,
+            false,
+            |this, i| {
+                this.gallery.kind = [Kind::All, Kind::Replays, Kind::Cuts][i];
+            },
+            cx,
+        );
+        let field = self.gallery.search.clone();
+        let accent = th.accent;
+        let search = div()
+            .id("lib-search")
+            .flex()
+            .flex_shrink()
+            .flex_basis(px(340.))
+            .min_w(px(200.))
+            .items_center()
+            .gap(px(10.))
+            .h(px(44.))
+            .pl(px(14.))
+            .pr(px(8.))
+            .rounded(px(14.))
+            .bg(th.field)
+            .border_1()
+            .border_color(th.ghost_border)
+            .when(self.gallery.search_focused, move |d| d.border_color(accent))
+            .child(icon("search", 17., th.muted))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h(px(20.))
+                    .text_size(px(13.))
+                    .when(!has_q, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .text_color(th.muted)
+                                .child("Buscar por juego o archivo"),
+                        )
+                    })
+                    .child(field.clone()),
+            )
+            .when(has_q, |d| {
+                let hover = th.ink(0.06);
+                d.child(
+                    div()
+                        .id("lib-search-clear")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .w(px(28.))
+                        .h(px(28.))
+                        .rounded(px(9.))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .child(icon("x", 14., th.muted))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.gallery
+                                .search
+                                .update(cx, |f, cx| f.set(String::new(), cx));
+                            cx.notify();
+                        })),
+                )
+            })
+            .on_click(cx.listener(move |_, _, window, cx| {
+                field.update(cx, |f, cx| f.focus_all(window, cx));
+            }));
+
+        let open = self.gallery.menu.clone();
+        let game_label = self
+            .gallery
+            .game
+            .clone()
+            .unwrap_or_else(|| "Todos los juegos".into());
+        let games_button = ghost(th, "lib-games")
+            .h(px(44.))
+            .pl(px(14.))
+            .pr(px(12.))
+            .gap(px(10.))
+            .rounded(px(14.))
+            .text_size(px(13.))
+            .child(icon("game", 17., th.secondary))
+            .child(div().max_w(px(200.)).truncate().child(game_label))
+            .child(icon("chev", 15., th.muted))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Games, cx)));
+        let mut games = div().relative().child(games_button);
+        if open == Some(Menu::Games) {
+            let mut counts: HashMap<String, usize> = HashMap::new();
+            for e in self.gallery.live() {
+                *counts.entry(e.game.clone()).or_default() += 1;
+            }
+            let mut names: Vec<_> = counts.into_iter().collect();
+            names.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let all = self.gallery.live().count();
+            let mut menu = menu_box(th, 280.);
+            let options = std::iter::once((None, "Todos los juegos".to_string(), all))
+                .chain(names.into_iter().map(|(n, c)| (Some(n.clone()), n, c)));
+            for (i, (value, label, count)) in options.enumerate() {
+                let on = self.gallery.game == value;
+                menu = menu.child(
+                    menu_item(th, ("lib-game", i))
+                        .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+                        .child(widgets::mono_text(count.to_string(), 11., th.muted))
+                        .child(
+                            div()
+                                .opacity(if on { 1. } else { 0. })
+                                .child(icon("check", 15., th.accent)),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.gallery.game = value.clone();
+                            this.gallery.menu = None;
+                            cx.notify();
+                        })),
+                );
+            }
+            games = games.child(
+                deferred(
+                    div()
+                        .absolute()
+                        .top(px(52.))
+                        .left_0()
+                        .child(menu.on_mouse_down_out(
+                            cx.listener(|this, _, _, cx| this.dismiss_menu(Menu::Games, cx)),
+                        )),
+                )
+                .with_priority(2),
+            );
+        }
+
+        let sort_label = SORTS
+            .iter()
+            .find(|s| s.0 == self.gallery.sort)
+            .map_or("", |s| s.1);
+        let sort_button = ghost(th, "lib-sort")
+            .h(px(44.))
+            .pl(px(14.))
+            .pr(px(12.))
+            .gap(px(10.))
+            .rounded(px(14.))
+            .text_size(px(13.))
+            .child(div().text_color(th.muted).child("Ordenar"))
+            .child(sort_label)
+            .child(icon("chev", 15., th.muted))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Sort, cx)));
+        let mut sort = div().relative().child(sort_button);
+        if open == Some(Menu::Sort) {
+            let mut menu = menu_box(th, 240.);
+            for (i, (value, label)) in SORTS.iter().copied().enumerate() {
+                let on = self.gallery.sort == value;
+                menu = menu.child(
+                    menu_item(th, ("lib-sort-item", i))
+                        .child(div().flex_1().child(label))
+                        .child(
+                            div()
+                                .opacity(if on { 1. } else { 0. })
+                                .child(icon("check", 15., th.accent)),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.gallery.sort = value;
+                            this.gallery.menu = None;
+                            cx.notify();
+                        })),
+                );
+            }
+            sort =
+                sort.child(
+                    deferred(div().absolute().top(px(52.)).right_0().child(
+                        menu.on_mouse_down_out(
+                            cx.listener(|this, _, _, cx| this.dismiss_menu(Menu::Sort, cx)),
+                        ),
+                    ))
+                    .with_priority(2),
+                );
+        }
+
+        let view = self.view_toggle(th, cx);
+        div()
+            .relative()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(12.))
+            .mb(px(36.))
+            .child(search)
+            .child(div().w(px(300.)).flex_none().child(kinds))
+            .child(games)
+            .child(div().flex_1())
+            .child(sort)
+            .child(view)
+    }
+
+    /// Cuadrícula o lista: dos iconos con el mismo indicador que los demás segmentos.
+    fn view_toggle(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
+        let list = self.prefs.library_list;
+        let on = usize::from(list);
+        let mem = self.seg.get("lib-view").copied().unwrap_or(super::SegMem {
+            from: on as f32,
+            to: on,
+            generation: 0,
+        });
+        let mem = if mem.to != on {
+            super::SegMem {
+                from: mem.to as f32,
+                to: on,
+                generation: mem.generation + 1,
+            }
+        } else {
+            mem
+        };
+        self.seg.insert("lib-view", mem);
+        let (from, to) = (mem.from, mem.to as f32);
+        let button = |i: usize, name: &'static str, cx: &mut Context<Self>| {
+            let active = i == on;
+            let color = if active {
+                th.chip_on_text
+            } else {
+                th.secondary
+            };
+            let hover = th.text;
+            div()
+                .id(("lib-view", i))
+                .tab_stop(true)
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(34.))
+                .cursor_pointer()
+                .child(icon(name, 17., color))
+                .when(!active, move |d| d.hover(move |s| s.text_color(hover)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.prefs.library_list = i == 1;
+                    this.persist();
+                    cx.notify();
+                }))
+        };
+        div()
+            .relative()
+            .flex_none()
+            .w(px(92.))
+            .p(px(4.))
+            .rounded(px(14.))
+            .bg(th.field)
+            .border_1()
+            .border_color(th.field_border)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(4.))
+                    .bottom(px(4.))
+                    .left(px(4.))
+                    .right(px(4.))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .h_full()
+                            .w(relative(0.5))
+                            .left(relative(from / 2.))
+                            .rounded(px(10.))
+                            .bg(th.chip_on)
+                            .with_animation(
+                                ("lib-view-ind", 1000 + mem.generation),
+                                Animation::new(Duration::from_millis(240)),
+                                move |el, d| {
+                                    el.left(relative(
+                                        (from + (to - from) * widgets::ease_out(d)) / 2.,
+                                    ))
+                                },
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .w_full()
+                    .child(button(0, "grid", cx))
+                    .child(button(1, "list", cx)),
+            )
+    }
+
+    fn clip_menu(&self, th: &Theme, path: &Path, cx: &mut Context<Self>) -> Div {
+        let path = &path.to_path_buf();
+        let item =
+            |id: &'static str, name: &'static str, label: &'static str, key: &'static str| {
+                menu_item(th, id)
+                    .child(icon(name, 16., th.secondary))
+                    .child(div().flex_1().child(label))
+                    .child(widgets::mono_text(key, 11., th.muted))
+            };
+        let p = path.clone();
+        let play = item("lib-m-play", "play", "Reproducir", "Enter").on_click(
+            cx.listener(move |this, _, window, cx| this.open_viewer(&p, Mode::Play, window, cx)),
+        );
+        let p = path.clone();
+        let trim = item("lib-m-trim", "scissors", "Recorte rápido", "R").on_click(
+            cx.listener(move |this, _, window, cx| this.open_viewer(&p, Mode::Trim, window, cx)),
+        );
+        let p = path.clone();
+        let edit = item("lib-m-editor", "external", "Abrir en el editor", "E").on_click(
+            cx.listener(move |this, _, _, cx| {
+                this.gallery.menu = None;
+                this.open_editor(&p, cx);
+            }),
+        );
+        let p = path.clone();
+        let copy = item("lib-m-copy", "copy", "Copiar archivo", "Ctrl C").on_click(cx.listener(
+            move |this, _, _, cx| {
+                this.gallery.menu = None;
+                this.copy_files(vec![p.clone()], cx);
+            },
+        ));
+        let p = path.clone();
+        let reveal = item("lib-m-reveal", "folder", "Mostrar en la carpeta", "").on_click(
+            cx.listener(move |this, _, _, cx| {
+                this.gallery.menu = None;
+                this.reveal_files(vec![p.clone()]);
+                cx.notify();
+            }),
+        );
+        let p = path.clone();
+        let danger_hover = th.danger_soft();
+        let delete = div()
+            .id("lib-m-delete")
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .w_full()
+            .px(px(12.))
+            .py(px(10.))
+            .rounded(px(11.))
+            .text_size(px(13.))
+            .text_color(th.danger())
+            .cursor_pointer()
+            .hover(move |s| s.bg(danger_hover))
+            .child(icon("trash", 16., th.danger()))
+            .child(div().flex_1().child("Eliminar"))
+            .child(widgets::mono_text("Supr", 11., th.muted))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.ask_delete(vec![p.clone()], cx);
+            }));
+        let menu = Menu::Clip(path.clone());
+        menu_box(th, 264.)
+            .child(play)
+            .child(trim)
+            .child(edit)
+            .child(menu_line(th))
+            .child(copy)
+            .child(reveal)
+            .child(menu_line(th))
+            .child(delete)
+            .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+                this.dismiss_menu(menu.clone(), cx);
+            }))
+    }
+
+    fn kebab(&self, th: &Theme, path: &Path, open: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let path = &path.to_path_buf();
+        let hover = th.ink(0.06);
+        let p = path.clone();
+        div()
+            .id(SharedString::from(format!("lib-kebab-{}", path.display())))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(px(34.))
+            .h(px(34.))
+            .rounded(px(11.))
+            .cursor_pointer()
+            .when(open, |d| d.bg(th.ink(0.08)))
+            .hover(move |s| s.bg(hover))
+            .child(icon("dots", 18., if open { th.text } else { th.muted }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_menu(Menu::Clip(p.clone()), cx);
+            }))
+    }
+
+    /// El menú de un clip, anclado bajo los tres puntos. Si no cabe abajo, GPUI lo
+    /// abre hacia arriba.
+    fn anchored_menu(
+        &self,
+        th: &Theme,
+        path: &Path,
+        right: f32,
+        lift: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .absolute()
+            .right(px(right))
+            .top(relative(1.))
+            .mt(px(lift))
+            .child(
+                deferred(
+                    anchored()
+                        .anchor(Corner::TopRight)
+                        .child(self.clip_menu(th, path, cx)),
+                )
+                .with_priority(2),
+            )
+    }
+
+    /// Mouse sobre la miniatura: recorre el clip.
+    fn thumb_events(
+        &mut self,
+        el: Stateful<Div>,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let path = &path.to_path_buf();
+        let area = self.gallery.areas.entry(path.clone()).or_default().clone();
+        let measure = area.clone();
+        let p = path.clone();
+        let q = path.clone();
+        el.child(
+            canvas(move |bounds, _, _| measure.set(bounds), |_, _, _, _| {})
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+        )
+        .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+            let b = area.get();
+            if b.contains(&ev.position) && f32::from(b.size.width) > 0. {
+                let x = f32::from(ev.position.x - b.left()) / f32::from(b.size.width);
+                this.scrub_to(&p, x, cx);
+            }
+        }))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if this.gallery.sel.is_empty() {
+                this.open_viewer(&q, Mode::Play, window, cx);
+            } else {
+                this.toggle_sel(&q, cx);
+            }
+        }))
+    }
+
+    fn clip_card(
+        &mut self,
+        th: &Theme,
+        entry: &Arc<Entry>,
+        card_w: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let path = entry.path.clone();
+        let sel = self.gallery.sel.contains(&path);
+        let selecting = !self.gallery.sel.is_empty();
+        let menu_open = self.gallery.menu == Some(Menu::Clip(path.clone()));
+        let hover = self.gallery.hover.as_ref() == Some(&path) || menu_open;
+        let scrubbing = hover && !menu_open;
+        let x = if scrubbing { self.gallery.x } else { 0.35 };
+        let image = self
+            .gallery
+            .scrubbed
+            .as_ref()
+            .filter(|(p, _)| scrubbing && p == &path)
+            .map(|(_, i)| i.clone())
+            .or_else(|| self.gallery.posters.get(&path).cloned());
+        let border = if sel {
+            hexa(theme::ACCENT, 0.65)
+        } else if hover {
+            th.ink(0.16)
+        } else {
+            th.card_border
+        };
+        let thumb_h = if card_w > 0. {
+            gpui::px(((card_w - 2. * 10. * theme::SCALE - 2.) * 9. / 16.).max(40.))
+        } else {
+            px(150.)
+        };
+        let primary = if selecting {
+            if sel {
+                "Quitar de la selección"
+            } else {
+                "Seleccionar"
+            }
+        } else {
+            "Reproducir"
+        };
+        let time_text = if scrubbing {
+            format!(
+                "{} / {}",
+                library::clock(f64::from(x) * entry.dur()),
+                library::clock(entry.dur())
+            )
+        } else {
+            library::clock(entry.dur())
+        };
+        let p = path.clone();
+        let thumb =
+            div()
+                .id(SharedString::from(format!("lib-thumb-{}", path.display())))
+                .relative()
+                .w_full()
+                .h(thumb_h)
+                .rounded(px(14.))
+                .overflow_hidden()
+                .bg(hex(0x050505))
+                .cursor_pointer()
+                .child(frame(image, 14.))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(hexa(0x080808, if hover { 0.28 } else { 0. }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .h(px(34.))
+                                .px(px(14.))
+                                .rounded(px(11.))
+                                .bg(hexa(0x080808, 0.8))
+                                .border_1()
+                                .border_color(hexa(0xFAFAF7, 0.14))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(hex(0xF2F2EF))
+                                .opacity(if scrubbing { 1. } else { 0. })
+                                .mt(px(if scrubbing { 0. } else { 6. }))
+                                .when(!selecting, |d| d.child(icon("play", 13., hex(0xF2F2EF))))
+                                .child(primary),
+                        ),
+                )
+                .when(scrubbing, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(relative(x))
+                            .ml(gpui::px(-1.))
+                            .w(gpui::px(2.))
+                            .bg(th.accent),
+                    )
+                })
+                .child(
+                    div()
+                        .id(SharedString::from(format!("lib-chk-{}", path.display())))
+                        .absolute()
+                        .top(px(12.))
+                        .left(px(12.))
+                        .opacity(if selecting || hover { 1. } else { 0. })
+                        .child(checkbox(th, sel, true, false))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_sel(&p, cx);
+                        })),
+                )
+                .when(entry.cut, |d| {
+                    d.child(div().absolute().top(px(12.)).right(px(12.)).child(
+                        chip("Recorte", false).px(px(9.)).child(icon(
+                            "scissors",
+                            12.,
+                            hex(0xF2F2EF),
+                        )),
+                    ))
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(12.))
+                        .right(px(12.))
+                        .bottom(px(12.))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            chip(format!("{}p · {}", entry.lines(), entry.fps()), true)
+                                .text_color(hex(0xD6D6D2)),
+                        )
+                        .child(
+                            chip(time_text, true)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .when(scrubbing, |d| d.bg(th.accent).text_color(hex(0x0A0A0B))),
+                        ),
+                );
+        let thumb = self.thumb_events(thumb, &path, cx);
+        let meta = format!(
+            "{:02}:{:02} · {}",
+            entry.when.hour,
+            entry.when.minute,
+            library::size(entry.bytes)
+        );
+        let fresh = self.gallery.is_new(entry);
+        let info = div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .pl(px(6.))
+            .pr(px(2.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(7.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .min_w(px(0.))
+                            .when(fresh, |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(7.))
+                                        .h(px(7.))
+                                        .rounded_full()
+                                        .bg(th.accent),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(px(15.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(entry.game.clone()),
+                            ),
+                    )
+                    .child(widgets::mono_text(meta, 11., th.muted).truncate()),
+            )
+            .child(self.kebab(th, &path, menu_open, cx));
+        let hp = path.clone();
+        div()
+            .id(SharedString::from(format!("lib-card-{}", path.display())))
+            .relative()
+            .flex_1()
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .pt(px(10.))
+            .px(px(10.))
+            .pb(px(14.))
+            .rounded(px(22.))
+            .border_1()
+            .border_color(border)
+            .bg(if sel {
+                hexa(theme::ACCENT, 0.07)
+            } else {
+                th.card
+            })
+            .when(hover, |d| d.shadow_lg())
+            .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
+                if *inside {
+                    if this.gallery.hover.as_ref() != Some(&hp) {
+                        this.gallery.hover = Some(hp.clone());
+                        this.gallery.x = 0.35;
+                        cx.notify();
+                    }
+                } else if this.gallery.hover.as_ref() == Some(&hp) {
+                    this.gallery.hover = None;
+                    cx.notify();
+                }
+            }))
+            .child(thumb)
+            .child(info)
+            .when(menu_open, |d| {
+                d.child(self.anchored_menu(th, &path, 8., -10., cx))
+            })
+            .into_any_element()
+    }
+
+    fn clip_row(&mut self, th: &Theme, entry: &Arc<Entry>, cx: &mut Context<Self>) -> AnyElement {
+        let path = entry.path.clone();
+        let sel = self.gallery.sel.contains(&path);
+        let selecting = !self.gallery.sel.is_empty();
+        let menu_open = self.gallery.menu == Some(Menu::Clip(path.clone()));
+        let hover = self.gallery.hover.as_ref() == Some(&path) || menu_open;
+        let scrubbing = hover && !menu_open;
+        let x = if scrubbing { self.gallery.x } else { 0.35 };
+        let image = self
+            .gallery
+            .scrubbed
+            .as_ref()
+            .filter(|(p, _)| scrubbing && p == &path)
+            .map(|(_, i)| i.clone())
+            .or_else(|| self.gallery.posters.get(&path).cloned());
+        // La columna es angosta: al recorrer muestra solo el punto, en naranja.
+        let time_text = library::clock(if scrubbing {
+            f64::from(x) * entry.dur()
+        } else {
+            entry.dur()
+        });
+        let p = path.clone();
+        let thumb = div()
+            .id(SharedString::from(format!("lib-rthumb-{}", path.display())))
+            .relative()
+            .flex_none()
+            .w(px(120.))
+            .h(px(67.5))
+            .rounded(px(10.))
+            .overflow_hidden()
+            .bg(hex(0x050505))
+            .cursor_pointer()
+            .child(frame(image, 10.))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(hexa(0x080808, if hover { 0.35 } else { 0. }))
+                    .when(scrubbing && !selecting, |d| {
+                        d.child(icon("play", 15., hex(0xF2F2EF)))
+                    }),
+            )
+            .when(scrubbing, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(relative(x))
+                        .ml(gpui::px(-1.))
+                        .w(gpui::px(2.))
+                        .bg(th.accent),
+                )
+            });
+        let thumb = self.thumb_events(thumb, &path, cx);
+        let fresh = self.gallery.is_new(entry);
+        let cell = |text: String, w: f32, color: Hsla| {
+            widgets::mono_text(text, 12., color)
+                .w(px(w))
+                .flex_none()
+                .whitespace_nowrap()
+        };
+        let hp = path.clone();
+        div()
+            .id(SharedString::from(format!("lib-row-{}", path.display())))
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(20.))
+            .py(px(10.))
+            .pl(px(16.))
+            .pr(px(12.))
+            .rounded(px(18.))
+            .border_1()
+            .border_color(if sel {
+                hexa(theme::ACCENT, 0.65)
+            } else if hover {
+                th.ink(0.10)
+            } else {
+                hexa(0, 0.)
+            })
+            .bg(if sel {
+                hexa(theme::ACCENT, 0.07)
+            } else if hover {
+                th.ink(0.03)
+            } else {
+                hexa(0, 0.)
+            })
+            .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
+                if *inside {
+                    if this.gallery.hover.as_ref() != Some(&hp) {
+                        this.gallery.hover = Some(hp.clone());
+                        this.gallery.x = 0.35;
+                        cx.notify();
+                    }
+                } else if this.gallery.hover.as_ref() == Some(&hp) {
+                    this.gallery.hover = None;
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .id(SharedString::from(format!("lib-rchk-{}", path.display())))
+                    .flex_none()
+                    .cursor_pointer()
+                    .child(checkbox(th, sel, false, selecting || hover))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_sel(&p, cx))),
+            )
+            .child(thumb)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .min_w(px(0.))
+                            .when(fresh, |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(7.))
+                                        .h(px(7.))
+                                        .rounded_full()
+                                        .bg(th.accent),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(entry.game.clone()),
+                            )
+                            .when(entry.cut, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .gap(px(5.))
+                                        .h(px(20.))
+                                        .px(px(7.))
+                                        .rounded(px(7.))
+                                        .bg(th.ink(0.06))
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(th.secondary)
+                                        .child(icon("scissors", 11., th.secondary))
+                                        .child("Recorte"),
+                                )
+                            }),
+                    )
+                    .child(widgets::mono_text(entry.file.clone(), 11., th.muted).truncate()),
+            )
+            .child(cell(
+                time_text,
+                64.,
+                if scrubbing { th.accent_text } else { th.body() },
+            ))
+            .child(cell(
+                format!("{}p · {}", entry.lines(), entry.fps()),
+                112.,
+                th.secondary,
+            ))
+            .child(cell(library::size(entry.bytes), 76., th.secondary))
+            .child(cell(
+                format!("{:02}:{:02}", entry.when.hour, entry.when.minute),
+                52.,
+                th.secondary,
+            ))
+            .child(self.kebab(th, &path, menu_open, cx))
+            .when(menu_open, |d| {
+                d.child(self.anchored_menu(th, &path, 10., -6., cx))
+            })
+            .into_any_element()
+    }
+
+    fn no_results(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
+        let q = self.gallery.search.read(cx).text().trim().to_string();
+        let title = if q.is_empty() {
+            "Ningún clip con estos filtros".to_string()
+        } else {
+            format!("Ningún clip coincide con «{q}»")
+        };
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(14.))
+            .py(px(88.))
+            .px(px(24.))
+            .child(
+                widgets::halo(th)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(14.))
+                    .p(px(16.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(52.))
+                            .h(px(52.))
+                            .rounded(px(16.))
+                            .bg(th.ghost_bg)
+                            .border_1()
+                            .border_color(th.ink(0.08))
+                            .child(icon("search", 22., th.secondary)),
+                    )
+                    .child(
+                        div()
+                            .mt(px(6.))
+                            .text_size(px(22.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(420.))
+                            .text_center()
+                            .text_size(px(14.))
+                            .line_height(relative(1.6))
+                            .text_color(th.secondary)
+                            .child("Prueba con otro nombre de juego o de archivo, o quita los filtros para ver toda la biblioteca."),
+                    )
+                    .child(
+                        ghost(th, "lib-clear")
+                            .mt(px(8.))
+                            .h(px(42.))
+                            .px(px(16.))
+                            .rounded(px(13.))
+                            .text_size(px(13.))
+                            .child(icon("x", 14., th.secondary))
+                            .child("Quitar filtros")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.gallery.search.update(cx, |f, cx| f.set(String::new(), cx));
+                                this.gallery.kind = Kind::All;
+                                this.gallery.game = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+
+    fn empty_library(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
+        let slot = self.tape_slot.clone();
+        let key = self.state.hotkey.label();
+        let folder = widgets::short_path(&self.state.directory, 64);
+        div().flex().justify_center().pt(px(24.)).child(
+            widgets::card(th)
+                .w_full()
+                .max_w(px(640.))
+                .p(px(32.))
+                .gap(px(14.))
+                .child(
+                    div()
+                        .relative()
+                        .h(px(112.))
+                        .mb(px(14.))
+                        .rounded(px(16.))
+                        .overflow_hidden()
+                        .bg(th.field)
+                        .border_1()
+                        .border_color(th.field_border)
+                        .child(
+                            canvas(
+                                move |bounds, window, _| {
+                                    if slot.get() != Some(bounds) {
+                                        slot.set(Some(bounds));
+                                        window.refresh();
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                        ),
+                )
+                .child(
+                    widgets::mono_text("REPLAY GRABANDO", 11., th.muted)
+                        .font_weight(FontWeight::MEDIUM),
+                )
+                .child(
+                    div()
+                        .text_size(px(28.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_height(relative(1.15))
+                        .child("Tu biblioteca está vacía"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(14.))
+                        .line_height(relative(1.6))
+                        .text_color(th.secondary)
+                        .child("Cut ya está guardando los últimos minutos en segundo plano. Pulsa")
+                        .child(
+                            div()
+                                .font_family(theme::mono())
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .px(px(7.))
+                                .py(px(1.))
+                                .rounded(px(7.))
+                                .border_1()
+                                .border_color(th.cap_border)
+                                .text_color(th.text)
+                                .child(key),
+                        )
+                        .child("después de una buena jugada y el clip aparece aquí en cuanto termina de escribirse."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(10.))
+                        .mt(px(12.))
+                        .child(
+                            cta(th, "lib-go-capture")
+                                .gap(px(10.))
+                                .h(px(46.))
+                                .px(px(18.))
+                                .rounded(px(14.))
+                                .text_size(px(14.))
+                                .child(icon("wave", 17., th.on_accent))
+                                .child("Ir a Captura")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.set_tab(Tab::Capture, cx);
+                                })),
+                        )
+                        .child(
+                            ghost(th, "lib-open-folder")
+                                .gap(px(10.))
+                                .h(px(46.))
+                                .px(px(16.))
+                                .rounded(px(14.))
+                                .text_size(px(13.))
+                                .child(icon("folder", 17., th.secondary))
+                                .child("Abrir carpeta de clips")
+                                .on_click(cx.listener(|this, _, _, _| {
+                                    let _ = crate::export_folder::open(&this.state.directory);
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .mt(px(10.))
+                        .pt(px(20.))
+                        .border_t_1()
+                        .border_color(th.line)
+                        .child(icon("folder", 15., th.muted))
+                        .child(widgets::mono_text(folder, 11., th.muted).truncate()),
+                ),
+        )
+    }
+
+    // ---------- capas sobre la página ----------
+
+    pub(super) fn gallery_overlays(
+        &mut self,
+        th: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        if self.tab != Tab::Library {
+            return out;
+        }
+        let selecting = !self.gallery.sel.is_empty();
+        let viewer = self.gallery.viewer.is_some();
+        let confirm = self.gallery.confirm.is_some();
+        let dock = || {
+            div()
+                .absolute()
+                .left(px(98. + 14.))
+                .right(px(40.))
+                .bottom(px(28.))
+                .flex()
+                .justify_center()
+        };
+        if selecting && !confirm && !viewer {
+            out.push(dock().child(self.selection_bar(th, cx)).into_any_element());
+        } else if let Some(toast) = self.gallery.toast.as_ref().filter(|_| !viewer) {
+            let undo = toast.undo;
+            out.push(
+                dock()
+                    .child(
+                        div()
+                            .id("lib-toast")
+                            .occlude()
+                            .flex()
+                            .items_center()
+                            .gap(px(16.))
+                            .min_h(px(52.))
+                            .py(px(10.))
+                            .pl(px(18.))
+                            .pr(px(12.))
+                            .rounded(px(18.))
+                            .bg(th.menu)
+                            .border_1()
+                            .border_color(th.ink(0.10))
+                            .shadow_lg()
+                            .text_size(px(13.))
+                            .text_color(th.body())
+                            .child(icon("check", 16., th.accent))
+                            .child(toast.text.clone())
+                            .when(undo, |d| {
+                                d.child(
+                                    div()
+                                        .id("lib-undo")
+                                        .px(px(6.))
+                                        .cursor_pointer()
+                                        .text_color(th.accent_text)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .underline()
+                                        .child("Deshacer")
+                                        .on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
+                                )
+                            })
+                            .with_animation(
+                                ("lib-toast-in", self.gallery.toast_gen as usize),
+                                Animation::new(Duration::from_millis(450)),
+                                |el, d| {
+                                    let k = widgets::ease_out(d);
+                                    el.opacity(k).mb(px(-16. * (1. - k)))
+                                },
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if confirm {
+            out.push(self.confirm_dialog(th, cx).into_any_element());
+        }
+        out
+    }
+
+    fn selection_bar(&mut self, th: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let n = self.gallery.sel.len();
+        let bytes: u64 = self
+            .gallery
+            .entries
+            .iter()
+            .filter(|e| self.gallery.sel.contains(&e.path))
+            .map(|e| e.bytes)
+            .sum();
+        let visible = self.visible_entries(cx);
+        let all = !visible.is_empty() && visible.iter().all(|e| self.gallery.sel.contains(&e.path));
+        let paths: Vec<PathBuf> = visible.iter().map(|e| e.path.clone()).collect();
+        let tool = |id: &'static str, name: &'static str, label: &'static str| {
+            ghost(th, id)
+                .h(px(38.))
+                .px(px(12.))
+                .rounded(px(12.))
+                .child(icon(name, 15., th.secondary))
+                .child(label)
+        };
+        let danger_hover = th.danger_soft();
+        let close_hover = th.ink(0.06);
+        div()
+            .id("lib-selbar")
+            .occlude()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(10.))
+            .py(px(10.))
+            .pr(px(10.))
+            .pl(px(20.))
+            .rounded(px(20.))
+            .bg(th.menu)
+            .border_1()
+            .border_color(th.ink(0.10))
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(px(10.))
+                    .mr(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(plural(n, "clip seleccionado", "clips seleccionados")),
+                    )
+                    .child(widgets::mono_text(library::size(bytes), 11., th.muted).pb(px(1.))),
+            )
+            .child(
+                div()
+                    .id("lib-selall")
+                    .flex()
+                    .items_center()
+                    .h(px(38.))
+                    .px(px(12.))
+                    .rounded(px(12.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(th.secondary)
+                    .hover(move |s| s.bg(close_hover))
+                    .child(if all {
+                        "Quitar todos"
+                    } else {
+                        "Seleccionar todo"
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.gallery.sel = if all { Vec::new() } else { paths.clone() };
+                        cx.notify();
+                    })),
+            )
+            .child(div().w(px(1.)).h(px(22.)).bg(th.ink(0.08)))
+            .child(tool("lib-sel-copy", "copy", "Copiar").on_click(cx.listener(
+                |this, _, _, cx| {
+                    let paths = this.gallery.sel.clone();
+                    this.copy_files(paths, cx);
+                },
+            )))
+            .child(
+                tool("lib-sel-reveal", "folder", "Mostrar en la carpeta").on_click(cx.listener(
+                    |this, _, _, _| {
+                        let paths = this.gallery.sel.clone();
+                        this.reveal_files(paths);
+                    },
+                )),
+            )
+            .child(
+                div()
+                    .id("lib-sel-delete")
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(38.))
+                    .px(px(12.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(th.danger_edge())
+                    .bg(th.danger_tint())
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(th.danger())
+                    .hover(move |s| s.bg(danger_hover))
+                    .child(icon("trash", 15., th.danger()))
+                    .child("Eliminar")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let paths = this.gallery.sel.clone();
+                        this.ask_delete(paths, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id("lib-sel-close")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(38.))
+                    .h(px(38.))
+                    .rounded(px(12.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(close_hover))
+                    .child(icon("x", 15., th.muted))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.gallery.sel.clear();
+                        cx.notify();
+                    })),
+            )
+            .with_animation(
+                "lib-selbar-in",
+                Animation::new(Duration::from_millis(450)),
+                |el, d| {
+                    let k = widgets::ease_out(d);
+                    el.opacity(k).mb(px(-16. * (1. - k)))
+                },
+            )
+    }
+
+    fn confirm_dialog(&mut self, th: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let paths = self.gallery.confirm.clone().unwrap_or_default();
+        let items: Vec<_> = paths.iter().filter_map(|p| self.gallery.find(p)).collect();
+        let n = items.len();
+        let bytes: u64 = items.iter().map(|e| e.bytes).sum();
+        let title = if n == 1 {
+            "¿Eliminar este clip?".to_string()
+        } else {
+            format!("¿Eliminar {n} clips?")
+        };
+        let body = format!(
+            "{} Liberas {} en el disco.",
+            if n == 1 {
+                "Va a la Papelera de reciclaje y sale de la biblioteca."
+            } else {
+                "Van a la Papelera de reciclaje y salen de la biblioteca."
+            },
+            library::size(bytes)
+        );
+        let mut list = div()
+            .mt(px(22.))
+            .rounded(px(16.))
+            .border_1()
+            .border_color(th.card_border)
+            .bg(th.field)
+            .overflow_hidden();
+        for (i, e) in items.iter().take(3).enumerate() {
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .py(px(13.))
+                    .px(px(16.))
+                    .when(i > 0, |d| d.border_t_1().border_color(th.line))
+                    .child(icon("film", 17., th.muted))
+                    .child(
+                        widgets::mono_text(e.file.clone(), 12., th.body())
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate(),
+                    )
+                    .child(widgets::mono_text(library::size(e.bytes), 11., th.muted)),
+            );
+        }
+        if n > 3 {
+            list = list.child(
+                div()
+                    .py(px(12.))
+                    .px(px(16.))
+                    .border_t_1()
+                    .border_color(th.line)
+                    .text_size(px(12.))
+                    .text_color(th.muted)
+                    .child(format!("y {}", plural(n - 3, "clip más", "clips más"))),
+            );
+        }
+        let danger = th.danger_fill();
+        let danger_hover = th.danger_fill_hover();
+        let modal = div()
+            .id("lib-confirm")
+            .occlude()
+            .relative()
+            .w_full()
+            .max_w(px(480.))
+            .p(px(28.))
+            .rounded(px(26.))
+            .bg(th.dialog())
+            .border_1()
+            .border_color(th.ghost_border)
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(46.))
+                            .h(px(46.))
+                            .rounded(px(14.))
+                            .bg(th.danger_tint())
+                            .border_1()
+                            .border_color(th.danger_edge())
+                            .child(icon("trash", 22., th.danger())),
+                    )
+                    .child(
+                        ghost(th, "lib-confirm-x")
+                            .w(px(34.))
+                            .h(px(34.))
+                            .px(px(0.))
+                            .justify_center()
+                            .rounded(px(11.))
+                            .child(icon("x", 15., th.secondary))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.gallery.confirm = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(20.))
+                    .text_size(px(24.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(relative(1.2))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .mt(px(10.))
+                    .text_size(px(13.))
+                    .line_height(relative(1.6))
+                    .text_color(th.secondary)
+                    .child(body),
+            )
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .mt(px(22.))
+                    .child(
+                        ghost(th, "lib-confirm-cancel")
+                            .flex_1()
+                            .justify_center()
+                            .h(px(46.))
+                            .rounded(px(14.))
+                            .text_size(px(13.))
+                            .child("Cancelar")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.gallery.confirm = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("lib-confirm-ok")
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(8.))
+                            .h(px(46.))
+                            .rounded(px(14.))
+                            .bg(danger)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(danger_hover))
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hex(0xFFFFFF))
+                            .child(icon("trash", 16., hex(0xFFFFFF)))
+                            .child("Enviar a la papelera")
+                            .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(16.))
+                    .text_center()
+                    .text_size(px(12.))
+                    .text_color(th.muted)
+                    .child("Esc cancela. Puedes recuperarlos desde la Papelera de reciclaje."),
+            )
+            .with_animation(
+                "lib-confirm-in",
+                Animation::new(Duration::from_millis(450)),
+                |el, d| {
+                    let k = widgets::ease_out(d);
+                    el.opacity(k).mt(px(16. * (1. - k)))
+                },
+            );
+        div()
+            .id("lib-confirm-scrim")
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(24.))
+            .bg(th.modal_scrim)
+            .child(modal)
+    }
+}

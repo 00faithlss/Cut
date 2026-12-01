@@ -9,53 +9,51 @@ use super::{
 use gpui::{prelude::*, *};
 use std::time::Duration;
 
-const RELEASES: &str = "https://github.com/00faithlss/Cut/releases";
+/// Página de Cut, su sección de novedades y el repositorio.
+pub(super) const WEBSITE: &str = "https://cutreplay.pages.dev";
+const NEWS_PAGE: &str = "https://cutreplay.pages.dev/#novedades";
+pub(super) const REPOSITORY: &str = "https://github.com/00faithlss/Cut";
 
-const ITEMS: [(&str, &str, &str); 9] = [
+const ITEMS: [(&str, &str, &str); 8] = [
     (
-        "window",
-        "Ventana del juego a 90 y 120 FPS",
-        "En Windows 11 reciente, la captura de ventana ya no se limita a 60 FPS.",
+        "library",
+        "Biblioteca",
+        "Una pestaña nueva con todos tus clips por día, en cuadrícula o lista, con búsqueda y filtros por juego y tipo.",
     ),
     (
-        "game",
-        "Ventana recordada",
-        "Cut vuelve a encontrar tu juego aunque cambie el título de su ventana, como FiveM.",
-    ),
-    (
-        "alert",
-        "Fuente de captura estable",
-        "Si Windows no permite capturar una ventana, la opción lo indica y no vuelve sola a pantalla completa.",
-    ),
-    (
-        "monitor",
-        "Aviso de frecuencia",
-        "Cut te avisa si eliges más FPS que los Hz de tu pantalla.",
-    ),
-    (
-        "spark",
-        "Captura con prioridad",
-        "Pierde menos imágenes cuando el juego exige la CPU y la GPU.",
-    ),
-    (
-        "upload",
-        "Actualización automática",
-        "Cut descarga cada versión nueva y la instala cuando dejas de usar el equipo. Puedes desactivarla en Ajustes.",
+        "play",
+        "Reproductor",
+        "Abre un clip sin salir de Cut, con pantalla completa y el audio de cada pista por separado.",
     ),
     (
         "scissors",
-        "Cut Editor en la bandeja",
-        "Ábrelo directamente desde el icono de Cut junto al reloj.",
+        "Recorte rápido",
+        "Marca inicio y fin, elige qué pistas quedan y guárdalo como un clip nuevo junto al original.",
     ),
     (
-        "folder",
-        "Registros de diagnóstico",
-        "Si algo falla, abre Ajustes › Registros y comparte el archivo.",
+        "copy",
+        "Copiar y eliminar",
+        "Copia clips para pegarlos en Discord o WhatsApp y mándalos a la papelera con opción de deshacer.",
+    ),
+    (
+        "full_on",
+        "Línea de tiempo a pantalla completa",
+        "En Cut Editor puedes moverte por el clip sin salir de la pantalla completa.",
+    ),
+    (
+        "globe",
+        "Página y repositorio",
+        "Abre la página de Cut o su repositorio desde Ajustes › Acerca de.",
+    ),
+    (
+        "external",
+        "Historial en la página",
+        "Historial de cambios te lleva a las novedades de la página de Cut.",
     ),
     (
         "sliders",
         "Detalles de la interfaz",
-        "El aviso de actualización destaca arriba a la derecha, Novedades se desplaza con suavidad y Pausar fondo ya no se mueve.",
+        "Textos y rutas largas mejor alineados en Captura y Clips.",
     ),
 ];
 
@@ -258,7 +256,7 @@ impl Studio {
                             .hover(move |s| s.text_color(hover))
                             .child("Historial de cambios")
                             .child(icon("chevr", 13., th.secondary))
-                            .on_click(|_, _, cx| cx.open_url(RELEASES))
+                            .on_click(|_, _, cx| cx.open_url(NEWS_PAGE))
                     }),
             )
             .with_animation(

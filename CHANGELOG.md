@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.2
+
+- **Biblioteca.** Una pestaña nueva con todos tus clips por día, en cuadrícula o lista, con búsqueda y filtros por juego y tipo.
+- **Reproductor.** Abre un clip sin salir de Cut, con pantalla completa y el audio de cada pista por separado.
+- **Recorte rápido.** Marca inicio y fin, elige qué pistas quedan y guárdalo como un clip nuevo junto al original.
+- **Copiar y eliminar.** Copia clips para pegarlos en Discord o WhatsApp y mándalos a la papelera con opción de deshacer.
+- **Línea de tiempo a pantalla completa.** En Cut Editor puedes moverte por el clip sin salir de la pantalla completa.
+- **Página y repositorio.** Abre la página de Cut o su repositorio desde Ajustes › Acerca de.
+- **Historial en la página.** Historial de cambios te lleva a las novedades de la página de Cut.
+- **Detalles de la interfaz.** Textos y rutas largas mejor alineados en Captura y Clips.
+
 ## 0.4.1 · Hotfix
 
 - **Ventana del juego a 90 y 120 FPS.** En Windows 11 reciente, la captura de ventana ya no se limita a 60 FPS.

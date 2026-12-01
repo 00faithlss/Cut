@@ -29,6 +29,8 @@ mod hotkey;
 #[cfg(windows)]
 mod instance;
 #[cfg(windows)]
+mod library;
+#[cfg(windows)]
 mod logs;
 #[cfg(windows)]
 mod mic_preview;

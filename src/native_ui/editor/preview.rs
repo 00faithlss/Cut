@@ -550,6 +550,7 @@ impl Editor {
         let (a, b) = open.doc.edit.span();
         let t = model::clock(open.doc.t);
         let dur = model::clock(open.doc.duration());
+        let (now, total) = (open.doc.t, open.doc.duration().max(0.001));
         let mut speed = Segments::new(
             "ed-speed",
             SPEEDS.iter().map(|s| s.1.into()).collect(),
@@ -604,7 +605,69 @@ impl Editor {
             ("mute", "Activar sonido de la vista previa")
         };
         let looping = self.looping;
-        div()
+        // A pantalla completa no se ve la línea de tiempo: esta barra permite moverse
+        // por el clip sin salir.
+        let seek = self.fullscreen.then(|| {
+            let played = (now / total).clamp(0., 1.) as f32;
+            let (from, to) = ((a / total) as f32, (b / total) as f32);
+            div()
+                .id("ed-full-seek")
+                .relative()
+                .flex_none()
+                .w_full()
+                .h(px(22.))
+                .cursor_pointer()
+                .child(measure(&self.seek_area))
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(9.))
+                        .h(px(4.))
+                        .rounded(px(2.))
+                        .bg(theme::hexa(0xFFFFFF, 0.12)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(9.))
+                        .h(px(4.))
+                        .left(relative(from))
+                        .w(relative((to - from).max(0.)))
+                        .bg(theme::hexa(theme::ACCENT, 0.35)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(9.))
+                        .h(px(4.))
+                        .w(relative(played))
+                        .rounded(px(2.))
+                        .bg(th.text),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(3.))
+                        .left(relative(played))
+                        .ml(px(-8.))
+                        .w(px(16.))
+                        .h(px(16.))
+                        .rounded_full()
+                        .bg(th.text),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        this.drag = Some(Drag::Seek);
+                        let t = this.seek_time(event.position.x);
+                        this.seek(t, cx);
+                    }),
+                )
+        });
+        let row = div()
             .flex()
             .flex_none()
             .items_center()
@@ -702,6 +765,13 @@ impl Editor {
                             cx.notify();
                         },
                     ))),
-            )
+            );
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(8.))
+            .children(seek)
+            .child(row)
     }
 }

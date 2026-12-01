@@ -5,6 +5,7 @@ mod chrome;
 mod clips;
 pub(crate) mod editor;
 mod fonts;
+mod gallery;
 mod overlays;
 pub(crate) mod preferences;
 mod sea;
@@ -13,6 +14,7 @@ mod settings;
 mod tape;
 mod theme;
 mod tray;
+mod viewer;
 mod widgets;
 
 use crate::{audio, controller::Command as C, hotkey::Binding};
@@ -26,6 +28,7 @@ use theme::{Theme, px};
 enum Tab {
     Capture,
     Clips,
+    Library,
     Settings,
 }
 
@@ -154,6 +157,8 @@ struct Studio {
     /// Where the replay card leaves room for the tape, which `Shell` draws on top so its
     /// 24 FPS animation never forces the whole page to be rebuilt.
     tape_slot: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// Biblioteca: clips, miniaturas, selección y reproductor.
+    gallery: gallery::Gallery,
 }
 
 impl Studio {
@@ -179,6 +184,12 @@ impl Studio {
             }
             self.cancel_edit("");
             self.stop_talk_preview();
+            if self.tab == Tab::Library {
+                self.gallery_leave();
+            }
+            if tab == Tab::Library {
+                self.gallery_enter();
+            }
             self.tab = tab;
             self.tab_gen += 1;
             self.menu = false;
@@ -463,7 +474,11 @@ impl Studio {
 
     /// Whether the replay tape layer should be drawn over the page.
     fn tape_visible(&self) -> bool {
-        self.tab == Tab::Capture && !self.news && self.conflict.is_none()
+        // La biblioteca vacía muestra la misma cinta en su tarjeta.
+        let library_empty = self.tab == Tab::Library
+            && self.gallery.loaded_empty()
+            && self.gallery.confirm.is_none();
+        (self.tab == Tab::Capture || library_empty) && !self.news && self.conflict.is_none()
     }
 
     /// Whether the microphone is currently open to the clip.
@@ -926,11 +941,16 @@ impl Render for Studio {
         if self.news {
             self.news_scroll.animate(window);
         }
+        for image in self.gallery.trash.drain(..) {
+            let _ = window.drop_image(image);
+        }
+        self.gallery.search_focused = self.gallery.search.read(cx).focused(window);
         let th = self.theme();
         let tab = self.tab;
         let page_children: Vec<AnyElement> = match tab {
             Tab::Capture => self.capture(&th, cx),
             Tab::Clips => self.clips(&th, cx),
+            Tab::Library => self.library(&th, cx),
             Tab::Settings => self.settings(&th, cx),
         };
         let page = div()
@@ -970,6 +990,7 @@ impl Render for Studio {
         let select = self.select_overlay(&th, window, cx);
         let toast = self.notice_toast(&th);
         let update_card = self.update_card(&th, cx);
+        let library_layers = self.gallery_overlays(&th, cx);
         div()
             .id("cut-root")
             .on_action(cx.listener(|_, _: &NextFocus, window, _| window.focus_next()))
@@ -978,7 +999,10 @@ impl Render for Studio {
                 if s.state.mic_preview {
                     s.controller.send(C::MicPreview(false));
                 }
-                if s.select.take().is_some() {
+                if s.select.take().is_some()
+                    || s.gallery.confirm.take().is_some()
+                    || s.gallery.menu.take().is_some()
+                {
                 } else if s.conflict.take().is_some() {
                     s.flash = "Los atajos no cambiaron.".into();
                 } else if s.editing.is_some() {
@@ -1024,6 +1048,7 @@ impl Render for Studio {
                 div()
                     .id("content")
                     .track_focus(&self.focus)
+                    .on_key_down(cx.listener(Self::gallery_key))
                     .flex_1()
                     .flex()
                     .min_h(px(0.))
@@ -1031,6 +1056,7 @@ impl Render for Studio {
                     .child(page),
             )
             .children(toast)
+            .children(library_layers)
             .children(update_card)
             .children(select)
             .children(news)
@@ -1054,6 +1080,7 @@ pub fn run() -> crate::replay::Result<()> {
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {
             fonts::register(cx);
+            editor::field::bind(cx);
             cx.bind_keys([
                 KeyBinding::new("tab", NextFocus, None),
                 KeyBinding::new("shift-tab", PreviousFocus, None),
@@ -1128,8 +1155,27 @@ pub fn run() -> crate::replay::Result<()> {
                             let _ = prefs.save();
                         }
                         let paused = prefs.paused;
+                        let gallery = gallery::Gallery::new(light, cx);
                         let sea = cx.new(|_| sea::SeaView::new(paused, light));
                         let tape = cx.new(|_| tape::TapeView::new(paused, light));
+                        // Biblioteca: miniaturas y el cuadro bajo el mouse llegan rápido
+                        // sin acelerar el resto de la página.
+                        cx.spawn(async move |this, cx| {
+                            loop {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(33))
+                                    .await;
+                                let alive = this.update(cx, |this, cx| {
+                                    if this.tab == Tab::Library && this.gallery_poll(this.visible) {
+                                        cx.notify();
+                                    }
+                                });
+                                if alive.is_err() {
+                                    break;
+                                }
+                            }
+                        })
+                        .detach();
                         cx.spawn(async move |this, cx| {
                             loop {
                                 cx.background_executor()
@@ -1213,7 +1259,7 @@ pub fn run() -> crate::replay::Result<()> {
                                             if t.light != light {
                                                 cx.notify();
                                             }
-                                            t.visible = visible && this.tab == Tab::Capture;
+                                            t.visible = visible && this.tape_visible();
                                             t.light = light;
                                             t.observe(
                                                 this.state.seconds,
@@ -1229,6 +1275,8 @@ pub fn run() -> crate::replay::Result<()> {
                                             t.sample_level(level);
                                         });
                                         if this.state.exit_ready {
+                                            // Lo enviado a la papelera ya no espera al "Deshacer".
+                                            this.gallery_flush_now();
                                             crate::log_info!("Cut se cerró.");
                                             crate::logs::flush();
                                             cx.quit();
@@ -1299,6 +1347,7 @@ pub fn run() -> crate::replay::Result<()> {
                             pending_profile: None,
                             pending_settings: None,
                             tape_slot: Rc::default(),
+                            gallery,
                         }
                     });
                     cx.new(|cx| Shell::new(studio, cx))
@@ -1374,6 +1423,9 @@ impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let studio = self.studio.read(cx);
         let tape = self.slot.get().filter(|_| studio.tape_visible());
+        // El reproductor va en su propia capa: sus 60 cuadros por segundo no redibujan
+        // la página de la biblioteca que queda debajo.
+        let viewer = studio.gallery.viewer.clone();
         // The title bar is drawn here, outside the cached page: GPUI does not carry the
         // drag and caption areas over when it reuses a cached view, so inside the page
         // they would vanish on every frame the sea alone redraws.
@@ -1392,6 +1444,16 @@ impl Render for Shell {
             .child(
                 AnyView::from(self.studio.clone()).cached(StyleRefinement::default().size_full()),
             )
+            .when_some(viewer, |d, v| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .child(AnyView::from(v).cached(StyleRefinement::default().size_full())),
+                )
+            })
             .when_some(tape, |d, b| {
                 d.child(
                     div()

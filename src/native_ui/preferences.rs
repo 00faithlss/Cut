@@ -17,6 +17,10 @@ pub struct Preferences {
     pub minimize_on_close: bool,
     /// Descarga sola cada versión nueva y la instala cuando no estás usando el equipo.
     pub auto_update: bool,
+    /// Hasta cuándo (segundos Unix) se vio la biblioteca: los clips posteriores son nuevos.
+    pub library_seen: u64,
+    /// La biblioteca se muestra como lista en vez de cuadrícula.
+    pub library_list: bool,
 }
 
 impl Default for Preferences {
@@ -29,6 +33,8 @@ impl Default for Preferences {
             sound: true,
             minimize_on_close: false,
             auto_update: true,
+            library_seen: 0,
+            library_list: false,
         }
     }
 }

@@ -205,6 +205,7 @@ impl Studio {
             .py(px(22.))
             .child(self.nav_item(th, "nav-capture", Tab::Capture, "Captura", "wave", cx))
             .child(self.nav_item(th, "nav-clips", Tab::Clips, "Clips", "film", cx))
+            .child(self.nav_item(th, "nav-library", Tab::Library, "Biblioteca", "library", cx))
             .child(
                 div()
                     .id("nav-editor")

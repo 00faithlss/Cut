@@ -344,11 +344,13 @@ impl Studio {
                     .child(
                         div()
                             .flex()
-                            .items_baseline()
+                            .items_end()
                             .gap(px(12.))
                             .child(h2("Mezclador"))
                             .child(
                                 div()
+                                    // Misma línea base que el título (GPUI no alinea por línea base).
+                                    .pb(px(3.))
                                     .text_size(px(12.))
                                     .text_color(th.muted)
                                     .child(format!("{included} de {} en el clip", sources.len())),

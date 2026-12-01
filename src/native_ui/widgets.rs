@@ -468,3 +468,37 @@ mod tests {
         assert_eq!(forward.value(start + Duration::from_millis(200)), 1.);
     }
 }
+
+/// Una ruta larga recortada por el medio ("C:\Users\…\Videos\Cut"): la carpeta final
+/// es lo que importa y el texto no se corta a mitad de nombre.
+pub fn short_path(path: &std::path::Path, max: usize) -> String {
+    let full = path.display().to_string();
+    if full.chars().count() <= max {
+        return full;
+    }
+    let parts: Vec<&str> = full.split('\\').filter(|p| !p.is_empty()).collect();
+    let head = parts.first().copied().unwrap_or_default();
+    let mut tail: Vec<&str> = Vec::new();
+    let mut length = head.len() + 3;
+    for part in parts.iter().skip(1).rev() {
+        if length + part.len() + 1 > max && !tail.is_empty() {
+            break;
+        }
+        length += part.len() + 1;
+        tail.insert(0, part);
+    }
+    format!("{head}\\…\\{}", tail.join("\\"))
+}
+
+#[cfg(test)]
+mod path_tests {
+    #[test]
+    fn la_ruta_larga_conserva_la_carpeta_final() {
+        let path = std::path::Path::new(r"C:\Users\Administrator\AppData\Local\Temp\Cut\clips");
+        assert_eq!(super::short_path(path, 24), r"C:\…\Temp\Cut\clips");
+        assert_eq!(
+            super::short_path(std::path::Path::new(r"C:\Cut"), 24),
+            r"C:\Cut"
+        );
+    }
+}

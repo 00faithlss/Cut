@@ -1,6 +1,6 @@
 //! Cut Editor's window: its own process, drawn with the same theme as Cut.
 mod dialogs;
-mod field;
+pub(crate) mod field;
 mod header;
 mod inspector;
 mod parts;
@@ -47,6 +47,17 @@ pub fn launch(light: bool, directory: &Path) -> Result<()> {
         .arg(ARG)
         .arg(if light { "light" } else { "dark" })
         .arg(directory)
+        .spawn()?;
+    Ok(())
+}
+
+/// Abre Cut Editor con un clip ya cargado.
+pub fn launch_clip(light: bool, directory: &Path, clip: &Path) -> Result<()> {
+    std::process::Command::new(std::env::current_exe()?)
+        .arg(ARG)
+        .arg(if light { "light" } else { "dark" })
+        .arg(directory)
+        .arg(clip)
         .spawn()?;
     Ok(())
 }
@@ -207,6 +218,8 @@ pub(super) enum Drag {
     Edge(Side),
     Scrub,
     Pan,
+    /// Barra de tiempo de la pantalla completa.
+    Seek,
     Volume,
     Crop {
         from: Point<Pixels>,
@@ -309,6 +322,7 @@ pub(super) struct Editor {
     view_area: Area,
     pan_area: Area,
     volume_area: Area,
+    seek_area: Area,
     scroll_x: f32,
     lanes_scroll: ScrollHandle,
     /// First of the tracks just added, until the list scrolls to it.
@@ -425,6 +439,7 @@ impl Editor {
             view_area: Area::default(),
             pan_area: Area::default(),
             volume_area: Area::default(),
+            seek_area: Area::default(),
             scroll_x: 0.,
             lanes_scroll: ScrollHandle::new(),
             reveal: None,
@@ -1169,6 +1184,10 @@ impl Editor {
             }
             Drag::Pan => self.pan_to(x),
             Drag::Volume => self.volume_to(x),
+            Drag::Seek => {
+                let t = self.seek_time(x);
+                self.seek(t, cx);
+            }
             Drag::Crop { from, pan } => {
                 let area = self.frame_area.get().size;
                 if let Some(open) = &mut self.open {
@@ -1197,6 +1216,17 @@ impl Editor {
             self.snap_line = None;
             cx.notify();
         }
+    }
+
+    /// Tiempo bajo el mouse en la barra de la pantalla completa.
+    fn seek_time(&self, x: Pixels) -> f64 {
+        let area = self.seek_area.get();
+        let width = f64::from(area.size.width);
+        if width <= 0. {
+            return self.t();
+        }
+        let at = (f64::from(x - area.left()) / width).clamp(0., 1.);
+        at * self.open.as_ref().map_or(0., |o| o.doc.duration())
     }
 
     fn volume_to(&mut self, x: Pixels) {
