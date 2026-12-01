@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.2
+## 0.5.0
 
 - **Biblioteca.** Una pestaña nueva con todos tus clips por día, en cuadrícula o lista, con búsqueda y filtros por juego y tipo.
 - **Reproductor.** Abre un clip sin salir de Cut, con pantalla completa y el audio de cada pista por separado.
