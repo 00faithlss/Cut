@@ -14,36 +14,16 @@ pub(super) const WEBSITE: &str = "https://cutreplay.pages.dev";
 const NEWS_PAGE: &str = "https://cutreplay.pages.dev/#novedades";
 pub(super) const REPOSITORY: &str = "https://github.com/00faithlss/Cut";
 
-const ITEMS: [(&str, &str, &str); 6] = [
+const ITEMS: [(&str, &str, &str); 2] = [
     (
-        "folder",
-        "Carpetas por juego",
-        "Cada clip se guarda en la carpeta del proceso que estés usando. Cut detecta solo los juegos de Steam, Epic, Riot, Xbox y otras tiendas, además de los que Windows reconoce; el navegador, Discord y otros programas van a Escritorio.",
+        "fit",
+        "Estirar en el Editor",
+        "Al cambiar la proporción, por ejemplo a 9:16, puedes estirar el clip para que se vea completo, sin recortes ni franjas.",
     ),
     (
-        "film",
-        "Nombres según la carpeta",
-        "Los clips llevan el formato Cut_[Proceso]_[Fecha], por ejemplo Cut_FiveM_01-12-2026.",
-    ),
-    (
-        "library",
-        "Biblioteca con subcarpetas",
-        "La Biblioteca y Cut Editor muestran también los clips de cada carpeta y los filtran por juego.",
-    ),
-    (
-        "refresh",
-        "Biblioteca al día",
-        "Los clips que guardas aparecen solos en la Biblioteca; también puedes pulsar F5 para recargarla.",
-    ),
-    (
-        "full_on",
-        "Pantalla completa real",
-        "Se corrigió un problema en la Biblioteca por el que la pantalla completa no ocupaba todo el monitor.",
-    ),
-    (
-        "info",
-        "Acerca de más ordenado",
-        "Pequeña corrección visual.",
+        "spark",
+        "Menos memoria",
+        "La Biblioteca, el reproductor y Cut Editor liberan la memoria de video cuando no los usas, sobre todo con Cut en la bandeja.",
     ),
 ];
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2
+
+- **Estirar en el Editor.** Al cambiar la proporción, por ejemplo a 9:16, puedes estirar el clip para que se vea completo, sin recortes ni franjas.
+- **Menos memoria.** La Biblioteca, el reproductor y Cut Editor liberan la memoria de video cuando no los usas, sobre todo con Cut en la bandeja.
+
 ## 0.5.1
 
 - **Carpetas por juego.** Cada clip se guarda en la carpeta del proceso que estés usando. Cut detecta solo los juegos de Steam, Epic, Riot, Xbox y otras tiendas, además de los que Windows reconoce; el navegador, Discord y otros programas van a Escritorio.
