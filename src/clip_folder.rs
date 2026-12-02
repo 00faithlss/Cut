@@ -192,11 +192,54 @@ impl Window {
     }
 }
 
+/// Carpeta del clip que se guarda ahora. Con la captura de una ventana manda esa
+/// ventana. Si no, el programa que está delante; y si ese no es un juego (por
+/// ejemplo Spotify encima de Deadlock), el primer juego abierto detrás, de la
+/// ventana usada más recientemente a la más antigua.
+pub fn current(captured: Option<isize>) -> String {
+    if let Some(handle) = captured {
+        return classify(Window::of(handle).as_ref(), true);
+    }
+    if let Some(name) = Window::foreground()
+        .as_ref()
+        .and_then(|window| detect(window, Seen::Front))
+    {
+        return name;
+    }
+    let mut checked = std::collections::HashSet::new();
+    open_windows()
+        .into_iter()
+        .filter_map(Window::of)
+        .filter(|window| checked.insert(window.process.to_lowercase()))
+        .find_map(|window| detect(&window, Seen::Behind))
+        .unwrap_or_else(|| DESKTOP.into())
+}
+
+/// Cómo se ve la ventana al guardar el clip.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    /// Es la ventana que se captura.
+    Captured,
+    /// Está delante.
+    Front,
+    /// Está abierta detrás de otra.
+    Behind,
+}
+
 /// Carpeta del clip: el nombre del juego o "Escritorio".
 pub fn classify(window: Option<&Window>, captured_window: bool) -> String {
-    let Some(window) = window else {
-        return DESKTOP.into();
+    let seen = if captured_window {
+        Seen::Captured
+    } else {
+        Seen::Front
     };
+    window
+        .and_then(|window| detect(window, seen))
+        .unwrap_or_else(|| DESKTOP.into())
+}
+
+/// El juego de una ventana, o `None` si es parte del escritorio.
+fn detect(window: &Window, seen: Seen) -> Option<String> {
     let stem = Path::new(&window.process)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -204,27 +247,56 @@ pub fn classify(window: Option<&Window>, captured_window: bool) -> String {
         .trim()
         .to_lowercase();
     if let Some(name) = known_game(&stem) {
-        return name.into();
+        return Some(name.into());
     }
     if stem.is_empty() || APPS.contains(&stem.as_str()) {
-        return DESKTOP.into();
+        return None;
     }
     let path = Path::new(&window.process);
     // Instalado desde una tienda (Steam, Epic, Riot, Xbox…): es un juego, con el
     // nombre que le da la tienda.
     if let Some(name) = store_game(path) {
-        return crate::clip_name::safe_game_name(&name);
+        return Some(crate::clip_name::safe_game_name(&name));
     }
     // Si no, es un juego cuando Windows lo tiene registrado como tal, cuando se
-    // captura su ventana o cuando ocupa toda la pantalla.
-    if !(captured_window || window.fullscreen || windows_knows_game(path)) {
-        return DESKTOP.into();
+    // captura su ventana o cuando está delante ocupando toda la pantalla. Detrás de
+    // otra ventana solo valen las señales seguras: una ventana grande no basta.
+    let game = match seen {
+        Seen::Captured => true,
+        Seen::Front => window.fullscreen || windows_knows_game(path),
+        Seen::Behind => windows_knows_game(path),
+    };
+    if !game {
+        return None;
     }
     let title = clean_title(&window.title);
     let name = product_name(path)
         .or_else(|| (!title.is_empty()).then_some(title))
         .unwrap_or_else(|| pretty(&stem));
-    crate::clip_name::safe_game_name(&name)
+    Some(crate::clip_name::safe_game_name(&name))
+}
+
+/// Ventanas visibles con título, de la usada más recientemente a la más antigua.
+fn open_windows() -> Vec<isize> {
+    use windows::{
+        Win32::{
+            Foundation::LPARAM,
+            UI::WindowsAndMessaging::{EnumWindows, GetWindowTextLengthW, IsWindowVisible},
+        },
+        core::BOOL,
+    };
+    unsafe extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
+        // SAFETY: `list` apunta al vector de `open_windows`, vivo durante EnumWindows.
+        let list = unsafe { &mut *(list.0 as *mut Vec<isize>) };
+        if unsafe { IsWindowVisible(hwnd) }.as_bool() && unsafe { GetWindowTextLengthW(hwnd) } > 0 {
+            list.push(hwnd.0 as isize);
+        }
+        true.into()
+    }
+    let mut list: Vec<isize> = Vec::new();
+    // EnumWindows recorre las ventanas en orden Z: primero las de más arriba.
+    let _ = unsafe { EnumWindows(Some(collect), LPARAM(&mut list as *mut _ as isize)) };
+    list
 }
 
 /// Dónde dejan sus juegos las tiendas: la carpeta que sigue es la del juego.
@@ -590,6 +662,22 @@ mod tests {
         assert!(!useful_product("UnrealGame"));
         assert!(!useful_product("Java(TM) Platform SE 8"));
         assert!(!useful_product(""));
+    }
+
+    #[test]
+    fn juegos_abiertos_detras_de_otra_ventana() {
+        // Un juego de tienda cuenta aunque esté detrás (Spotify encima de Deadlock).
+        let w = window(
+            r"D:\SteamLibrary\steamapps\common\Hades\x64\Hades.exe",
+            "Hades",
+            false,
+        );
+        assert_eq!(detect(&w, Seen::Behind).as_deref(), Some("Hades"));
+        // Detrás, ocupar la pantalla no basta: puede ser una ventana maximizada.
+        let w = window("HollowKnight.exe", "Hollow Knight", true);
+        assert_eq!(detect(&w, Seen::Behind), None);
+        let w = window("Spotify.exe", "Spotify", true);
+        assert_eq!(detect(&w, Seen::Behind), None);
     }
 
     #[test]

@@ -140,7 +140,7 @@ impl Replay {
             crate::compat::Capabilities::current()?.check_window_capture(profile.cursor)?;
         }
         let window = match target {
-            CaptureTarget::Window(handle) => Some(handle as isize),
+            CaptureTarget::Window(handle) => Some(handle),
             CaptureTarget::Monitor(_) => None,
         };
         let config = VideoConfig {
@@ -265,15 +265,7 @@ impl Replay {
 
     pub fn snapshot(&self) -> Result<Snapshot> {
         // La carpeta se decide en el instante en que se pulsa guardar.
-        let folder = match self.window {
-            Some(handle) => {
-                crate::clip_folder::classify(crate::clip_folder::Window::of(handle).as_ref(), true)
-            }
-            None => crate::clip_folder::classify(
-                crate::clip_folder::Window::foreground().as_ref(),
-                false,
-            ),
-        };
+        let folder = crate::clip_folder::current(self.window);
         let (width, height) = self.profile.dimensions()?;
         let data = self.data.lock().unwrap();
         if let Some(error) = &data.error {
