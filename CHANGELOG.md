@@ -4,6 +4,8 @@
 
 - **Estirar en el Editor.** Al cambiar la proporción, por ejemplo a 9:16, puedes estirar el clip para que se vea completo, sin recortes ni franjas.
 - **Menos memoria.** La Biblioteca, el reproductor y Cut Editor liberan la memoria de video cuando no los usas, sobre todo con Cut en la bandeja.
+- **Recorte rápido más cómodo.** Ya puedes arrastrar el inicio, el fin y el cabezal con el mouse, y mover el tramo completo desde el centro; además, los botones de guardar ya no se salen del panel en ventanas bajas.
+- **Registros por día.** Cut guarda un registro por cada día y conserva solo los últimos 14 días, así es más fácil enviar el del día del problema.
 
 ## 0.5.1
 
