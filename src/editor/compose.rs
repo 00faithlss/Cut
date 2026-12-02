@@ -73,6 +73,8 @@ impl View {
                 view.place = ((1. - w) / 2., (1. - h) / 2., w, h);
                 view.blur = framing.bars == Bars::Blur;
             }
+            // La imagen entera ocupa toda la salida, aunque se deforme.
+            Fit::Stretch => {}
         }
         view
     }
@@ -417,5 +419,18 @@ mod tests {
         let wide = View::output(&f, source);
         assert!(!wide.blur);
         assert!(wide.place.2 < 1. && (wide.place.3 - 1.).abs() < 1e-9);
+    }
+
+    #[test]
+    fn estirar_muestra_todo_sin_recortes_ni_franjas() {
+        let source = (1920, 1080);
+        let mut f = Framing::default();
+        f.pick(1);
+        f.fit = Fit::Stretch;
+        let view = View::output(&f, source);
+        assert_eq!((view.source, view.place, view.blur), (WHOLE, WHOLE, false));
+        // La salida mantiene la proporción elegida, no la del clip.
+        assert_eq!(f.dims(1080, source), (1080, 1920));
+        assert_eq!(View::on_canvas(&f, source, (1080, 1920)).place, WHOLE);
     }
 }

@@ -708,6 +708,8 @@ fn shift_after(segs: &mut [Seg], gap: Gap) {
 pub enum Fit {
     Crop,
     Whole,
+    /// Deforma la imagen completa hasta llenar la proporción, sin recortar ni franjas.
+    Stretch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]

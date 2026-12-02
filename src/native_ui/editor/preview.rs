@@ -49,7 +49,7 @@ pub(super) fn ratio_size(open: &Open, i: usize) -> (u32, u32) {
 impl Editor {
     /// Shape of the picture on screen.
     fn frame_shape(&self, open: &Open, medium: &Clip) -> (u32, u32) {
-        let output = open.framing.changed() && (open.framing.fit == Fit::Whole || self.fullscreen);
+        let output = open.framing.changed() && (open.framing.fit != Fit::Crop || self.fullscreen);
         if output {
             ratio_size(open, open.framing.ratio)
         } else if self.fullscreen {
@@ -371,17 +371,25 @@ impl Editor {
         if framing.changed() {
             let mut fit = Segments::new(
                 "ed-fit",
-                vec!["Recortar".into(), "Completo".into()],
-                usize::from(framing.fit == Fit::Whole),
+                vec!["Recortar".into(), "Completo".into(), "Estirar".into()],
+                match framing.fit {
+                    Fit::Crop => 0,
+                    Fit::Whole => 1,
+                    Fit::Stretch => 2,
+                },
             );
             fit.height = 28.;
             row = row.child(
                 self.segments(fit, cx, |this, i, _| {
                     if let Some(open) = &mut this.open {
-                        open.framing.fit = if i == 0 { Fit::Crop } else { Fit::Whole };
+                        open.framing.fit = match i {
+                            0 => Fit::Crop,
+                            1 => Fit::Whole,
+                            _ => Fit::Stretch,
+                        };
                     }
                 })
-                .w(px(196.)),
+                .w(px(276.)),
             );
             if framing.fit == Fit::Crop {
                 let zoom = |this: &mut Self, step: isize| {
@@ -439,7 +447,7 @@ impl Editor {
                                 cx.notify();
                             })),
                     );
-            } else {
+            } else if framing.fit == Fit::Whole {
                 let mut bars = Segments::new(
                     "ed-bars",
                     vec!["Negro".into(), "Desenfocado".into()],

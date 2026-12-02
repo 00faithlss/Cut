@@ -311,7 +311,8 @@ impl Editor {
         let fit = match (framing.changed(), framing.fit) {
             (false, _) => "sin cambios",
             (_, Fit::Crop) => "recortado",
-            _ => "completo con franjas",
+            (_, Fit::Whole) => "completo con franjas",
+            (_, Fit::Stretch) => "estirado",
         };
         let dims = open.out_dims();
         let holes = model::gaps(&edit.video);
