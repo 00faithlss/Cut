@@ -67,18 +67,68 @@ impl<T> Latest<T> {
         held.0.is_some() || held.1
     }
 
+    #[cfg(test)]
     fn wait(&self) -> Option<T> {
-        let mut held = self.value.lock().unwrap();
         loop {
-            if held.1 {
-                return None;
+            match self.wait_for(Duration::from_secs(3600)) {
+                Wait::Value(value) => return Some(value),
+                Wait::Closed => return None,
+                Wait::Idle => {}
             }
-            if let Some(value) = held.0.take() {
-                return Some(value);
-            }
-            held = self.wake.wait(held).unwrap();
         }
     }
+
+    /// Espera el próximo pedido; avisa si pasa `idle` sin ninguno.
+    fn wait_for(&self, idle: Duration) -> Wait<T> {
+        let mut held = self.value.lock().unwrap();
+        let deadline = Instant::now() + idle;
+        loop {
+            if held.1 {
+                return Wait::Closed;
+            }
+            if let Some(value) = held.0.take() {
+                return Wait::Value(value);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Wait::Idle;
+            }
+            held = self.wake.wait_timeout(held, left).unwrap().0;
+        }
+    }
+}
+
+enum Wait<T> {
+    Value(T),
+    Idle,
+    Closed,
+}
+
+/// Tiempo sin pedidos tras el que se suelta el dispositivo D3D y el decodificador:
+/// juntos retienen más de 100 MB aunque la ventana esté en la bandeja.
+const RELEASE_AFTER: Duration = Duration::from_secs(10);
+
+/// Dibuja los pedidos de `inbox` hasta que se cierre, con un pintor que solo existe
+/// mientras hay trabajo.
+fn work<T>(inbox: &Latest<T>, mut each: impl FnMut(&mut Option<Painter>, T)) {
+    let Ok(_com) = crate::com::Mta::enter() else {
+        return;
+    };
+    let mut painter = None;
+    loop {
+        match inbox.wait_for(RELEASE_AFTER) {
+            Wait::Value(value) => each(&mut painter, value),
+            Wait::Idle => painter = None,
+            Wait::Closed => return,
+        }
+    }
+}
+
+fn paint_with(painter: &mut Option<Painter>, shot: &Shot) -> Result<Image> {
+    if painter.is_none() {
+        *painter = Some(Painter::new()?);
+    }
+    painter.as_mut().ok_or("Sin video.")?.paint(shot)
 }
 
 /// Decodes one file and stays near the last position.
@@ -173,19 +223,10 @@ impl Screen {
         let latest = Latest::<Shot>::new();
         let inbox = latest.clone();
         std::thread::spawn(move || {
-            let Ok(_com) = crate::com::Mta::enter() else {
-                return;
-            };
-            let mut painter = None;
-            while let Some(shot) = inbox.wait() {
-                let image = (|| {
-                    if painter.is_none() {
-                        painter = Some(Painter::new()?);
-                    }
-                    painter.as_mut().ok_or("Sin video.")?.paint(&shot)
-                })();
+            work(&inbox, |painter, shot| {
+                let image = paint_with(painter, &shot);
                 ready(shot, image);
-            }
+            });
         });
         Self(latest)
     }
@@ -211,21 +252,15 @@ impl Thumbs {
         let latest = Latest::<Vec<Shot>>::new();
         let inbox = latest.clone();
         std::thread::spawn(move || {
-            let Ok(_com) = crate::com::Mta::enter() else {
-                return;
-            };
-            let Ok(mut painter) = Painter::new() else {
-                return;
-            };
-            while let Some(shots) = inbox.wait() {
+            work(&inbox.clone(), |painter, shots| {
                 for shot in shots {
-                    let image = painter.paint(&shot);
+                    let image = paint_with(painter, &shot);
                     ready(shot, image);
                     if inbox.pending() {
                         break;
                     }
                 }
-            }
+            });
         });
         Self(latest)
     }
@@ -401,5 +436,24 @@ mod tests {
         assert!(!latest.pending());
         latest.close();
         assert_eq!(latest.wait(), None);
+    }
+
+    #[test]
+    fn avisa_cuando_no_llegan_pedidos() {
+        let latest = Latest::<u8>::new();
+        assert!(matches!(
+            latest.wait_for(Duration::from_millis(20)),
+            Wait::Idle
+        ));
+        latest.set(7);
+        assert!(matches!(
+            latest.wait_for(Duration::from_millis(20)),
+            Wait::Value(7)
+        ));
+        latest.close();
+        assert!(matches!(
+            latest.wait_for(Duration::from_millis(20)),
+            Wait::Closed
+        ));
     }
 }
