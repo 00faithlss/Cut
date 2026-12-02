@@ -1,0 +1,605 @@
+//! Carpeta de cada clip según el programa que se estaba usando al guardarlo:
+//! un juego va a su propia carpeta y el resto (Discord, navegadores, Explorer…) a
+//! "Escritorio".
+use std::path::Path;
+
+use windows::{
+    Win32::{
+        Foundation::{CloseHandle, HWND, RECT},
+        Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        },
+        System::Threading::{
+            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            QueryFullProcessImageNameW,
+        },
+        UI::WindowsAndMessaging::{
+            GA_ROOTOWNER, GetAncestor, GetForegroundWindow, GetWindowRect, GetWindowTextW,
+            GetWindowThreadProcessId,
+        },
+    },
+    core::PWSTR,
+};
+
+pub const DESKTOP: &str = "Escritorio";
+
+/// Juegos conocidos cuyo ejecutable no coincide con su nombre.
+const GAMES: &[(&str, &str)] = &[
+    ("fivem", "FiveM"),
+    ("league of legends", "League of Legends"),
+    ("leagueclientux", "League of Legends"),
+    ("leagueclient", "League of Legends"),
+    ("valorant-win64-shipping", "VALORANT"),
+    ("valorant", "VALORANT"),
+    ("cs2", "Counter-Strike 2"),
+    ("csgo", "Counter-Strike"),
+    ("fortniteclient-win64-shipping", "Fortnite"),
+    ("r5apex", "Apex Legends"),
+    ("r5apex_dx12", "Apex Legends"),
+    ("gta5", "GTA V"),
+    ("gta5_enhanced", "GTA V"),
+    ("gtavlauncher", "GTA V"),
+    ("ragemp_v", "RAGE Multiplayer"),
+    ("rocketleague", "Rocket League"),
+    ("overwatch", "Overwatch 2"),
+    ("robloxplayerbeta", "Roblox"),
+    ("dota2", "Dota 2"),
+    ("eldenring", "Elden Ring"),
+    ("cod", "Call of Duty"),
+    ("blackops6", "Call of Duty"),
+    ("modernwarfare", "Call of Duty"),
+    ("rainbowsix", "Rainbow Six Siege"),
+    ("rainbowsix_vulkan", "Rainbow Six Siege"),
+    ("rainbowsix_be", "Rainbow Six Siege"),
+    ("tslgame", "PUBG"),
+    ("rustclient", "Rust"),
+    ("destiny2", "Destiny 2"),
+    ("marvel-win64-shipping", "Marvel Rivals"),
+    ("deadlock", "Deadlock"),
+    ("project8", "Deadlock"),
+    ("minecraft", "Minecraft"),
+    ("minecraft.windows", "Minecraft"),
+    ("javaw", "Minecraft"),
+    ("thefinals", "The Finals"),
+    ("discovery", "The Finals"),
+    ("eafc25", "EA SPORTS FC"),
+    ("fc25", "EA SPORTS FC"),
+    ("fc26", "EA SPORTS FC"),
+    ("helldivers2", "Helldivers 2"),
+    ("tarkov", "Escape from Tarkov"),
+    ("escapefromtarkov", "Escape from Tarkov"),
+    ("pathofexile", "Path of Exile"),
+    ("pathofexile_x64", "Path of Exile"),
+    ("pathofexile2", "Path of Exile 2"),
+    ("wow", "World of Warcraft"),
+    ("hearthstone", "Hearthstone"),
+    ("diablo iv", "Diablo IV"),
+    ("osu!", "osu!"),
+    ("genshinimpact", "Genshin Impact"),
+    ("zenlesszonezero", "Zenless Zone Zero"),
+    ("starrail", "Honkai: Star Rail"),
+    ("battlefield6", "Battlefield 6"),
+    ("bf2042", "Battlefield 2042"),
+    ("arc raiders", "ARC Raiders"),
+    ("pioneergame", "ARC Raiders"),
+];
+
+/// Programas de escritorio: sus clips van a "Escritorio" aunque estén a pantalla completa.
+const APPS: &[&str] = &[
+    "explorer",
+    "discord",
+    "discordptb",
+    "discordcanary",
+    "chrome",
+    "msedge",
+    "firefox",
+    "opera",
+    "opera_gx",
+    "brave",
+    "vivaldi",
+    "arc",
+    "zen",
+    "librewolf",
+    "iexplore",
+    "spotify",
+    "steam",
+    "steamwebhelper",
+    "epicgameslauncher",
+    "battle.net",
+    "riotclientux",
+    "riotclientservices",
+    "eadesktop",
+    "origin",
+    "ubisoftconnect",
+    "upc",
+    "galaxyclient",
+    "fivem_launcher",
+    "whatsapp",
+    "whatsapp.root",
+    "telegram",
+    "slack",
+    "teams",
+    "ms-teams",
+    "zoom",
+    "skype",
+    "outlook",
+    "olk",
+    "winword",
+    "excel",
+    "powerpnt",
+    "onenote",
+    "notepad",
+    "notepad++",
+    "code",
+    "cursor",
+    "devenv",
+    "idea64",
+    "obs64",
+    "obs32",
+    "vlc",
+    "mpc-hc64",
+    "mpc-be64",
+    "wmplayer",
+    "photos",
+    "microsoft.photos",
+    "applicationframehost",
+    "systemsettings",
+    "taskmgr",
+    "searchhost",
+    "searchapp",
+    "shellexperiencehost",
+    "startmenuexperiencehost",
+    "lockapp",
+    "windowsterminal",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "conhost",
+    "figma",
+    "notion",
+    "obsidian",
+    "claude",
+    "chatgpt",
+    "cut",
+];
+
+/// Lo que se sabe de la ventana del clip.
+pub struct Window {
+    /// Ruta completa del ejecutable (en las pruebas, a veces solo su nombre).
+    pub process: String,
+    pub title: String,
+    pub fullscreen: bool,
+}
+
+impl Window {
+    pub fn foreground() -> Option<Self> {
+        Self::of(unsafe { GetForegroundWindow() }.0 as isize)
+    }
+
+    pub fn of(handle: isize) -> Option<Self> {
+        if handle == 0 {
+            return None;
+        }
+        let hwnd = HWND(handle as *mut _);
+        // Un diálogo o la ventana de un juego hija apuntan a su ventana principal.
+        let root = unsafe { GetAncestor(hwnd, GA_ROOTOWNER) };
+        let hwnd = if root.is_invalid() { hwnd } else { root };
+        Some(Self {
+            process: process_path(hwnd).unwrap_or_default(),
+            title: title(hwnd),
+            fullscreen: fullscreen(hwnd),
+        })
+    }
+}
+
+/// Carpeta del clip: el nombre del juego o "Escritorio".
+pub fn classify(window: Option<&Window>, captured_window: bool) -> String {
+    let Some(window) = window else {
+        return DESKTOP.into();
+    };
+    let stem = Path::new(&window.process)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    if let Some(name) = known_game(&stem) {
+        return name.into();
+    }
+    if stem.is_empty() || APPS.contains(&stem.as_str()) {
+        return DESKTOP.into();
+    }
+    let path = Path::new(&window.process);
+    // Instalado desde una tienda (Steam, Epic, Riot, Xbox…): es un juego, con el
+    // nombre que le da la tienda.
+    if let Some(name) = store_game(path) {
+        return crate::clip_name::safe_game_name(&name);
+    }
+    // Si no, es un juego cuando Windows lo tiene registrado como tal, cuando se
+    // captura su ventana o cuando ocupa toda la pantalla.
+    if !(captured_window || window.fullscreen || windows_knows_game(path)) {
+        return DESKTOP.into();
+    }
+    let title = clean_title(&window.title);
+    let name = product_name(path)
+        .or_else(|| (!title.is_empty()).then_some(title))
+        .unwrap_or_else(|| pretty(&stem));
+    crate::clip_name::safe_game_name(&name)
+}
+
+/// Dónde dejan sus juegos las tiendas: la carpeta que sigue es la del juego.
+/// La última lista son subcarpetas de la tienda que no son juegos (sus launchers).
+const STORES: &[(&[&str], &[&str])] = &[
+    (&["steamapps", "common"], &[]),
+    (
+        &["epic games"],
+        &["launcher", "epicgameslauncher", "directxredist"],
+    ),
+    (&["riot games"], &["riot client"]),
+    (&["xboxgames"], &["gamesave"]),
+    (&["modifiablewindowsapps"], &[]),
+    (&["ea games"], &[]),
+    (&["electronic arts"], &["ea desktop", "ea app"]),
+    (&["ubisoft game launcher", "games"], &[]),
+    (&["gog galaxy", "games"], &[]),
+    (&["gog games"], &[]),
+    (&["rockstar games"], &["launcher", "social club"]),
+    (&["games"], &[]),
+];
+
+/// Carpeta del juego según la tienda: `…\steamapps\common\Hades\Hades.exe` → "Hades".
+fn store_folder(path: &Path) -> Option<(usize, String)> {
+    let parts: Vec<String> = path
+        .parent()?
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let lower: Vec<String> = parts.iter().map(|p| p.to_lowercase()).collect();
+    for (index, (pattern, launchers)) in STORES.iter().enumerate() {
+        let found = (0..lower.len()).find(|&i| {
+            i + pattern.len() < lower.len()
+                && pattern
+                    .iter()
+                    .enumerate()
+                    .all(|(j, part)| lower[i + j] == *part)
+        });
+        if let Some(i) = found {
+            let folder = i + pattern.len();
+            if !launchers.contains(&lower[folder].as_str()) {
+                return Some((index, parts[folder].clone()));
+            }
+        }
+    }
+    None
+}
+
+fn store_game(path: &Path) -> Option<String> {
+    let (store, folder) = store_folder(path)?;
+    let official = match store {
+        0 => steam_name(path, &folder),
+        1 => epic_name(path),
+        _ => None,
+    };
+    Some(official.unwrap_or(folder))
+}
+
+/// Nombre oficial en Steam, leído de `steamapps\appmanifest_*.acf`.
+fn steam_name(path: &Path, folder: &str) -> Option<String> {
+    let steamapps = path.ancestors().find(|p| {
+        p.file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("steamapps"))
+    })?;
+    for entry in std::fs::read_dir(steamapps).ok()?.flatten() {
+        let file = entry.path();
+        if !file
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("acf"))
+        {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        let value = |key: &str| {
+            text.lines().find_map(|line| {
+                let quoted: Vec<&str> = line.split('"').collect();
+                // "key"  "value" → ["", key, sep, value, ""]
+                (quoted.len() >= 4 && quoted[1].eq_ignore_ascii_case(key))
+                    .then(|| quoted[3].to_owned())
+            })
+        };
+        if value("installdir").is_some_and(|dir| dir.eq_ignore_ascii_case(folder)) {
+            return value("name").filter(|n| !n.trim().is_empty());
+        }
+    }
+    None
+}
+
+/// Nombre oficial en Epic, leído de los manifiestos del launcher.
+fn epic_name(path: &Path) -> Option<String> {
+    let data = std::env::var_os("ProgramData")?;
+    let manifests = Path::new(&data).join(r"Epic\EpicGamesLauncher\Data\Manifests");
+    let exe = path.to_string_lossy().to_lowercase();
+    for entry in std::fs::read_dir(manifests).ok()?.flatten() {
+        let Ok(text) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let Ok(item) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        let location = item["InstallLocation"].as_str().unwrap_or_default();
+        let name = item["DisplayName"].as_str().unwrap_or_default();
+        if !location.is_empty()
+            && !name.trim().is_empty()
+            && exe.starts_with(&location.to_lowercase())
+        {
+            return Some(name.trim().to_owned());
+        }
+    }
+    None
+}
+
+/// Windows guarda los juegos que reconoce en `GameConfigStore`.
+fn windows_knows_game(path: &Path) -> bool {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+    let Ok(children) =
+        RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"System\GameConfigStore\Children")
+    else {
+        return false;
+    };
+    let exe = path.to_string_lossy();
+    children
+        .enum_keys()
+        .flatten()
+        .filter_map(|name| children.open_subkey(name).ok())
+        .filter_map(|key| key.get_value::<String, _>("MatchedExeFullPath").ok())
+        .any(|known| known.eq_ignore_ascii_case(&exe))
+}
+
+/// Nombre del producto en las propiedades del ejecutable, si dice algo útil.
+fn product_name(path: &Path) -> Option<String> {
+    use std::{ffi::c_void, os::windows::ffi::OsStrExt};
+    use windows::{
+        Win32::Storage::FileSystem::{
+            GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+        },
+        core::{HSTRING, PCWSTR, w},
+    };
+    if !path.is_absolute() {
+        return None;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let file = PCWSTR(wide.as_ptr());
+    let size = unsafe { GetFileVersionInfoSizeW(file, None) };
+    if size == 0 {
+        return None;
+    }
+    let mut data = vec![0u8; size as usize];
+    unsafe { GetFileVersionInfoW(file, None, size, data.as_mut_ptr().cast()) }.ok()?;
+    let mut pointer: *mut c_void = std::ptr::null_mut();
+    let mut length = 0u32;
+    let found = unsafe {
+        VerQueryValueW(
+            data.as_ptr().cast(),
+            w!("\\VarFileInfo\\Translation"),
+            &mut pointer,
+            &mut length,
+        )
+    };
+    if !found.as_bool() || length < 4 || pointer.is_null() {
+        return None;
+    }
+    let (language, page) = unsafe {
+        let pair = pointer as *const u16;
+        (*pair, *pair.add(1))
+    };
+    let key = HSTRING::from(format!(
+        "\\StringFileInfo\\{language:04x}{page:04x}\\ProductName"
+    ));
+    let found = unsafe { VerQueryValueW(data.as_ptr().cast(), &key, &mut pointer, &mut length) };
+    if !found.as_bool() || length == 0 || pointer.is_null() {
+        return None;
+    }
+    let text = unsafe { std::slice::from_raw_parts(pointer as *const u16, length as usize) };
+    let name = String::from_utf16_lossy(text);
+    let name = name.trim_end_matches('\0').trim();
+    useful_product(name).then(|| name.to_owned())
+}
+
+/// Descarta nombres de motores o del sistema: "UnrealGame", "Java(TM) Platform SE".
+fn useful_product(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    !name.is_empty()
+        && name.chars().count() <= 40
+        && ![
+            "unreal",
+            "unity",
+            "java",
+            "microsoft",
+            "windows",
+            "launcher",
+            "bootstrap",
+        ]
+        .iter()
+        .any(|word| lower.contains(word))
+}
+
+fn known_game(stem: &str) -> Option<&'static str> {
+    // FiveM cambia el ejecutable con cada versión: FiveM_b3095_GTAProcess.
+    if stem.starts_with("fivem") && stem != "fivem_launcher" {
+        return Some("FiveM");
+    }
+    GAMES
+        .iter()
+        .find(|(exe, _)| *exe == stem)
+        .map(|(_, name)| *name)
+}
+
+/// "Minecraft 1.21 - Multijugador" → "Minecraft 1.21".
+fn clean_title(title: &str) -> String {
+    let title = title.trim();
+    let first = [" - ", " — ", " | "]
+        .iter()
+        .fold(title, |text, separator| {
+            text.split(separator).next().unwrap_or(text)
+        })
+        .trim();
+    if first.chars().count() > 40 {
+        String::new()
+    } else {
+        first.to_owned()
+    }
+}
+
+/// "eldenring" → "Eldenring", "hollow_knight" → "Hollow knight".
+fn pretty(stem: &str) -> String {
+    let words = stem
+        .trim_end_matches("-win64-shipping")
+        .trim_end_matches("_x64")
+        .replace(['_', '-'], " ");
+    let mut chars = words.trim().chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+fn process_path(hwnd: HWND) -> Option<String> {
+    let mut id = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut id)) };
+    if id == 0 {
+        return None;
+    }
+    // Basta con el permiso limitado: también funciona con juegos protegidos por anticheat.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id) }.ok()?;
+    let mut buffer = [0u16; 1024];
+    let mut size = buffer.len() as u32;
+    let result = unsafe {
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut size,
+        )
+    };
+    unsafe {
+        let _ = CloseHandle(process);
+    }
+    result.ok()?;
+    Some(String::from_utf16_lossy(&buffer[..size as usize]))
+}
+
+fn title(hwnd: HWND) -> String {
+    let mut buffer = [0u16; 512];
+    let length = unsafe { GetWindowTextW(hwnd, &mut buffer) };
+    String::from_utf16_lossy(&buffer[..length.max(0) as usize])
+}
+
+fn fullscreen(hwnd: HWND) -> bool {
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+        return false;
+    }
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        return false;
+    }
+    let screen = info.rcMonitor;
+    rect.left <= screen.left
+        && rect.top <= screen.top
+        && rect.right >= screen.right
+        && rect.bottom >= screen.bottom
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(process: &str, title: &str, fullscreen: bool) -> Window {
+        Window {
+            process: process.into(),
+            title: title.into(),
+            fullscreen,
+        }
+    }
+
+    #[test]
+    fn juegos_conocidos_y_programas_de_escritorio() {
+        let w = window(
+            "FiveM_b3095_GTAProcess.exe",
+            "FiveM® by Cfx.re - Servidor",
+            true,
+        );
+        assert_eq!(classify(Some(&w), false), "FiveM");
+        let w = window(
+            "League of Legends.exe",
+            "League of Legends (TM) Client",
+            true,
+        );
+        assert_eq!(classify(Some(&w), false), "League of Legends");
+        let w = window("Discord.exe", "Discord", true);
+        assert_eq!(classify(Some(&w), false), "Escritorio");
+        let w = window("chrome.exe", "Google - Google Chrome", false);
+        assert_eq!(classify(Some(&w), true), "Escritorio");
+        assert_eq!(classify(None, false), "Escritorio");
+    }
+
+    #[test]
+    fn juegos_por_la_carpeta_de_su_tienda() {
+        let folder = |path: &str| store_folder(Path::new(path)).map(|(_, name)| name);
+        assert_eq!(
+            folder(r"D:\SteamLibrary\steamapps\common\Hades\x64\Hades.exe").as_deref(),
+            Some("Hades")
+        );
+        assert_eq!(
+            folder(r"C:\Program Files\Epic Games\RocketLeague\Binaries\RocketLeague.exe")
+                .as_deref(),
+            Some("RocketLeague")
+        );
+        assert_eq!(
+            folder(r"C:\Riot Games\VALORANT\live\VALORANT.exe").as_deref(),
+            Some("VALORANT")
+        );
+        assert_eq!(
+            folder(r"C:\XboxGames\Forza Horizon 5\Content\ForzaHorizon5.exe").as_deref(),
+            Some("Forza Horizon 5")
+        );
+        assert_eq!(folder(r"C:\Games\GTA4\GTAIV.exe").as_deref(), Some("GTA4"));
+        // Los launchers de las tiendas no son juegos.
+        assert_eq!(
+            folder(r"C:\Riot Games\Riot Client\RiotClientServices.exe"),
+            None
+        );
+        assert_eq!(
+            folder(r"C:\Program Files (x86)\Epic Games\Launcher\Portal\EpicGamesLauncher.exe"),
+            None
+        );
+        assert_eq!(folder(r"C:\Program Files (x86)\Steam\steam.exe"), None);
+        // Un juego de tienda va a su carpeta aunque esté en ventana.
+        let w = window(r"C:\Games\GTA4\GTAIV.exe", "GTA IV", false);
+        assert_eq!(classify(Some(&w), false), "GTA4");
+    }
+
+    #[test]
+    fn nombres_de_producto_genericos() {
+        assert!(useful_product("VALORANT"));
+        assert!(!useful_product("UnrealGame"));
+        assert!(!useful_product("Java(TM) Platform SE 8"));
+        assert!(!useful_product(""));
+    }
+
+    #[test]
+    fn programas_desconocidos_segun_la_pantalla() {
+        let w = window("HollowKnight.exe", "Hollow Knight", true);
+        assert_eq!(classify(Some(&w), false), "Hollow Knight");
+        let w = window("HollowKnight.exe", "Hollow Knight", false);
+        assert_eq!(classify(Some(&w), false), "Escritorio");
+        assert_eq!(classify(Some(&w), true), "Hollow Knight");
+        let w = window("some_game-Win64-Shipping.exe", "", true);
+        assert_eq!(classify(Some(&w), false), "Some game");
+    }
+}

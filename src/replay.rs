@@ -108,7 +108,8 @@ mod profile_tests {
 pub struct Replay {
     pub profile: Profile,
     pub software_encoding: bool,
-    game_name: Option<String>,
+    /// Ventana capturada; con pantalla completa se usa la que está delante al guardar.
+    window: Option<isize>,
     stop: Arc<AtomicBool>,
     clock: Arc<audio::Clock>,
     data: Arc<Mutex<Buffer>>,
@@ -138,21 +139,8 @@ impl Replay {
         if matches!(target, CaptureTarget::Window(_)) {
             crate::compat::Capabilities::current()?.check_window_capture(profile.cursor)?;
         }
-        let game_name = match target {
-            CaptureTarget::Window(handle) => {
-                let window = windows_capture::window::Window::from_raw_hwnd(handle as *mut _);
-                Some(
-                    window
-                        .title()
-                        .ok()
-                        .filter(|title| !title.trim().is_empty())
-                        .or_else(|| {
-                            let process = window.process_name().ok()?;
-                            Path::new(&process).file_stem()?.to_str().map(str::to_owned)
-                        })
-                        .unwrap_or_else(|| "Juego".into()),
-                )
-            }
+        let window = match target {
+            CaptureTarget::Window(handle) => Some(handle as isize),
             CaptureTarget::Monitor(_) => None,
         };
         let config = VideoConfig {
@@ -237,7 +225,7 @@ impl Replay {
         Ok(Self {
             profile,
             software_encoding,
-            game_name,
+            window,
             stop,
             clock,
             data,
@@ -276,6 +264,16 @@ impl Replay {
     }
 
     pub fn snapshot(&self) -> Result<Snapshot> {
+        // La carpeta se decide en el instante en que se pulsa guardar.
+        let folder = match self.window {
+            Some(handle) => {
+                crate::clip_folder::classify(crate::clip_folder::Window::of(handle).as_ref(), true)
+            }
+            None => crate::clip_folder::classify(
+                crate::clip_folder::Window::foreground().as_ref(),
+                false,
+            ),
+        };
         let (width, height) = self.profile.dimensions()?;
         let data = self.data.lock().unwrap();
         if let Some(error) = &data.error {
@@ -290,7 +288,8 @@ impl Replay {
         let samples = data.frames().cloned().collect();
         drop(data);
         Ok(Snapshot {
-            name: clip_name::new_name(self.game_name.as_deref()),
+            folder: folder.clone(),
+            name: clip_name::new_name(Some(&folder)),
             video: mp4::Video {
                 width,
                 height,
@@ -355,6 +354,8 @@ impl Drop for Replay {
 }
 
 pub struct Snapshot {
+    /// Subcarpeta según el juego o "Escritorio".
+    folder: String,
     name: String,
     video: mp4::Video,
     samples: Vec<Frame>,
@@ -398,6 +399,7 @@ impl Snapshot {
             }
         }
         drop(live);
+        let directory = &directory.join(&self.folder);
         fs::create_dir_all(directory)?;
         let (temp, file) = clip_name::create_temporary(directory, &self.name)?;
         let result = mp4::write(&temp, file, &self.video, &self.samples, &self.audio)

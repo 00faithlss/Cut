@@ -167,12 +167,8 @@ pub fn scan(directory: PathBuf, known: Known, tx: Sender<(Vec<Arc<Entry>>, bool)
         let Ok(_com) = crate::com::Mta::enter() else {
             return;
         };
-        let mut files: Vec<(PathBuf, SystemTime, u64)> = std::fs::read_dir(&directory)
+        let mut files: Vec<(PathBuf, SystemTime, u64)> = clip_files(&directory)
             .into_iter()
-            .flatten()
-            .filter_map(std::result::Result::ok)
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-            .map(|e| e.path())
             .filter(|p| is_mp4(p) && !p.to_string_lossy().ends_with(".partial.mp4"))
             .filter_map(|p| {
                 let meta = p.metadata().ok()?;
@@ -204,7 +200,8 @@ pub fn scan(directory: PathBuf, known: Known, tx: Sender<(Vec<Arc<Entry>>, bool)
                 continue;
             };
             let stem = clip.stem();
-            let (game, cut) = describe(&stem);
+            let (named, cut) = describe(&stem);
+            let game = folder_game(&directory, &path).unwrap_or(named);
             list.push(Arc::new(Entry {
                 file: clip.file_name(),
                 path,
@@ -224,24 +221,63 @@ pub fn scan(directory: PathBuf, known: Known, tx: Sender<(Vec<Arc<Entry>>, bool)
     });
 }
 
-/// Firma barata de la carpeta: cambia cuando aparece, desaparece o cambia un clip.
-pub fn signature(directory: &Path) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    let mut names: Vec<_> = std::fs::read_dir(directory)
+/// Archivos de la carpeta de clips y de sus subcarpetas (una por juego y "Escritorio").
+pub fn clip_files(directory: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(directory)
         .into_iter()
         .flatten()
         .filter_map(std::result::Result::ok)
-        .filter_map(|e| {
-            let path = e.path();
-            is_mp4(&path).then(|| {
-                let meta = e.metadata().ok();
-                (
-                    path,
-                    meta.as_ref().and_then(|m| m.modified().ok()),
-                    meta.map_or(0, |m| m.len()),
-                )
-            })
+    {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_file() {
+            files.push(entry.path());
+        } else if kind.is_dir() {
+            files.extend(
+                std::fs::read_dir(entry.path())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(std::result::Result::ok)
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                    .map(|e| e.path()),
+            );
+        }
+    }
+    files
+}
+
+/// Un clip dentro de una subcarpeta pertenece al juego que le da nombre.
+fn folder_game(root: &Path, path: &Path) -> Option<String> {
+    let parent = path.parent()?;
+    if parent == root {
+        return None;
+    }
+    let name = parent.file_name()?.to_str()?.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// Firma barata de la carpeta: cambia cuando aparece, desaparece o cambia un clip.
+/// Deja fuera los clips que todavía se escriben, igual que `scan`: si no, la firma
+/// del clip nuevo quedaría guardada antes de poder leerlo y la Biblioteca no lo
+/// mostraría hasta otro cambio en la carpeta.
+pub fn signature(directory: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut names: Vec<_> = clip_files(directory)
+        .into_iter()
+        .filter(|path| is_mp4(path) && !path.to_string_lossy().ends_with(".partial.mp4"))
+        .filter_map(|path| {
+            let meta = path.metadata().ok()?;
+            let modified = meta.modified().ok()?;
+            if modified
+                .elapsed()
+                .is_ok_and(|age| age < Duration::from_secs(2))
+            {
+                return None;
+            }
+            Some((path, modified, meta.len()))
         })
         .collect();
     names.sort();

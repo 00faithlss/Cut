@@ -150,12 +150,8 @@ pub fn reveal(path: PathBuf, tx: Sender<Event>) {
 /// The newest clips of the folder.
 pub fn scan(directory: PathBuf, count: usize, tx: Sender<Event>) {
     std::thread::spawn(move || {
-        let mut found: Vec<_> = std::fs::read_dir(&directory)
+        let mut found: Vec<_> = crate::library::clip_files(&directory)
             .into_iter()
-            .flatten()
-            .filter_map(std::result::Result::ok)
-            .filter(|entry| entry.file_type().is_ok_and(|ty| ty.is_file()))
-            .map(|entry| entry.path())
             .filter(|path| is_mp4(path) && !path.to_string_lossy().ends_with(".partial.mp4"))
             .filter_map(|path| Some((path.metadata().ok()?.modified().ok()?, path)))
             .collect();

@@ -656,6 +656,10 @@ impl Studio {
     fn viewer_event(&mut self, event: &ViewerEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.gallery.viewer = None;
         window.focus(&self.focus);
+        // Al cerrar el reproductor, la ventana vuelve a su tamaño.
+        if window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
         match event {
             ViewerEvent::Close => {}
             ViewerEvent::Editor(path) => self.open_editor(&path.clone(), cx),
@@ -724,6 +728,7 @@ impl Studio {
                     self.open_viewer(&path, Mode::Play, window, cx);
                 }
             }
+            ("f5", false) => self.rescan(),
             ("r", false) => {
                 if let Some(path) = self.target() {
                     self.open_viewer(&path, Mode::Trim, window, cx);
@@ -1606,12 +1611,17 @@ impl Studio {
                         .items_center()
                         .justify_between()
                         .gap(px(8.))
-                        .child(
-                            chip(format!("{}p · {}", entry.lines(), entry.fps()), true)
-                                .text_color(hex(0xD6D6D2)),
-                        )
+                        // Al recorrer el clip, la hora ocupa más ancho: la resolución se
+                        // oculta para que no se salga de la miniatura.
+                        .when(!scrubbing, |d| {
+                            d.child(
+                                chip(format!("{}p · {}", entry.lines(), entry.fps()), true)
+                                    .text_color(hex(0xD6D6D2)),
+                            )
+                        })
                         .child(
                             chip(time_text, true)
+                                .ml_auto()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .when(scrubbing, |d| d.bg(th.accent).text_color(hex(0x0A0A0B))),
                         ),

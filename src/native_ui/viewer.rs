@@ -213,6 +213,13 @@ impl Viewer {
         }
     }
 
+    pub(super) fn set_light(&mut self, light: bool, cx: &mut Context<Self>) {
+        if self.light != light {
+            self.light = light;
+            cx.notify();
+        }
+    }
+
     fn th(&self) -> Theme {
         if self.light {
             Theme::light()
@@ -421,8 +428,12 @@ impl Viewer {
         cx.notify();
     }
 
-    fn toggle_full(&mut self, cx: &mut Context<Self>) {
+    /// Pantalla completa de verdad: la ventana de Cut ocupa todo el monitor.
+    fn toggle_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.full = !self.full;
+        if window.is_fullscreen() != self.full {
+            window.toggle_fullscreen();
+        }
         self.tracks_open = false;
         cx.notify();
     }
@@ -548,14 +559,14 @@ impl Viewer {
         }
     }
 
-    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let mods = event.keystroke.modifiers;
         if mods.control || mods.alt {
             return;
         }
         match event.keystroke.key.as_str() {
             "space" => self.toggle_play(cx),
-            "f" => self.toggle_full(cx),
+            "f" => self.toggle_full(window, cx),
             "r" => self.toggle_trim(cx),
             "e" => {
                 self.sound.play(None);
@@ -576,11 +587,12 @@ impl Viewer {
         cx.stop_propagation();
     }
 
-    fn escape(&mut self, cx: &mut Context<Self>) {
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tracks_open {
             self.tracks_open = false;
         } else if self.full {
-            self.full = false;
+            self.toggle_full(window, cx);
+            return;
         } else if self.trimming {
             self.trimming = false;
         } else {
@@ -888,7 +900,7 @@ impl Viewer {
                         17.,
                         th.secondary,
                     ))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_full(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_full(window, cx))),
             )
     }
 
@@ -1288,7 +1300,6 @@ impl Render for Viewer {
                                 .justify_center()
                                 .w(px(68.))
                                 .h(px(68.))
-                                .pl(px(4.))
                                 .rounded_full()
                                 .bg(hexa(0x080808, 0.72))
                                 .border_1()
@@ -1430,7 +1441,7 @@ impl Render for Viewer {
             .id("viewer")
             .track_focus(&self.focus)
             .key_context("CutViewer")
-            .on_action(cx.listener(|this, _: &Escape, _, cx| this.escape(cx)))
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
             .on_key_down(cx.listener(Self::key))
             .occlude()
             .relative()

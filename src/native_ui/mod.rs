@@ -170,6 +170,35 @@ impl Studio {
         }
     }
 
+    /// Lleva el tema actual a todas las vistas a la vez: el fondo animado, la cinta,
+    /// el buscador de la Biblioteca y el reproductor. Así cambian en el mismo cuadro
+    /// que la página y no por partes.
+    fn sync_theme(&mut self, cx: &mut Context<Self>) {
+        let light = self.light;
+        self.sea.update(cx, |s, cx| {
+            if s.light != light {
+                s.light = light;
+                cx.notify();
+            }
+        });
+        self.tape.update(cx, |t, cx| {
+            if t.light != light {
+                t.light = light;
+                cx.notify();
+            }
+        });
+        self.gallery.search.update(cx, |field, cx| {
+            if field.light != light {
+                field.light = light;
+                cx.notify();
+            }
+        });
+        if let Some(viewer) = self.gallery.viewer.clone() {
+            viewer.update(cx, |v, cx| v.set_light(light, cx));
+        }
+        cx.notify();
+    }
+
     fn persist(&self) {
         if let Err(e) = self.prefs.save() {
             self.controller
@@ -732,7 +761,7 @@ impl Studio {
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         apply(this, i);
-                        cx.notify();
+                        this.sync_theme(cx);
                     })),
             );
         }
@@ -1243,8 +1272,10 @@ pub fn run() -> crate::replay::Result<()> {
                                         this.frame = this.frame.wrapping_add(1);
                                         if visible && this.prefs.system && this.frame % 13 == 0 {
                                             let light = this.prefs.is_light();
-                                            redraw |= light != this.light;
-                                            this.light = light;
+                                            if light != this.light {
+                                                this.light = light;
+                                                this.sync_theme(cx);
+                                            }
                                         }
                                         let (paused, light) = (this.prefs.paused, this.light);
                                         this.sea.update(cx, |s, cx| {

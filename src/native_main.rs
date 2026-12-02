@@ -9,6 +9,8 @@ mod audio;
 #[cfg(windows)]
 mod capture_gpu;
 #[cfg(windows)]
+mod clip_folder;
+#[cfg(windows)]
 mod clip_name;
 #[cfg(windows)]
 mod com;

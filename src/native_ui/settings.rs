@@ -665,14 +665,20 @@ impl Studio {
         } else {
             "Buscar actualizaciones"
         };
-        card(th)
-            .flex_row()
+        let link = |id: &'static str, name: &'static str, text: &'static str| {
+            ghost(th, id)
+                .h(px(38.))
+                .px(px(14.))
+                .rounded(px(12.))
+                .child(icon(name, 15., th.text))
+                .child(text)
+        };
+        // Arriba la versión y su acción; debajo, los enlaces en una sola fila.
+        let header = div()
+            .flex()
             .flex_wrap()
             .items_center()
             .gap(px(18.))
-            .px(px(28.))
-            .py(px(24.))
-            .max_w(px(760.))
             .child(
                 div()
                     .flex()
@@ -700,6 +706,14 @@ impl Studio {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("Cut {}", env!("CARGO_PKG_VERSION"))),
                     )
+                    .when(self.state.update.is_none(), |d| {
+                        d.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(th.secondary)
+                                .child("Versión instalada"),
+                        )
+                    })
                     .when_some(self.state.update.as_ref(), |d, update| {
                         d.child(div().text_size(px(12.)).text_color(th.secondary).child(
                             match self.state.progress {
@@ -737,43 +751,37 @@ impl Studio {
                         this.controller.send(command);
                         cx.notify();
                     })),
-            )
+            );
+        let links = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(10.))
             .child(
-                ghost(th, "open-news")
-                    .h(px(38.))
-                    .px(px(14.))
-                    .rounded(px(12.))
-                    .child(icon("spark", 15., th.text))
-                    .child("Novedades")
+                link("open-news", "spark", "Novedades")
                     .on_click(cx.listener(|this, _, _, cx| this.open_news(cx))),
             )
             .child(
-                ghost(th, "open-logs")
-                    .h(px(38.))
-                    .px(px(14.))
-                    .rounded(px(12.))
-                    .child(icon("folder", 15., th.text))
-                    .child("Registros")
+                link("open-logs", "folder", "Registros")
                     .on_click(cx.listener(|this, _, _, _| this.controller.send(C::Logs))),
             )
             .child(
-                ghost(th, "open-website")
-                    .h(px(38.))
-                    .px(px(14.))
-                    .rounded(px(12.))
-                    .child(icon("globe", 15., th.text))
-                    .child("Página web")
+                link("open-website", "globe", "Página web")
                     .on_click(|_, _, cx| cx.open_url(super::overlays::WEBSITE)),
             )
             .child(
-                ghost(th, "open-repository")
-                    .h(px(38.))
-                    .px(px(14.))
-                    .rounded(px(12.))
-                    .child(icon("github", 15., th.text))
-                    .child("Repositorio")
+                link("open-repository", "github", "Repositorio")
                     .on_click(|_, _, cx| cx.open_url(super::overlays::REPOSITORY)),
-            )
+            );
+        card(th)
+            .flex_col()
+            .gap(px(20.))
+            .px(px(28.))
+            .py(px(24.))
+            .max_w(px(760.))
+            .child(header)
+            .child(div().h(px(1.)).w_full().bg(th.card_border))
+            .child(links)
     }
 
     pub(super) fn settings(&mut self, th: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {

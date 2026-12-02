@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1
+
+- **Carpetas por juego.** Cada clip se guarda en la carpeta del proceso que estés usando. Cut detecta solo los juegos de Steam, Epic, Riot, Xbox y otras tiendas, además de los que Windows reconoce; el navegador, Discord y otros programas van a Escritorio.
+- **Nombres según la carpeta.** Los clips llevan el formato Cut_[Proceso]_[Fecha], por ejemplo Cut_FiveM_01-12-2026.
+- **Biblioteca con subcarpetas.** La Biblioteca y Cut Editor muestran también los clips de cada carpeta y los filtran por juego.
+- **Biblioteca al día.** Los clips que guardas aparecen solos en la Biblioteca; también puedes pulsar F5 para recargarla.
+- **Pantalla completa real.** Se corrigió un problema en la Biblioteca por el que la pantalla completa no ocupaba todo el monitor.
+- **Acerca de más ordenado.** Pequeña corrección visual.
+
 ## 0.5.0
 
 - **Biblioteca.** Una pestaña nueva con todos tus clips por día, en cuadrícula o lista, con búsqueda y filtros por juego y tipo.

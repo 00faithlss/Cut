@@ -14,46 +14,36 @@ pub(super) const WEBSITE: &str = "https://cutreplay.pages.dev";
 const NEWS_PAGE: &str = "https://cutreplay.pages.dev/#novedades";
 pub(super) const REPOSITORY: &str = "https://github.com/00faithlss/Cut";
 
-const ITEMS: [(&str, &str, &str); 8] = [
+const ITEMS: [(&str, &str, &str); 6] = [
+    (
+        "folder",
+        "Carpetas por juego",
+        "Cada clip se guarda en la carpeta del proceso que estés usando. Cut detecta solo los juegos de Steam, Epic, Riot, Xbox y otras tiendas, además de los que Windows reconoce; el navegador, Discord y otros programas van a Escritorio.",
+    ),
+    (
+        "film",
+        "Nombres según la carpeta",
+        "Los clips llevan el formato Cut_[Proceso]_[Fecha], por ejemplo Cut_FiveM_01-12-2026.",
+    ),
     (
         "library",
-        "Biblioteca",
-        "Una pestaña nueva con todos tus clips por día, en cuadrícula o lista, con búsqueda y filtros por juego y tipo.",
+        "Biblioteca con subcarpetas",
+        "La Biblioteca y Cut Editor muestran también los clips de cada carpeta y los filtran por juego.",
     ),
     (
-        "play",
-        "Reproductor",
-        "Abre un clip sin salir de Cut, con pantalla completa y el audio de cada pista por separado.",
-    ),
-    (
-        "scissors",
-        "Recorte rápido",
-        "Marca inicio y fin, elige qué pistas quedan y guárdalo como un clip nuevo junto al original.",
-    ),
-    (
-        "copy",
-        "Copiar y eliminar",
-        "Copia clips para pegarlos en Discord o WhatsApp y mándalos a la papelera con opción de deshacer.",
+        "refresh",
+        "Biblioteca al día",
+        "Los clips que guardas aparecen solos en la Biblioteca; también puedes pulsar F5 para recargarla.",
     ),
     (
         "full_on",
-        "Línea de tiempo a pantalla completa",
-        "En Cut Editor puedes moverte por el clip sin salir de la pantalla completa.",
+        "Pantalla completa real",
+        "Se corrigió un problema en la Biblioteca por el que la pantalla completa no ocupaba todo el monitor.",
     ),
     (
-        "globe",
-        "Página y repositorio",
-        "Abre la página de Cut o su repositorio desde Ajustes › Acerca de.",
-    ),
-    (
-        "external",
-        "Historial en la página",
-        "Historial de cambios te lleva a las novedades de la página de Cut.",
-    ),
-    (
-        "sliders",
-        "Detalles de la interfaz",
-        "Textos y rutas largas mejor alineados en Captura y Clips.",
+        "info",
+        "Acerca de más ordenado",
+        "Pequeña corrección visual.",
     ),
 ];
 
