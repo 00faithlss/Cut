@@ -50,9 +50,18 @@ enum Grab {
     Strip,
     A,
     B,
+    /// Mueve el tramo completo; `from` es el instante donde se tomó.
+    Range {
+        from: f64,
+        a: f64,
+        b: f64,
+    },
 }
 
 type Area = Rc<Cell<Bounds<Pixels>>>;
+
+/// Distancia, a cada lado de la línea blanca, desde la que se puede tomar.
+const PLAYHEAD_REACH: f32 = 6.;
 
 pub(super) struct Viewer {
     entry: Arc<Entry>,
@@ -538,7 +547,40 @@ impl Viewer {
                 let t = self.time_on(&self.rail, x, 7. * theme::SCALE);
                 self.set_b((t * 10.).round() / 10.);
             }
+            Grab::Range { from, a, b } => {
+                let t = self.time_on(&self.rail, x, 7. * theme::SCALE);
+                // El tramo conserva su duración y no sale del clip.
+                let shift = (((t - from) * 10.).round() / 10.).clamp(-a, self.dur() - b);
+                self.a = a + shift;
+                self.b = b + shift;
+                self.t = self.a;
+                self.playing = false;
+            }
         }
+    }
+
+    fn drag_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(grab) = self.grab else {
+            return;
+        };
+        if ev.pressed_button == Some(MouseButton::Left) {
+            self.drag_to(grab, ev.position.x);
+            cx.notify();
+        } else {
+            self.grab = None;
+        }
+    }
+
+    fn drag_end(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // Un clic dentro del tramo, sin arrastrar, sigue colocando el cabezal.
+        if let Some(Grab::Range { from, a, b }) = self.grab
+            && self.a == a
+        {
+            self.t = from.clamp(a, b);
+            self.playing = false;
+            cx.notify();
+        }
+        self.grab = None;
     }
 
     /// Qué tirador toma un clic en la tira: el más cercano si está a mano.
@@ -554,6 +596,15 @@ impl Viewer {
             Grab::A
         } else if db <= reach {
             Grab::B
+        } else if (x - at(self.t)).abs() <= PLAYHEAD_REACH * theme::SCALE {
+            // La línea blanca recorre el clip, aunque esté dentro del tramo.
+            Grab::Strip
+        } else if (at(self.a)..=at(self.b)).contains(&x) {
+            Grab::Range {
+                from: f64::from((x - f32::from(b.left()) - inset) / width) * self.dur(),
+                a: self.a,
+                b: self.b,
+            }
         } else {
             Grab::Strip
         }
@@ -944,6 +995,7 @@ impl Viewer {
                 .w(px(14.))
                 .h_full()
                 .rounded(px(5.))
+                .cursor(CursorStyle::ResizeLeftRight)
                 .bg(th.accent)
                 .border(gpui::px(2.))
                 .border_color(hexa(0x0A0A0A, 0.55))
@@ -975,19 +1027,25 @@ impl Viewer {
                     .bottom_0()
                     .left(xa)
                     .w((xb - xa).max(gpui::px(0.)))
+                    // En Windows, gpui solo trae la mano de enlace; las de agarre salen como flecha.
+                    .cursor(CursorStyle::PointingHand)
                     .border_t(gpui::px(2.))
                     .border_b(gpui::px(2.))
                     .border_color(th.accent),
             )
             .child(
+                // Zona de agarre más ancha que la línea: se toma sin apuntar al píxel.
                 div()
                     .absolute()
                     .top_0()
                     .bottom_0()
                     .left(xt)
-                    .ml(gpui::px(-1.))
-                    .w(gpui::px(2.))
-                    .bg(hex(0xF2F2EF)),
+                    .ml(px(-PLAYHEAD_REACH))
+                    .w(px(2. * PLAYHEAD_REACH))
+                    .flex()
+                    .justify_center()
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .child(div().h_full().w(gpui::px(2.)).bg(hex(0xF2F2EF))),
             )
             .child(handle(xa))
             .child(handle(xb))
@@ -1241,7 +1299,13 @@ impl Render for Viewer {
             let w = sw.min(sh * aspect);
             (w, w / aspect)
         } else if trim {
-            let h = trim_h;
+            // El escenario puede encogerse si el panel no cabe; el video sigue su alto real.
+            let measured = f32::from(stage.height);
+            let h = if measured >= 1. {
+                trim_h.min(measured)
+            } else {
+                trim_h
+            };
             let w = sw.min(h * aspect);
             (w, w / aspect)
         } else {
@@ -1357,7 +1421,8 @@ impl Render for Viewer {
                 if full {
                     d.flex_1().min_h(px(0.))
                 } else if trim {
-                    d.flex_none().h(gpui::px(trim_h))
+                    // Cede alto antes que el panel: el pie con Guardar debe quedar dentro.
+                    d.flex_shrink().min_h(px(0.)).h(gpui::px(trim_h))
                 } else {
                     d.flex_none().h(gpui::px(vh))
                 }
@@ -1443,6 +1508,9 @@ impl Render for Viewer {
             .key_context("CutViewer")
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
             .on_key_down(cx.listener(Self::key))
+            // occlude() oculta el fondo al puntero: el arrastre dentro del diálogo se oye aquí.
+            .on_mouse_move(cx.listener(Self::drag_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::drag_end))
             .occlude()
             .relative()
             .flex()
@@ -1482,20 +1550,9 @@ impl Render for Viewer {
             .text_size(px(16.))
             .bg(if full { hex(0x050505) } else { th.modal_scrim })
             .when(!full, |d| d.px(px(20.)).pb(px(20.)).pt(px(46. + 20.)))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                if let Some(grab) = this.grab {
-                    if ev.pressed_button == Some(MouseButton::Left) {
-                        this.drag_to(grab, ev.position.x);
-                        cx.notify();
-                    } else {
-                        this.grab = None;
-                    }
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.grab = None),
-            )
+            // Fuera del diálogo: el arrastre sigue aunque el puntero salga de él.
+            .on_mouse_move(cx.listener(Self::drag_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::drag_end))
             .child(dialog.with_animation(
                 "viewer-in",
                 Animation::new(Duration::from_millis(450)),
