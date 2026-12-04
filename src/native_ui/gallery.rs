@@ -72,6 +72,9 @@ struct Toast {
     undo: bool,
 }
 
+/// Posición en el contenido y alto de una fila de la Biblioteca, medidos al dibujarla.
+type RowSlot = Rc<Cell<Option<(f32, f32)>>>;
+
 struct Group {
     title: String,
     sub: String,
@@ -91,7 +94,15 @@ pub(super) struct Gallery {
     thumbs: Thumbs,
     scrub: Screen,
     posters: HashMap<PathBuf, Arc<RenderImage>>,
-    asked: usize,
+    /// Miniaturas que faltan en las filas dibujadas, de arriba abajo.
+    wanted: Vec<Shot>,
+    /// Lo último que se pidió al hilo de miniaturas.
+    asked: HashSet<PathBuf>,
+    /// Posición en el contenido y alto de cada fila, por su primer clip. Una fila
+    /// lejos de la vista se dibuja como un hueco de ese alto.
+    rows: HashMap<PathBuf, RowSlot>,
+    /// Columnas, vista de lista y ancho de tarjeta con que se midieron las filas.
+    rows_layout: (usize, bool, u32),
     scrubbed: Option<(PathBuf, Arc<RenderImage>)>,
     scrub_asked: Option<(PathBuf, u64)>,
     pub(super) trash: Vec<Arc<RenderImage>>,
@@ -259,7 +270,10 @@ impl Gallery {
                 let _ = tx.send(Msg::Scrub(shot, image.ok()));
             }),
             posters: HashMap::new(),
-            asked: usize::MAX,
+            wanted: Vec::new(),
+            asked: HashSet::new(),
+            rows: HashMap::new(),
+            rows_layout: (0, false, 0),
             scrubbed: None,
             scrub_asked: None,
             trash: Vec::new(),
@@ -392,18 +406,20 @@ impl Studio {
             }
             redraw = true;
         }
-        // Miniaturas que faltan, de una vez: el hilo descarta el pedido anterior.
-        let missing: Vec<Shot> = self
-            .gallery
-            .live()
-            .filter(|e| !self.gallery.posters.contains_key(&e.path))
-            .map(|e| shot(e, e.dur() * 0.35))
-            .collect();
-        if missing.len() != self.gallery.asked {
-            self.gallery.asked = missing.len();
-            if !missing.is_empty() {
-                self.gallery.thumbs.want(missing);
-            }
+        // Solo las miniaturas de las filas dibujadas (la vista y una pantalla alrededor).
+        // El hilo descarta el pedido anterior, así que se pide de nuevo solo si aparece
+        // alguna que todavía no estaba pedida.
+        // También se vuelve a pedir si el hilo sigue con miniaturas que ya no se ven.
+        let g = &mut self.gallery;
+        let wanted: HashSet<&PathBuf> = g.wanted.iter().map(|shot| &shot.path).collect();
+        let new = wanted.iter().any(|path| !g.asked.contains(*path));
+        let stale = g
+            .asked
+            .iter()
+            .any(|path| !wanted.contains(path) && !g.posters.contains_key(path));
+        if new || stale {
+            g.asked = wanted.into_iter().cloned().collect();
+            g.thumbs.want(g.wanted.clone());
         }
         if visible
             && self.tab == Tab::Library
@@ -433,9 +449,7 @@ impl Studio {
                 Kind::Cuts => e.cut,
             })
             .filter(|e| g.game.as_ref().is_none_or(|game| &e.game == game))
-            .filter(|e| {
-                q.is_empty() || format!("{} {}", e.game, e.file).to_lowercase().contains(&q)
-            })
+            .filter(|e| q.is_empty() || e.search.contains(&q))
             .cloned()
             .collect();
         match g.sort {
@@ -815,7 +829,55 @@ impl Studio {
 
     // ---------- página ----------
 
+    /// La medida de la fila de `key` y, si quedó lejos de la vista (más de una pantalla
+    /// por encima o por debajo), el alto del hueco que la reemplaza.
+    fn row_slot(&mut self, key: &Path) -> (RowSlot, Option<f32>) {
+        let slot = self
+            .gallery
+            .rows
+            .entry(key.to_path_buf())
+            .or_default()
+            .clone();
+        let view = self.scroll.bounds();
+        let (top, bottom) = (f32::from(view.top()), f32::from(view.bottom()));
+        let margin = bottom - top;
+        let offset = f32::from(self.scroll.offset().y);
+        let spacer = slot.get().filter(|_| margin > 0.).and_then(|(at, height)| {
+            let y = at + offset;
+            (y + height < top - margin || y > bottom + margin).then_some(height)
+        });
+        (slot, spacer)
+    }
+
+    /// Mide la fila en cada dibujo, sin contar el desplazamiento de la página.
+    fn measured(&self, row: Div, slot: RowSlot) -> Div {
+        let scroll = self.scroll.clone();
+        row.relative().child(
+            canvas(
+                move |bounds, _, _| {
+                    let at = f32::from(bounds.top()) - f32::from(scroll.offset().y);
+                    slot.set(Some((at, f32::from(bounds.size.height))));
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+    }
+
+    /// Las miniaturas que faltan en una fila que se dibuja entera.
+    fn want_posters(&mut self, entries: &[Arc<Entry>]) {
+        for entry in entries {
+            if !self.gallery.posters.contains_key(&entry.path) {
+                self.gallery.wanted.push(shot(entry, entry.dur() * 0.35));
+            }
+        }
+    }
+
     pub(super) fn library(&mut self, th: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.gallery.wanted.clear();
         let live: Vec<_> = self.gallery.live().cloned().collect();
         let total: u64 = live.iter().map(|e| e.bytes).sum();
         let summary = if live.is_empty() {
@@ -928,6 +990,12 @@ impl Studio {
         } else {
             0.
         };
+        // Con otro reparto de columnas o de ancho, las filas medidas ya no valen.
+        let layout = (columns, list_view, card_w.round() as u32);
+        if self.gallery.rows_layout != layout {
+            self.gallery.rows_layout = layout;
+            self.gallery.rows.clear();
+        }
         let mut sections = div().relative().flex().flex_col().gap(px(44.)).child(
             canvas(
                 move |bounds, window, _| {
@@ -990,20 +1058,40 @@ impl Studio {
                     .border_1()
                     .border_color(th.card_border);
                 for entry in &group.items {
-                    rows = rows.child(self.clip_row(th, entry, cx));
+                    let (slot, spacer) = self.row_slot(&entry.path);
+                    let row = if let Some(height) = spacer {
+                        div().h(gpui::px(height))
+                    } else {
+                        self.want_posters(std::slice::from_ref(entry));
+                        div().flex().flex_col().child(self.clip_row(th, entry, cx))
+                    };
+                    rows = rows.child(self.measured(row, slot));
                 }
                 rows
             } else {
                 let mut grid = div().flex().flex_col().gap(px(GAP));
                 for chunk in group.items.chunks(columns) {
-                    let mut row = div().flex().gap(px(GAP)).items_start();
-                    for entry in chunk {
-                        row = row.child(self.clip_card(th, entry, card_w, cx));
-                    }
-                    for _ in chunk.len()..columns {
-                        row = row.child(div().flex_1().min_w(px(0.)));
-                    }
-                    grid = grid.child(row);
+                    let (slot, spacer) = self.row_slot(&chunk[0].path);
+                    let row = if let Some(height) = spacer {
+                        div().h(gpui::px(height))
+                    } else {
+                        self.want_posters(chunk);
+                        let mut row = div().flex().gap(px(GAP)).items_start();
+                        for entry in chunk {
+                            row = row.child(self.clip_card(th, entry, card_w, cx));
+                        }
+                        // Huecos del ancho exacto de una tarjeta: con `flex_1` la tarjeta
+                        // sola de una fila incompleta salía más ancha por su borde y relleno.
+                        for _ in chunk.len()..columns {
+                            row = row.child(if card_w > 0. {
+                                div().flex_none().w(gpui::px(card_w))
+                            } else {
+                                div().flex_1().min_w(px(0.))
+                            });
+                        }
+                        row
+                    };
+                    grid = grid.child(self.measured(row, slot));
                 }
                 grid
             };

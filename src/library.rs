@@ -101,6 +101,8 @@ pub struct Entry {
     pub path: PathBuf,
     pub file: String,
     pub game: String,
+    /// Juego y nombre en minúsculas, listos para el buscador.
+    pub search: String,
     /// Exportado desde Cut Editor o con el recorte rápido.
     pub cut: bool,
     pub modified: SystemTime,
@@ -167,32 +169,31 @@ pub fn scan(directory: PathBuf, known: Known, tx: Sender<(Vec<Arc<Entry>>, bool)
         let Ok(_com) = crate::com::Mta::enter() else {
             return;
         };
-        let mut files: Vec<(PathBuf, SystemTime, u64)> = clip_files(&directory)
-            .into_iter()
-            .filter(|p| is_mp4(p) && !p.to_string_lossy().ends_with(".partial.mp4"))
-            .filter_map(|p| {
-                let meta = p.metadata().ok()?;
-                Some((p, meta.modified().ok()?, meta.len()))
-            })
-            .collect();
-        files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let mut files = clip_files(&directory);
+        files.sort_by(|a, b| {
+            b.modified
+                .cmp(&a.modified)
+                .then_with(|| a.path.cmp(&b.path))
+        });
         let mut list = Vec::with_capacity(files.len());
         let mut fresh = 0;
-        for (path, modified, bytes) in files {
+        for file in files {
             if let Some(entry) = known
-                .get(&path)
-                .filter(|e| e.modified == modified && e.bytes == bytes)
+                .get(&file.path)
+                .filter(|e| e.modified == file.modified && e.bytes == file.bytes)
             {
                 list.push(entry.clone());
                 continue;
             }
             // Un clip que todavía se está escribiendo se lee en la próxima pasada.
-            if modified
-                .elapsed()
-                .is_ok_and(|age| age < Duration::from_secs(2))
-            {
+            if file.settling() {
                 continue;
             }
+            let ClipFile {
+                path,
+                modified,
+                bytes,
+            } = file;
             let Ok(clip) = std::path::absolute(&path)
                 .map_err(Into::into)
                 .and_then(|absolute| Clip::open(&absolute))
@@ -202,8 +203,10 @@ pub fn scan(directory: PathBuf, known: Known, tx: Sender<(Vec<Arc<Entry>>, bool)
             let stem = clip.stem();
             let (named, cut) = describe(&stem);
             let game = folder_game(&directory, &path).unwrap_or(named);
+            let file = clip.file_name();
             list.push(Arc::new(Entry {
-                file: clip.file_name(),
+                search: format!("{game} {file}").to_lowercase(),
+                file,
                 path,
                 game,
                 cut,
@@ -221,30 +224,57 @@ pub fn scan(directory: PathBuf, known: Known, tx: Sender<(Vec<Arc<Entry>>, bool)
     });
 }
 
-/// Archivos de la carpeta de clips y de sus subcarpetas (una por juego y "Escritorio").
-pub fn clip_files(directory: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(directory)
-        .into_iter()
-        .flatten()
-        .filter_map(std::result::Result::ok)
-    {
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if kind.is_file() {
-            files.push(entry.path());
-        } else if kind.is_dir() {
-            files.extend(
-                std::fs::read_dir(entry.path())
-                    .into_iter()
-                    .flatten()
-                    .filter_map(std::result::Result::ok)
-                    .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-                    .map(|e| e.path()),
-            );
+/// Un MP4 de la carpeta de clips, con la fecha y el tamaño que da el directorio.
+pub struct ClipFile {
+    pub path: PathBuf,
+    pub modified: SystemTime,
+    pub bytes: u64,
+}
+
+impl ClipFile {
+    /// Recién escrito: puede que Cut o el editor todavía no lo hayan cerrado.
+    fn settling(&self) -> bool {
+        self.modified
+            .elapsed()
+            .is_ok_and(|age| age < Duration::from_secs(2))
+    }
+}
+
+/// Los MP4 de la carpeta de clips y de sus subcarpetas (una por juego y "Escritorio"),
+/// sin los `.partial.mp4` que se están guardando. En Windows la fecha y el tamaño
+/// llegan con la lectura del directorio, sin abrir cada archivo.
+pub fn clip_files(directory: &Path) -> Vec<ClipFile> {
+    fn read(folder: &Path, files: &mut Vec<ClipFile>, nested: bool) {
+        for entry in std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .filter_map(std::result::Result::ok)
+        {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() && !nested {
+                read(&entry.path(), files, true);
+                continue;
+            }
+            let path = entry.path();
+            if !kind.is_file() || !is_mp4(&path) || path.to_string_lossy().ends_with(".partial.mp4")
+            {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata()
+                && let Ok(modified) = meta.modified()
+            {
+                files.push(ClipFile {
+                    path,
+                    modified,
+                    bytes: meta.len(),
+                });
+            }
         }
     }
+    let mut files = Vec::new();
+    read(directory, &mut files, false);
     files
 }
 
@@ -267,18 +297,8 @@ pub fn signature(directory: &Path) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let mut names: Vec<_> = clip_files(directory)
         .into_iter()
-        .filter(|path| is_mp4(path) && !path.to_string_lossy().ends_with(".partial.mp4"))
-        .filter_map(|path| {
-            let meta = path.metadata().ok()?;
-            let modified = meta.modified().ok()?;
-            if modified
-                .elapsed()
-                .is_ok_and(|age| age < Duration::from_secs(2))
-            {
-                return None;
-            }
-            Some((path, modified, meta.len()))
-        })
+        .filter(|file| !file.settling())
+        .map(|file| (file.path, file.modified, file.bytes))
         .collect();
     names.sort();
     names.hash(&mut hasher);

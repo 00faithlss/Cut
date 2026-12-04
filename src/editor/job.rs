@@ -156,8 +156,7 @@ pub fn scan(directory: PathBuf, count: usize, tx: Sender<Event>) {
     std::thread::spawn(move || {
         let mut found: Vec<_> = crate::library::clip_files(&directory)
             .into_iter()
-            .filter(|path| is_mp4(path) && !path.to_string_lossy().ends_with(".partial.mp4"))
-            .filter_map(|path| Some((path.metadata().ok()?.modified().ok()?, path)))
+            .map(|file| (file.modified, file.path))
             .collect();
         found.sort_unstable_by(|a, b| b.cmp(a));
         let clips = found
