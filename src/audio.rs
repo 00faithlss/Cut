@@ -614,7 +614,13 @@ struct Input {
     staging: Vec<u8>,
     pcm: Vec<u8>,
     next_packet_at: Option<Duration>,
+    /// Packets Windows flagged as following lost audio since the last report.
+    discontinuities: u32,
 }
+
+/// 100 ms of capture buffer, the same margin as system loopback.
+const CAPTURE_BUFFER_HNS: i64 = 1_000_000;
+const AUDIO_REPORT_PERIOD: Duration = Duration::from_secs(30);
 
 fn packet_start(
     next: &mut Option<Duration>,
@@ -696,12 +702,14 @@ impl Input {
             // predating event-driven loopback support. The worker already polls.
             StreamMode::PollingShared {
                 autoconvert: true,
-                buffer_duration_hns: 1_000_000,
+                buffer_duration_hns: CAPTURE_BUFFER_HNS,
             }
         } else {
+            // The worker polls instead of waiting on the event, so the buffer
+            // must outlast a slow loop; the minimum one overflows on busy PCs.
             StreamMode::EventsShared {
                 autoconvert: true,
-                buffer_duration_hns: 0,
+                buffer_duration_hns: CAPTURE_BUFFER_HNS,
             }
         };
         client.initialize_client(&format, Direction::Capture, mode, None)?;
@@ -722,6 +730,7 @@ impl Input {
             staging: Vec::new(),
             pcm: Vec::new(),
             next_packet_at: None,
+            discontinuities: 0,
         })
     }
 
@@ -755,6 +764,10 @@ impl Input {
                 break;
             }
             if info.flags.data_discontinuity {
+                // The first packet of a stream may carry the flag without a loss.
+                if self.next_packet_at.is_some() {
+                    self.discontinuities += 1;
+                }
                 self.pcm.clear();
                 if let Some(mic) = &mut self.microphone {
                     **mic = Microphone::new(self.channels);
@@ -890,6 +903,8 @@ pub fn run(
     let mut mixed_sources: HashSet<String> = HashSet::new();
     let mut blocked_sources = HashMap::<String, HashSet<u32>>::new();
     let mut output_device = None;
+    let mut audio_losses = HashMap::<String, u32>::new();
+    let mut report_at = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         let preferences = settings.lock().unwrap().clone();
         if preferences.device != previous.device || preferences.mono != previous.mono {
@@ -1157,6 +1172,14 @@ pub fn run(
                     }
                 }
             });
+            let lost: u32 = group
+                .inputs
+                .values_mut()
+                .map(|input| std::mem::take(&mut input.discontinuities))
+                .sum();
+            if lost > 0 {
+                *audio_losses.entry(label.clone()).or_default() += lost;
+            }
             if group.inputs.is_empty()
                 && let Some(error) = last_error
             {
@@ -1179,6 +1202,21 @@ pub fn run(
                 .or_insert_with(|| mix.new_history("Mezcla"))
                 .packets
                 .append(&mut mixed.packets);
+        }
+        if report_at.elapsed() >= AUDIO_REPORT_PERIOD {
+            if !audio_losses.is_empty() {
+                let mut sources: Vec<_> = audio_losses
+                    .drain()
+                    .map(|(label, count)| format!("{label} {count}"))
+                    .collect();
+                sources.sort();
+                crate::log_warn!(
+                    "Audio, últimos {:.0} s: Windows descartó audio por retraso en la captura ({}).",
+                    report_at.elapsed().as_secs_f64(),
+                    sources.join(", ")
+                );
+            }
+            report_at = Instant::now();
         }
         previous = preferences;
         thread::sleep(Duration::from_millis(12));
