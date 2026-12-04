@@ -23,6 +23,8 @@ pub struct Mix {
     encoded: Vec<EncodedAudio>,
     delay_frames: u64,
     limiter_gain: f32,
+    /// Sin codificar, el bloque sólo alimenta el medidor de nivel.
+    encoding: bool,
 }
 
 fn samples_at(time: Duration) -> u64 {
@@ -42,22 +44,37 @@ fn block_time(index: u64) -> Duration {
     Duration::from_nanos((u128::from(index) * FRAMES as u128 * FRAME_NS / u128::from(RATE)) as u64)
 }
 
+fn encoder(channels: u16) -> Result<AacEncoder> {
+    Ok(AacEncoder::new(
+        RATE as u32,
+        channels,
+        if channels == 1 { 96_000 } else { 128_000 },
+    )?)
+}
+
 impl Mix {
     pub fn new(channels: u16) -> Result<Self> {
         Ok(Self {
             channels,
-            encoder: AacEncoder::new(
-                RATE as u32,
-                channels,
-                if channels == 1 { 96_000 } else { 128_000 },
-            )?,
+            encoder: encoder(channels)?,
             pending: BTreeMap::new(),
             spare: None,
             rendered_until: 0,
             encoded: Vec::new(),
             delay_frames: DELAY_FRAMES,
             limiter_gain: 1.0,
+            encoding: true,
         })
+    }
+
+    /// Activa o pausa la codificación AAC. Al reanudarla empieza un codificador nuevo
+    /// para que su retardo inicial no se mezcle con audio de antes de la pausa.
+    pub fn set_encoding(&mut self, encoding: bool) -> Result<()> {
+        if encoding && !self.encoding {
+            self.encoder = encoder(self.channels)?;
+        }
+        self.encoding = encoding;
+        Ok(())
     }
 
     pub fn combined() -> Result<Self> {
@@ -186,10 +203,12 @@ impl Mix {
                 block[..samples].fill(0);
                 self.spare = Some(block);
             }
-            let timestamp = block_time(index);
-            self.encoder
-                .encode(&pcm[..samples * 2], timestamp, &mut self.encoded)?;
-            history.packets.extend(self.encoded.drain(..).map(Arc::new));
+            if self.encoding {
+                let timestamp = block_time(index);
+                self.encoder
+                    .encode(&pcm[..samples * 2], timestamp, &mut self.encoded)?;
+                history.packets.extend(self.encoded.drain(..).map(Arc::new));
+            }
         }
         history.level = (history.level * 0.9).max(f64::from(peak) / 32768.0);
         Ok(())
@@ -250,6 +269,33 @@ mod tests {
                 .all(|(first, next)| first.timestamp < next.timestamp)
         );
         assert!(mix.pending.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn sin_codificar_mide_el_nivel_y_al_reanudar_vuelve_a_codificar() -> Result<()> {
+        let mut mix = Mix::new(2)?;
+        let mut history = mix.new_history("Fuente");
+        let pcm = 1500i16.to_le_bytes().repeat(FRAMES * 8 * 2);
+        mix.set_encoding(false)?;
+        mix.add(Duration::from_secs(1), &pcm, 2);
+        mix.render(Duration::from_secs(2), &mut history)?;
+        assert!(history.packets.is_empty(), "No debe codificar en pausa");
+        assert_eq!(history.level, 1500.0 / 32768.0);
+
+        // El bloque AAC que contiene el segundo 3; Media Foundation redondea a 100 ns.
+        let resumed = block_time(samples_at(Duration::from_secs(3)) / FRAMES as u64)
+            .saturating_sub(Duration::from_nanos(100));
+        mix.set_encoding(true)?;
+        mix.add(Duration::from_secs(3), &pcm, 2);
+        mix.render(Duration::from_secs(4), &mut history)?;
+        assert!(!history.packets.is_empty(), "Falta audio AAC al reanudar");
+        assert!(
+            history
+                .packets
+                .iter()
+                .all(|packet| packet.timestamp >= resumed)
+        );
         Ok(())
     }
 
