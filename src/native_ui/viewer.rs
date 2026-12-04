@@ -17,13 +17,21 @@ use crate::{
     library::{self, Entry, Local},
 };
 use gpui::{prelude::*, *};
+use raw_window_handle::HasWindowHandle;
 use std::{
     cell::Cell,
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, atomic::AtomicBool, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
+
+/// Última carpeta elegida con «Guardar en…» mientras Cut está abierto.
+static LAST_FOLDER: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// Cuadros de la tira del recorte.
 const STRIP: usize = 8;
@@ -93,6 +101,8 @@ pub(super) struct Viewer {
     grab: Option<Grab>,
     saving: Option<f64>,
     cancel: Option<Arc<AtomicBool>>,
+    /// El selector de «Guardar en…» está abierto.
+    picking: Arc<AtomicBool>,
     error: Option<String>,
     scale: f32,
     last: Instant,
@@ -214,6 +224,7 @@ impl Viewer {
             grab: None,
             saving: None,
             cancel: None,
+            picking: Arc::default(),
             error: None,
             scale: window.scale_factor(),
             last: Instant::now(),
@@ -329,6 +340,13 @@ impl Viewer {
                     Err(error) => self.error = Some(format!("No se pudo guardar. {error}")),
                 }
             }
+            Event::Directory(directory) => {
+                if let Ok(mut last) = LAST_FOLDER.lock() {
+                    *last = Some(directory.clone());
+                }
+                self.save_in(directory);
+            }
+            Event::Error(error) => self.error = Some(error),
             _ => {}
         }
     }
@@ -471,7 +489,56 @@ impl Viewer {
         cx.notify();
     }
 
+    fn original_folder(&self) -> PathBuf {
+        self.entry
+            .path
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_default()
+    }
+
+    /// Guarda junto al original.
     fn save(&mut self) {
+        let directory = self.original_folder();
+        self.save_in(directory);
+    }
+
+    /// Abre el selector de Windows y guarda en la carpeta elegida; empieza en la última
+    /// usada en esta sesión o, si no hay, en la del original.
+    fn save_elsewhere(&mut self, window: &Window) {
+        if self.saving.is_some() || self.picking.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let owner = match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+            Ok(raw_window_handle::RawWindowHandle::Win32(h)) => h.hwnd.get(),
+            _ => 0,
+        };
+        let current = LAST_FOLDER
+            .lock()
+            .ok()
+            .and_then(|last| last.clone())
+            .filter(|path| path.is_dir())
+            .unwrap_or_else(|| self.original_folder());
+        let tx = self.tx.clone();
+        let picking = self.picking.clone();
+        self.error = None;
+        self.playing = false;
+        std::thread::spawn(move || {
+            let event = match crate::export_folder::choose(owner, &current, "Guardar recorte en") {
+                Ok(Some(path)) => Some(Event::Directory(path)),
+                Ok(None) => None,
+                Err(error) => Some(Event::Error(format!(
+                    "No se pudo abrir el selector de carpetas. {error}"
+                ))),
+            };
+            picking.store(false, Ordering::Release);
+            if let Some(event) = event {
+                let _ = tx.send(event);
+            }
+        });
+    }
+
+    fn save_in(&mut self, directory: PathBuf) {
         if self.saving.is_some() {
             return;
         }
@@ -494,12 +561,6 @@ impl Viewer {
             settings: Settings::default(),
             name: format!("{base}_recorte"),
         };
-        let directory = self
-            .entry
-            .path
-            .parent()
-            .map(PathBuf::from)
-            .unwrap_or_default();
         self.error = None;
         self.playing = false;
         self.saving = Some(0.);
@@ -1250,6 +1311,21 @@ impl Viewer {
                                     this.saving = None;
                                 }
                                 this.trimming = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        ghost(th, "viewer-save-in")
+                            .gap(px(8.))
+                            .h(px(42.))
+                            .px(px(16.))
+                            .rounded(px(13.))
+                            .text_size(px(13.))
+                            .when(saving.is_some(), |d| d.opacity(0.5))
+                            .child(icon("folder", 16., th.secondary))
+                            .child("Guardar en…")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save_elsewhere(window);
                                 cx.notify();
                             })),
                     )

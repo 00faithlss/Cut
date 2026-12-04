@@ -24,7 +24,7 @@ use windows::{
             SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
         },
     },
-    core::{HRESULT, HSTRING, Result, w},
+    core::{HRESULT, HSTRING, Result},
 };
 use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
@@ -61,12 +61,15 @@ pub fn open(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn choose(owner: isize, current: &Path) -> io::Result<Option<PathBuf>> {
+pub const CLIPS_TITLE: &str = "Carpeta de clips";
+
+pub fn choose(owner: isize, current: &Path, title: &str) -> io::Result<Option<PathBuf>> {
     // El selector carga extensiones de Explorer. Al salir el auxiliar libera esa memoria.
     let output = Command::new(std::env::current_exe()?)
         .arg(PICKER_ARG)
         .arg(owner.to_string())
         .arg(current)
+        .arg(title)
         .stdin(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW.0)
         .output()?;
@@ -88,8 +91,8 @@ pub fn choose(owner: isize, current: &Path) -> io::Result<Option<PathBuf>> {
     Ok(Some(PathBuf::from(OsString::from_wide(&units))))
 }
 
-pub fn run_picker(owner: isize, current: &Path) -> crate::replay::Result<()> {
-    if let Some(path) = native_dialog(owner, current)? {
+pub fn run_picker(owner: isize, current: &Path, title: &str) -> crate::replay::Result<()> {
+    if let Some(path) = native_dialog(owner, current, title)? {
         let bytes: Vec<_> = path
             .as_os_str()
             .encode_wide()
@@ -100,13 +103,13 @@ pub fn run_picker(owner: isize, current: &Path) -> crate::replay::Result<()> {
     Ok(())
 }
 
-fn native_dialog(owner: isize, current: &Path) -> Result<Option<PathBuf>> {
+fn native_dialog(owner: isize, current: &Path, title: &str) -> Result<Option<PathBuf>> {
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let result = (|| {
             let dialog: IFileOpenDialog =
                 CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-            dialog.SetTitle(w!("Carpeta de clips"))?;
+            dialog.SetTitle(&HSTRING::from(title))?;
             dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
             if let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(
                 &HSTRING::from(current.as_os_str()),

@@ -130,7 +130,11 @@ pub fn open(path: PathBuf, tx: Sender<Event>) {
 
 pub fn folder(owner: isize, current: PathBuf, tx: Sender<Event>) {
     std::thread::spawn(move || {
-        let event = match crate::export_folder::choose(owner, &current) {
+        let event = match crate::export_folder::choose(
+            owner,
+            &current,
+            crate::export_folder::CLIPS_TITLE,
+        ) {
             Ok(Some(path)) => Event::Directory(path),
             Ok(None) => return,
             Err(error) => Event::Error(error.to_string()),

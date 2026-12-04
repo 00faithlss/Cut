@@ -673,7 +673,13 @@ impl Studio {
                 } else {
                     "."
                 };
-                self.say(format!("Recorte guardado: {file}{tail}"), false, cx);
+                let text = match path.parent() {
+                    Some(folder) if !folder.starts_with(&self.state.directory) => {
+                        format!("Recorte guardado en {}: {file}{tail}", folder.display())
+                    }
+                    _ => format!("Recorte guardado: {file}{tail}"),
+                };
+                self.say(text, false, cx);
                 self.rescan();
             }
         }

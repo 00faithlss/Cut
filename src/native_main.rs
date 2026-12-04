@@ -79,7 +79,11 @@ fn main() {
         let Some((owner, path)) = owner.zip(args.next()) else {
             std::process::exit(2);
         };
-        if let Err(error) = export_folder::run_picker(owner, std::path::Path::new(&path)) {
+        let title = args
+            .next()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_else(|| export_folder::CLIPS_TITLE.to_string());
+        if let Err(error) = export_folder::run_picker(owner, std::path::Path::new(&path), &title) {
             eprintln!("{error}");
             std::process::exit(1);
         }

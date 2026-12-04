@@ -747,8 +747,12 @@ impl Controller {
                         let tx = self.tx.clone();
                         let path = self.read(|s| s.directory.clone());
                         thread::spawn(move || {
-                            let result = crate::export_folder::choose(owner, &path)
-                                .map_err(|e| e.to_string());
+                            let result = crate::export_folder::choose(
+                                owner,
+                                &path,
+                                crate::export_folder::CLIPS_TITLE,
+                            )
+                            .map_err(|e| e.to_string());
                             let _ = tx.send(Command::Picked(result));
                         });
                     }
