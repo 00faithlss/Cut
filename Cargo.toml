@@ -37,5 +37,8 @@ mp4 = "0.14"
 nnnoiseless = { version = "0.5.2", default-features = false }
 
 # LTO "thin": casi la misma optimización que "fat" con mucho menos tiempo de enlace en CI.
+# Una sola unidad de código permite optimizar entre módulos de Cut (captura, mezcla, UI)
+# a cambio de compilar el crate en un solo hilo.
 [profile.release]
 lto = "thin"
+codegen-units = 1
