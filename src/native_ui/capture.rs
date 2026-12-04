@@ -15,11 +15,6 @@ use std::time::{Duration, Instant};
 const RAMP: [char; 8] = ['·', ':', ';', '+', 'x', 'X', '%', '#'];
 const METER_CELLS: usize = 56;
 
-fn rng(x: f64, y: f64) -> f64 {
-    let v = (x * 127.1 + y * 311.7).sin() * 43758.5453;
-    v - v.floor()
-}
-
 /// "−1:30"-style tick label for a point `back` seconds before now.
 fn tick(back: u64) -> String {
     format!("−{}:{:02}", back / 60, back % 60)
@@ -230,7 +225,7 @@ impl Studio {
                     let shape = ((0.08
                         + 0.92
                             * phase.sin().abs().powi(3)
-                            * (0.35 + 0.65 * rng(k as f64 + frame, i as f64)))
+                            * (0.35 + 0.65 * super::widgets::rng(k as f64 + frame, i as f64)))
                         * level)
                         .min(1.);
                     let idx = ((shape * RAMP.len() as f64) as usize).min(RAMP.len() - 1);

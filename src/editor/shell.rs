@@ -17,7 +17,7 @@ use windows::{
             Shell::{
                 Common::COMDLG_FILTERSPEC, DROPFILES, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
                 FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
-                SHOpenFolderAndSelectItems, SHParseDisplayName, SIGDN_FILESYSPATH,
+                SIGDN_FILESYSPATH,
             },
             WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
         },
@@ -96,13 +96,7 @@ pub fn choose(owner: HWND, folder: &Path, audio: bool) -> Result<Option<PathBuf>
 }
 
 pub fn reveal(path: &Path) -> Result<()> {
-    unsafe {
-        let mut item = std::ptr::null_mut();
-        SHParseDisplayName(&HSTRING::from(path.as_os_str()), None, &mut item, 0, None)?;
-        let result = SHOpenFolderAndSelectItems(item, None, 0);
-        CoTaskMemFree(Some(item.cast()));
-        Ok(result?)
-    }
+    crate::library::reveal(&[path.to_path_buf()])
 }
 
 pub fn copy(owner: HWND, path: &Path) -> Result<()> {

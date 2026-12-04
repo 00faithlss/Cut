@@ -26,6 +26,12 @@ fn tint(from: Hsla, to: Hsla, at: f32) -> Hsla {
     }
 }
 
+/// Ruido determinista en [0, 1) para el grano de los mosaicos decorativos.
+pub fn rng(x: f64, y: f64) -> f64 {
+    let v = (x * 127.1 + y * 311.7).sin() * 43758.5453;
+    v - v.floor()
+}
+
 /// Exponential ease-out used by every transition (`cubic-bezier(.16,1,.3,1)` feel).
 pub fn ease_out(t: f32) -> f32 {
     1. - (1. - t).powi(5)

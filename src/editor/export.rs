@@ -410,7 +410,8 @@ impl Audio {
         let step = 1. / f64::from(audio::RATE);
         let samples = (edit.total() / step).ceil() as u64;
         let blocks = samples.div_ceil(u64::from(mp4::AAC_BLOCK));
-        let mut frames = [[0.; 2]; audio::RATE as usize];
+        // Un segundo de audio (384 KB) va en el heap, no en la pila del hilo de exportación.
+        let mut frames = vec![[0f32; 2]; audio::RATE as usize];
         for (i, (_, lane, mut mix, mut history)) in self.tracks.into_iter().enumerate() {
             for start in (0..samples).step_by(frames.len()) {
                 active(progress, 0.82 + 0.16 * start as f64 / samples as f64)?;

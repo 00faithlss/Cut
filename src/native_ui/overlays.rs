@@ -37,11 +37,6 @@ const ITEMS: [(&str, &str, &str); 4] = [
     ),
 ];
 
-fn rng(x: f64, y: f64) -> f64 {
-    let v = (x * 127.1 + y * 311.7).sin() * 43758.5453;
-    v - v.floor()
-}
-
 impl Studio {
     /// Decorative band: 3 × 32 tiles that echo the shark mosaic.
     fn news_band(&self, th: &Theme) -> Div {
@@ -51,7 +46,7 @@ impl Studio {
             let mut row = div().flex().gap(px(3.));
             for c in 0..32 {
                 let k = c as f64 / 31.;
-                let n = rng(c as f64, (r * 7 + 3) as f64);
+                let n = super::widgets::rng(c as f64, (r * 7 + 3) as f64);
                 let hot = n > 0.9 - k * 0.25 && r != 1;
                 let level = 0.04 + n * 0.16 * (1. - k * 0.6);
                 let color = if hot {

@@ -39,10 +39,6 @@ const FISH: [Fish; 3] = [
     },
 ];
 
-fn rng(x: f64, y: f64) -> f64 {
-    let v = (x * 127.1 + y * 311.7).sin() * 43758.5453;
-    v - v.floor()
-}
 fn sign(v: f64) -> f64 {
     if v > 0. {
         1.
@@ -219,7 +215,7 @@ fn rasterize(
                 u > 0.15 && u < 0.235 && edge > body * 0.47 && (230. * u + edge * 19.).sin() > 0.27;
             let fin = edge > body;
             let relief = if body > 0. { 1f64.min(edge / body) } else { 1. };
-            let grain = rng((u * 58.).floor() + fish.seed, (v * 77.).floor());
+            let grain = super::widgets::rng((u * 58.).floor() + fish.seed, (v * 77.).floor());
             let pigment: i32 = if eye {
                 6
             } else if gill {
