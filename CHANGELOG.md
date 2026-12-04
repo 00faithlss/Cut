@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.3
+
+- **Nueva opción Guardar en… en el Recorte rápido.** Eliges la carpeta del clip nuevo; Guardar recorte lo sigue dejando junto al original.
+- **Optimización de la app, la Biblioteca y el audio.** Cut usa menos recursos al grabar, la Biblioteca se mueve con más fluidez y el audio debería cortarse menos en equipos justos.
+
 ## 0.5.2
 
 - **Estirar en el Editor.** Al cambiar la proporción, por ejemplo a 9:16, puedes estirar el clip para que se vea completo, sin recortes ni franjas.

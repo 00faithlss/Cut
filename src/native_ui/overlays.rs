@@ -14,26 +14,16 @@ pub(super) const WEBSITE: &str = "https://cutreplay.pages.dev";
 const NEWS_PAGE: &str = "https://cutreplay.pages.dev/#novedades";
 pub(super) const REPOSITORY: &str = "https://github.com/00faithlss/Cut";
 
-const ITEMS: [(&str, &str, &str); 4] = [
+const ITEMS: [(&str, &str, &str); 2] = [
     (
-        "fit",
-        "Estirar en el Editor",
-        "Al cambiar la proporción, por ejemplo a 9:16, puedes estirar el clip para que se vea completo, sin recortes ni franjas.",
+        "folder",
+        "Nueva opción Guardar en… en el Recorte rápido",
+        "Eliges la carpeta del clip nuevo; Guardar recorte lo sigue dejando junto al original.",
     ),
     (
         "spark",
-        "Menos memoria",
-        "La Biblioteca, el reproductor y Cut Editor liberan la memoria de video cuando no los usas, sobre todo con Cut en la bandeja.",
-    ),
-    (
-        "scissors",
-        "Recorte rápido más cómodo",
-        "Ya puedes arrastrar el inicio, el fin y el cabezal con el mouse, y mover el tramo completo desde el centro; además, los botones de guardar ya no se salen del panel en ventanas bajas.",
-    ),
-    (
-        "clock",
-        "Registros por día",
-        "Cut guarda un registro por cada día y conserva solo los últimos 14 días, así es más fácil enviar el del día del problema.",
+        "Optimización de la app, la Biblioteca y el audio",
+        "Cut usa menos recursos al grabar, la Biblioteca se mueve con más fluidez y el audio debería cortarse menos en equipos justos.",
     ),
 ];
 
