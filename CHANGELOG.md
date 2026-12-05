@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.4
+
+- **Corrección de memoria.** Se arregló un problema por el que Cut acumulaba memoria con el tiempo y no la liberaba.
+
 ## 0.5.3
 
 - **Nueva opción Guardar en… en el Recorte rápido.** Eliges la carpeta del clip nuevo; Guardar recorte lo sigue dejando junto al original.

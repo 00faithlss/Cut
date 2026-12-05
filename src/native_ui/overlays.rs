@@ -14,18 +14,11 @@ pub(super) const WEBSITE: &str = "https://cutreplay.pages.dev";
 const NEWS_PAGE: &str = "https://cutreplay.pages.dev/#novedades";
 pub(super) const REPOSITORY: &str = "https://github.com/00faithlss/Cut";
 
-const ITEMS: [(&str, &str, &str); 2] = [
-    (
-        "folder",
-        "Nueva opción Guardar en… en el Recorte rápido",
-        "Eliges la carpeta del clip nuevo; Guardar recorte lo sigue dejando junto al original.",
-    ),
-    (
-        "spark",
-        "Optimización de la app, la Biblioteca y el audio",
-        "Cut usa menos recursos al grabar, la Biblioteca se mueve con más fluidez y el audio debería cortarse menos en equipos justos.",
-    ),
-];
+const ITEMS: [(&str, &str, &str); 1] = [(
+    "check",
+    "Corrección de memoria",
+    "Se arregló un problema por el que Cut acumulaba memoria con el tiempo y no la liberaba.",
+)];
 
 impl Studio {
     /// Decorative band: 3 × 32 tiles that echo the shark mosaic.
