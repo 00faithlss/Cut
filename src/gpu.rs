@@ -39,8 +39,35 @@ pub fn cpu_config(mut config: VideoConfig) -> VideoConfig {
     config
 }
 
+/// Apaga el codificador al soltarlo. Los MFT asíncronos por hardware no se liberan
+/// solos: sin `Shutdown` retienen el administrador D3D, el dispositivo y la memoria
+/// del driver en cada reinicio del replay o exportación.
+struct Shutdown {
+    transform: IMFTransform,
+    activate: Option<IMFActivate>,
+}
+
+impl Drop for Shutdown {
+    fn drop(&mut self) {
+        unsafe {
+            if self.activate.is_some() {
+                let _ = self
+                    .transform
+                    .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
+            }
+            if let Ok(shutdown) = self.transform.cast::<IMFShutdown>() {
+                let _ = shutdown.Shutdown();
+            }
+            if let Some(activate) = &self.activate {
+                let _ = activate.ShutdownObject();
+            }
+        }
+    }
+}
+
 pub struct Encoder {
     transform: IMFTransform,
+    _shutdown: Shutdown,
     events: Option<IMFMediaEventGenerator>,
     _manager: Option<IMFDXGIDeviceManager>,
     allocator: Option<IMFVideoSampleAllocatorEx>,
@@ -107,7 +134,11 @@ impl Encoder {
 
     unsafe fn open(device: &ID3D11Device, config: VideoConfig) -> Result<Self> {
         unsafe {
-            let transform = hardware_transform(device)?;
+            let (transform, activate) = hardware_transform(device)?;
+            let shutdown = Shutdown {
+                transform: transform.clone(),
+                activate: Some(activate),
+            };
             let attributes = transform.GetAttributes()?;
             attributes.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)?;
             let _ = attributes.SetUINT32(&MF_LOW_LATENCY, 1);
@@ -150,6 +181,7 @@ impl Encoder {
             let output_info = transform.GetOutputStreamInfo(0)?;
             Ok(Self {
                 transform,
+                _shutdown: shutdown,
                 events: Some(events),
                 _manager: Some(manager),
                 allocator: Some(allocator),
@@ -171,6 +203,10 @@ impl Encoder {
                 None,
                 CLSCTX_INPROC_SERVER,
             )?;
+            let shutdown = Shutdown {
+                transform: transform.clone(),
+                activate: None,
+            };
             if let Ok(codec) = transform.cast::<ICodecAPI>() {
                 for (key, value) in [
                     (CODECAPI_AVEncCommonMeanBitRate, config.bitrate),
@@ -218,6 +254,7 @@ impl Encoder {
             let _ = multithread.SetMultithreadProtected(true);
             Ok(Self {
                 transform,
+                _shutdown: shutdown,
                 events: None,
                 _manager: None,
                 allocator: None,
@@ -549,7 +586,7 @@ impl Encoder {
     }
 }
 
-unsafe fn hardware_transform(device: &ID3D11Device) -> Result<IMFTransform> {
+unsafe fn hardware_transform(device: &ID3D11Device) -> Result<(IMFTransform, IMFActivate)> {
     unsafe {
         let dxgi: IDXGIDevice = device.cast()?;
         let adapter: IDXGIAdapter1 = dxgi.GetAdapter()?.cast()?;
@@ -592,8 +629,9 @@ unsafe fn hardware_transform(device: &ID3D11Device) -> Result<IMFTransform> {
         for entry in entries {
             if let Some(activate) = entry.take()
                 && transform.is_none()
+                && let Ok(object) = activate.ActivateObject::<IMFTransform>()
             {
-                transform = activate.ActivateObject::<IMFTransform>().ok();
+                transform = Some((object, activate));
             }
         }
         CoTaskMemFree(Some(list.cast()));
