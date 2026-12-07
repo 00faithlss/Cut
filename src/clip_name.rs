@@ -96,6 +96,28 @@ pub fn publish(temporary: &Path, directory: &Path, stem: &str) -> io::Result<Pat
     unreachable!()
 }
 
+/// Cambia el nombre de un clip sin reemplazar nunca otro archivo.
+pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = (wide_path(from), wide_path(to));
+    let result = unsafe {
+        MoveFileExW(
+            PCWSTR(from.as_ptr()),
+            PCWSTR(to.as_ptr()),
+            MOVE_FILE_FLAGS(0),
+        )
+    };
+    result.map_err(|error| {
+        if error.code() == ERROR_ALREADY_EXISTS.to_hresult() {
+            io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Ya hay un clip con ese nombre en la carpeta.",
+            )
+        } else {
+            io::Error::other(error)
+        }
+    })
+}
+
 fn wide_path(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
 }

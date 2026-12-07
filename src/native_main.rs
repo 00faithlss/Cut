@@ -13,6 +13,8 @@ mod clip_folder;
 #[cfg(windows)]
 mod clip_name;
 #[cfg(windows)]
+mod clip_space;
+#[cfg(windows)]
 mod com;
 #[cfg(windows)]
 mod compat;
@@ -20,6 +22,8 @@ mod compat;
 mod controller;
 #[cfg(windows)]
 mod cursor;
+#[cfg(windows)]
+mod discord;
 #[cfg(windows)]
 mod editor;
 #[cfg(windows)]
@@ -48,6 +52,8 @@ mod mp4;
 mod native_ui;
 #[cfg(windows)]
 mod priority;
+#[cfg(windows)]
+mod recording;
 #[cfg(windows)]
 mod replay;
 #[cfg(windows)]

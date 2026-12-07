@@ -25,7 +25,7 @@ impl Frame {
 }
 
 #[derive(Default)]
-pub(super) struct Writer {}
+pub(crate) struct Writer {}
 
 impl Writer {
     pub fn append(&mut self, packet: EncodedSample) -> io::Result<Frame> {
@@ -44,10 +44,17 @@ pub(super) struct Buffer {
     bytes: usize,
     pub parameters: ParameterSets,
     pub error: Option<String>,
+    /// Grabación manual en marcha: recibe cada fotograma que entra al historial.
+    pub sink: Option<std::sync::mpsc::Sender<Frame>>,
 }
 
 impl Buffer {
     pub fn push(&mut self, frame: Frame, retain: Duration) {
+        if let Some(sink) = &self.sink
+            && sink.send(frame.clone()).is_err()
+        {
+            self.sink = None;
+        }
         let cutoff = frame.timestamp.saturating_sub(retain);
         if frame.is_keyframe {
             self.groups.push_back(Vec::new());
@@ -76,6 +83,25 @@ impl Buffer {
 
     pub fn frames(&self) -> impl Iterator<Item = &Frame> {
         self.groups.iter().flatten()
+    }
+
+    /// Desde el último fotograma clave hasta ahora.
+    pub fn current_group(&self) -> &[Frame] {
+        self.groups.back().map_or(&[], Vec::as_slice)
+    }
+
+    /// Los fotogramas de los últimos segundos, desde el fotograma clave anterior.
+    pub fn last_frames(&self, last: Option<Duration>) -> impl Iterator<Item = &Frame> {
+        let start = last
+            .zip(self.timestamps())
+            .map(|(last, (_, latest))| latest.saturating_sub(last))
+            .and_then(|cutoff| {
+                self.groups
+                    .iter()
+                    .rposition(|group| group[0].timestamp <= cutoff)
+            })
+            .unwrap_or(0);
+        self.groups.iter().skip(start).flatten()
     }
 
     /// Bytes H.264 del historial activo; los snapshots conservan sus propias referencias.
@@ -161,6 +187,32 @@ mod tests {
             assert_eq!(history.frames().count(), expected_count);
             assert_eq!(history.bytes(), expected_count * 32);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn el_clip_corto_empieza_en_el_fotograma_clave_anterior() -> io::Result<()> {
+        let mut writer = Writer::default();
+        let mut history = Buffer::default();
+        for index in 0..=20u8 {
+            let frame = writer.append(EncodedSample {
+                data: vec![index],
+                timestamp: Duration::from_secs(index.into()),
+                is_keyframe: index % 4 == 0,
+            })?;
+            history.push(frame, Duration::from_secs(60));
+        }
+        let start = |last: Option<u64>| {
+            let mut frames = history.last_frames(last.map(Duration::from_secs));
+            let first = frames.next().unwrap();
+            assert!(first.is_keyframe);
+            first.timestamp.as_secs()
+        };
+        assert_eq!(start(None), 0);
+        assert_eq!(start(Some(5)), 12);
+        assert_eq!(start(Some(4)), 16);
+        // Más largo que lo disponible: todo el historial.
+        assert_eq!(start(Some(600)), 0);
         Ok(())
     }
 

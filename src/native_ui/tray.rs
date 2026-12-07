@@ -1,6 +1,6 @@
 use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
-    menu::{Menu, MenuEvent, MenuItem},
+    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
 use windows::Win32::{
     Foundation::HWND,
@@ -31,33 +31,176 @@ pub fn show(hwnd: isize) {
         let _ = SetForegroundWindow(HWND(hwnd as _));
     }
 }
-pub fn create() -> crate::replay::Result<TrayIcon> {
-    let menu = Menu::new();
-    menu.append_items(&[
-        &MenuItem::with_id("show", "Abrir Cut", true, None),
-        &MenuItem::with_id("editor", "Abrir Cut Editor", true, None),
-        &MenuItem::with_id("capture", "Pausar / reanudar captura", true, None),
-        &MenuItem::with_id("save", "Guardar clip", true, None),
-        &MenuItem::with_id("exit", "Salir de Cut", true, None),
-    ])?;
-    // The app icon embedded by build.rs (resource 1); an orange square if it is missing.
-    let icon = Icon::from_resource(1, Some((32, 32))).or_else(|_| {
-        let mut pixels = vec![0u8; 32 * 32 * 4];
-        for y in 0..32 {
-            for x in 0..32 {
-                if (6..26).contains(&x) && (6..26).contains(&y) {
-                    let i = (y * 32 + x) * 4;
-                    pixels[i..i + 4].copy_from_slice(&[255, 91, 20, 255]);
-                }
-            }
+/// Lo que muestra la bandeja.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Recording,
+    Active,
+    Waiting,
+    Paused,
+    Starting,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Look {
+    status: Status,
+    /// Se graba sin juego: el menú ofrece volver a esperar.
+    forced: bool,
+}
+
+pub struct Tray {
+    icon: TrayIcon,
+    look: Look,
+    tooltip: String,
+}
+
+impl Tray {
+    /// Lleva el estado del replay al icono, al texto y al menú; solo si algo cambió.
+    pub fn sync(&mut self, state: &crate::controller::State) {
+        let look = Look {
+            status: if state.recording.is_some() {
+                Status::Recording
+            } else if state.paused {
+                Status::Paused
+            } else if state.waiting {
+                Status::Waiting
+            } else if state.active {
+                Status::Active
+            } else {
+                Status::Starting
+            },
+            forced: state.forced,
+        };
+        let tooltip = match (look.status, &state.game) {
+            (Status::Recording, _) => format!(
+                "Cut · Grabando {}",
+                crate::library::clock_long(state.recording.map_or(0, |r| r.seconds))
+            ),
+            (Status::Active, Some(game)) => format!("Cut · Grabando {game}"),
+            (Status::Active, None) => "Cut · Captura activa".into(),
+            (Status::Waiting, _) => "Cut · Esperando un juego".into(),
+            (Status::Paused, _) => "Cut · Captura en pausa".into(),
+            (Status::Starting, _) => "Cut".into(),
+        };
+        if tooltip != self.tooltip {
+            let _ = self.icon.set_tooltip(Some(&tooltip));
+            self.tooltip = tooltip;
         }
-        Icon::from_rgba(pixels, 32, 32)
-    })?;
-    Ok(TrayIconBuilder::new()
+        if look == self.look {
+            return;
+        }
+        if let Ok(menu) = menu(look) {
+            self.icon.set_menu(Some(Box::new(menu)));
+        }
+        if look.status != self.look.status
+            && let Ok(icon) = icon(look.status)
+        {
+            let _ = self.icon.set_icon(Some(icon));
+        }
+        self.look = look;
+    }
+}
+
+fn menu(look: Look) -> crate::replay::Result<Menu> {
+    let menu = Menu::new();
+    let waiting = look.status == Status::Waiting;
+    let item = |id: &str, label: &str, on: bool| MenuItem::with_id(id, label, on, None);
+    menu.append(&item(
+        "save",
+        if waiting {
+            "Guardar clip (sin juego abierto)"
+        } else {
+            "Guardar clip"
+        },
+        !waiting,
+    ))?;
+    if look.status != Status::Paused {
+        let label = if look.status == Status::Recording {
+            "Detener y guardar la grabación"
+        } else {
+            "Iniciar grabación manual"
+        };
+        menu.append(&item("record", label, true))?;
+    }
+    if waiting {
+        menu.append(&item("force", "Grabar igual ahora", true))?;
+    } else if look.forced {
+        menu.append(&item("unforce", "Volver a esperar un juego", true))?;
+    }
+    let pause = if look.status == Status::Paused {
+        "Reanudar captura"
+    } else {
+        "Pausar captura"
+    };
+    menu.append_items(&[
+        &item("capture", pause, true),
+        &PredefinedMenuItem::separator(),
+        &item("show", "Abrir Cut", true),
+        &item("editor", "Abrir Cut Editor", true),
+        &item("exit", "Salir de Cut", true),
+    ])?;
+    Ok(menu)
+}
+
+/// El icono de Cut con un punto que dice si graba o espera.
+fn icon(status: Status) -> crate::replay::Result<Icon> {
+    // cut.ico lleva una sola imagen: un PNG después de los 22 bytes de cabecera.
+    const ICO: &[u8] = include_bytes!("../../scripts/installer/cut.ico");
+    let mut reader = png::Decoder::new(std::io::Cursor::new(&ICO[22..])).read_info()?;
+    let mut pixels = vec![0; reader.output_buffer_size().ok_or("Icono inválido.")?];
+    let info = reader.next_frame(&mut pixels)?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return Err("Icono inválido.".into());
+    }
+    pixels.truncate(info.buffer_size());
+    let (dark, gray, accent) = ([10u8, 10, 10], [143u8, 143, 138], [255u8, 91, 20]);
+    let (inner, ring) = match status {
+        Status::Recording => ([242, 70, 59], dark),
+        Status::Active => (accent, dark),
+        Status::Waiting => (dark, gray),
+        Status::Paused | Status::Starting => {
+            return Ok(Icon::from_rgba(pixels, info.width, info.height)?);
+        }
+    };
+    let side = info.width.min(info.height) as f32;
+    let radius = side * 0.21;
+    let center = side - radius;
+    for y in 0..info.height {
+        for x in 0..info.width {
+            let distance = (x as f32 + 0.5 - center).hypot(y as f32 + 0.5 - center);
+            // Cobertura suave en el borde para que el punto no salga dentado.
+            let cover = (radius - distance + 0.5).clamp(0., 1.);
+            if cover == 0. {
+                continue;
+            }
+            let fill = (radius * 0.6 - distance + 0.5).clamp(0., 1.);
+            let at = ((y * info.width + x) * 4) as usize;
+            for c in 0..3 {
+                let dot = f32::from(inner[c]) * fill + f32::from(ring[c]) * (1. - fill);
+                pixels[at + c] =
+                    (dot * cover + f32::from(pixels[at + c]) * (1. - cover)).round() as u8;
+            }
+            pixels[at + 3] = pixels[at + 3].max((cover * 255.) as u8);
+        }
+    }
+    Ok(Icon::from_rgba(pixels, info.width, info.height)?)
+}
+
+pub fn create() -> crate::replay::Result<Tray> {
+    let look = Look {
+        status: Status::Starting,
+        forced: false,
+    };
+    let icon = TrayIconBuilder::new()
         .with_tooltip("Cut")
-        .with_menu(Box::new(menu))
-        .with_icon(icon)
-        .build()?)
+        .with_menu(Box::new(menu(look)?))
+        .with_icon(icon(look.status)?)
+        .build()?;
+    Ok(Tray {
+        icon,
+        look,
+        tooltip: "Cut".into(),
+    })
 }
 /// Atiende el menú de la bandeja. Devuelve `true` si se pidió abrir Cut Editor.
 pub fn poll(hwnd: isize, controller: &crate::controller::Controller) -> bool {
@@ -69,6 +212,9 @@ pub fn poll(hwnd: isize, controller: &crate::controller::Controller) -> bool {
             "editor" => editor = true,
             "capture" => controller.send(C::Toggle),
             "save" => controller.send(C::Save),
+            "record" => controller.send(C::Record),
+            "force" => controller.send(C::Force(true)),
+            "unforce" => controller.send(C::Force(false)),
             "exit" => controller.send(C::Exit),
             _ => {}
         }

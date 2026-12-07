@@ -11,8 +11,8 @@ use gpui::{prelude::*, *};
 const RES: [u32; 4] = [720, 1080, 1440, 2160];
 const FPS: [u32; 4] = [30, 60, 90, 120];
 const BITRATE: [u32; 4] = [10, 20, 40, 80];
-const DURATIONS: [u64; 6] = [15, 30, 60, 120, 300, 600];
-const DURATION_LABELS: [&str; 6] = ["15 s", "30 s", "1 min", "2 min", "5 min", "10 min"];
+pub(super) const DURATIONS: [u64; 6] = [15, 30, 60, 120, 300, 600];
+pub(super) const DURATION_LABELS: [&str; 6] = ["15 s", "30 s", "1 min", "2 min", "5 min", "10 min"];
 
 fn index_of(values: &[u32], v: u64) -> usize {
     values.iter().position(|x| *x as u64 == v).unwrap_or(0)
@@ -45,7 +45,7 @@ fn set_audio_mode(s: &mut Studio, i: usize) {
         }
     });
 }
-fn set_duration(s: &mut Studio, i: usize) {
+pub(super) fn set_duration(s: &mut Studio, i: usize) {
     s.set_profile(|p| p.seconds = DURATIONS[i] as _);
 }
 

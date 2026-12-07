@@ -59,11 +59,30 @@ fn physical_key(virtual_key: u32, scan: u32, extended: bool) -> u8 {
     }
 }
 
+/// Atajos que guardan un clip.
+#[derive(Clone, Copy)]
+pub struct Keys {
+    pub save: Binding,
+    /// Guardar clip corto; `None` si está desactivado.
+    pub short: Option<Binding>,
+    /// Iniciar o detener la grabación manual.
+    pub record: Option<Binding>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Save,
+    SaveShort,
+    Record,
+}
+
 struct Shortcut {
-    binding: Arc<Mutex<Binding>>,
+    keys: Arc<Mutex<Keys>>,
     editing: Arc<AtomicBool>,
     save: SaveGate,
-    trigger: Box<dyn Fn()>,
+    short: SaveGate,
+    record: SaveGate,
+    trigger: Box<dyn Fn(Action)>,
     talk: TalkGate,
     talk_binding: Option<Binding>,
     pressed: [bool; 256],
@@ -102,7 +121,11 @@ fn mouse_wanted() -> bool {
     }
     SHORTCUT.with_borrow(|state| {
         state.as_ref().is_some_and(|state| {
-            state.editing.load(Ordering::Relaxed) || state.binding.lock().unwrap().uses_mouse()
+            let keys = *state.keys.lock().unwrap();
+            state.editing.load(Ordering::Relaxed)
+                || keys.save.uses_mouse()
+                || keys.short.is_some_and(Binding::uses_mouse)
+                || keys.record.is_some_and(Binding::uses_mouse)
         })
     })
 }
@@ -377,6 +400,18 @@ impl Binding {
                 .keys()
                 .all(|key| !matches!(key, 0 | 0x07 | 0x1b | 0xff))
     }
+    /// F8: la tecla que se propone para la grabación manual.
+    pub const RECORD_DEFAULT: Self = Self {
+        key: 0x77,
+        modifiers: 0,
+        extra_keys: [0; 4],
+    };
+    /// F10: la tecla que se propone para guardar un clip corto.
+    pub const SHORT_DEFAULT: Self = Self {
+        key: 0x79,
+        modifiers: 0,
+        extra_keys: [0; 4],
+    };
     const REGISTRY_KEY: &str = r"Software\Cut";
     const VALUE: &str = "ClipHotkey";
     const DEFAULT: Self = Self {
@@ -444,9 +479,9 @@ impl Binding {
 }
 
 pub fn listen(
-    binding: Arc<Mutex<Binding>>,
+    keys: Arc<Mutex<Keys>>,
     editing: Arc<AtomicBool>,
-    trigger: impl Fn() + Send + 'static,
+    trigger: impl Fn(Action) + Send + 'static,
 ) -> bool {
     let (ready, registered) = mpsc::sync_channel(1);
     if thread::Builder::new()
@@ -454,9 +489,11 @@ pub fn listen(
         .spawn(move || {
             SHORTCUT.with(|shortcut| {
                 shortcut.replace(Some(Shortcut {
-                    binding,
+                    keys,
                     editing,
                     save: SaveGate::default(),
+                    short: SaveGate::default(),
+                    record: SaveGate::default(),
                     trigger: Box::new(trigger),
                     talk: TalkGate::default(),
                     talk_binding: None,
@@ -655,6 +692,8 @@ fn input_event(physical: u8, virtual_key: u8, released: bool) {
             TALK_OPEN.store(false, Ordering::SeqCst);
             shortcut.talk.open = false;
             shortcut.save = SaveGate::default();
+            shortcut.short = SaveGate::default();
+            shortcut.record = SaveGate::default();
             if let Some(binding) = shortcut.chord.event(physical, virtual_key, released) {
                 *CAPTURED.lock().unwrap() = Some(binding);
             }
@@ -710,19 +749,26 @@ fn input_event(physical: u8, virtual_key: u8, released: bool) {
             }
             TALK_OPEN.store(shortcut.talk.open, Ordering::SeqCst);
         }
-        let binding = *shortcut.binding.lock().unwrap();
+        let keys = *shortcut.keys.lock().unwrap();
         let talking_with = talk_binding
             .filter(|_| shortcut.talk.open)
             .map_or(0, Binding::required_modifiers);
-        if shortcut.save.event(
-            binding,
-            &shortcut.pressed,
-            physical,
-            released,
-            held,
-            talking_with,
-        ) {
-            (shortcut.trigger)();
+        let pressed = shortcut.pressed;
+        let fires = |gate: &mut SaveGate, binding| {
+            gate.event(binding, &pressed, physical, released, held, talking_with)
+        };
+        if fires(&mut shortcut.save, keys.save) {
+            (shortcut.trigger)(Action::Save);
+        }
+        if let Some(short) = keys.short
+            && fires(&mut shortcut.short, short)
+        {
+            (shortcut.trigger)(Action::SaveShort);
+        }
+        if let Some(record) = keys.record
+            && fires(&mut shortcut.record, record)
+        {
+            (shortcut.trigger)(Action::Record);
         }
     });
 }

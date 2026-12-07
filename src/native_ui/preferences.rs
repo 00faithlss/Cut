@@ -21,6 +21,23 @@ pub struct Preferences {
     pub library_seen: u64,
     /// La biblioteca se muestra como lista en vez de cuadrícula.
     pub library_list: bool,
+    /// Atajo de "Guardar clip corto"; `None` si está desactivado.
+    pub short_key: Option<crate::hotkey::Binding>,
+    /// La última tecla del clip corto, para volver a ella al activarlo.
+    pub short_last: Option<crate::hotkey::Binding>,
+    pub short_seconds: u64,
+    /// Atajo que inicia y detiene la grabación manual; `None` si está desactivado.
+    pub record_key: Option<crate::hotkey::Binding>,
+    pub record_last: Option<crate::hotkey::Binding>,
+    /// Punto rojo y tiempo en una esquina mientras se graba a mano.
+    pub record_overlay: bool,
+    /// El replay solo graba con un juego abierto.
+    pub game_only: bool,
+    /// Ejecutables añadidos a mano como juegos.
+    pub games: Vec<String>,
+    /// Al pasar el límite, los clips antiguos van a la papelera.
+    pub limit: bool,
+    pub limit_gb: u32,
 }
 
 impl Default for Preferences {
@@ -35,6 +52,16 @@ impl Default for Preferences {
             auto_update: true,
             library_seen: 0,
             library_list: false,
+            short_key: None,
+            short_last: None,
+            short_seconds: 30,
+            record_key: None,
+            record_last: None,
+            record_overlay: true,
+            game_only: false,
+            games: Vec::new(),
+            limit: false,
+            limit_gb: 50,
         }
     }
 }

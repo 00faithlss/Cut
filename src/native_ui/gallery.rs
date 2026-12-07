@@ -72,6 +72,80 @@ struct Toast {
     undo: bool,
 }
 
+/// Cuánto dura "Copiado" sobre la miniatura.
+const COPIED: Duration = Duration::from_secs(4);
+
+/// "Copiar para Discord" de un clip.
+struct Job {
+    progress: f64,
+    /// Tamaño de la copia y cuándo quedó lista.
+    done: Option<(u64, Instant)>,
+}
+
+impl Job {
+    fn text(&self) -> &'static str {
+        if self.done.is_some() {
+            "Copiado · pégalo en Discord"
+        } else if self.progress < 0.08 {
+            "Preparando para Discord"
+        } else {
+            "Comprimiendo a menos de 20 MB"
+        }
+    }
+
+    /// Versión que cabe sobre una miniatura angosta.
+    fn short_text(&self) -> &'static str {
+        if self.done.is_some() {
+            "Copiado"
+        } else {
+            "Comprimiendo"
+        }
+    }
+
+    fn amount(&self) -> String {
+        match self.done {
+            Some((bytes, _)) => small_size(bytes),
+            None => format!("{} %", (self.progress * 100.).round()),
+        }
+    }
+
+    fn bar(&self, track: Hsla, fill: Hsla) -> Div {
+        div()
+            .h(px(4.))
+            .rounded(px(4.))
+            .overflow_hidden()
+            .bg(track)
+            .child(
+                div()
+                    .h_full()
+                    .w(relative(if self.done.is_some() {
+                        1.
+                    } else {
+                        (self.progress as f32).clamp(0.03, 1.)
+                    }))
+                    .rounded(px(4.))
+                    .bg(fill),
+            )
+    }
+}
+
+enum Step {
+    Progress(f64),
+    Done(std::result::Result<(PathBuf, u64), String>),
+}
+
+/// "9,4 MB".
+fn small_size(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / 1e6).replace('.', ",")
+}
+
+/// Diálogo de renombrar, con su campo de texto.
+pub(super) struct Rename {
+    path: PathBuf,
+    field: Entity<Field>,
+    error: Option<String>,
+}
+
 /// Posición en el contenido y alto de una fila de la Biblioteca, medidos al dibujarla.
 type RowSlot = Rc<Cell<Option<(f32, f32)>>>;
 
@@ -116,6 +190,12 @@ pub(super) struct Gallery {
     areas: HashMap<PathBuf, Rc<Cell<Bounds<Pixels>>>>,
     sel: Vec<PathBuf>,
     pub(super) confirm: Option<Vec<PathBuf>>,
+    pub(super) rename: Option<Rename>,
+    favorites: HashSet<PathBuf>,
+    only_favorites: bool,
+    jobs: HashMap<PathBuf, Job>,
+    steps_tx: mpsc::Sender<(PathBuf, Step)>,
+    steps_rx: mpsc::Receiver<(PathBuf, Step)>,
     removed: HashSet<PathBuf>,
     pending: Vec<PathBuf>,
     toast: Option<Toast>,
@@ -246,6 +326,7 @@ impl Gallery {
     pub(super) fn new(light: bool, cx: &mut Context<Studio>) -> Self {
         let (tx, rx) = mpsc::channel();
         let (found_tx, found_rx) = mpsc::channel();
+        let (steps_tx, steps_rx) = mpsc::channel();
         let poster = tx.clone();
         let search = cx.new(|cx| {
             let mut field = Field::new(String::new(), cx);
@@ -287,6 +368,12 @@ impl Gallery {
             areas: HashMap::new(),
             sel: Vec::new(),
             confirm: None,
+            rename: None,
+            favorites: HashSet::new(),
+            only_favorites: false,
+            jobs: HashMap::new(),
+            steps_tx,
+            steps_rx,
             removed: HashSet::new(),
             pending: Vec::new(),
             toast: None,
@@ -357,6 +444,7 @@ impl Studio {
         self.gallery.hover = None;
         self.gallery.sel.clear();
         self.gallery.confirm = None;
+        self.gallery.rename = None;
     }
 
     /// Respuestas de los hilos y vigilancia de la carpeta. Devuelve si hay que redibujar.
@@ -378,6 +466,8 @@ impl Studio {
             }
             self.gallery.sel.retain(|p| keep.contains(p));
             self.gallery.entries = list;
+            self.read_favorites();
+            self.space_stale();
             if done {
                 self.gallery.loaded = true;
                 self.gallery.scanning = false;
@@ -448,6 +538,7 @@ impl Studio {
                 Kind::Replays => !e.cut,
                 Kind::Cuts => e.cut,
             })
+            .filter(|e| !g.only_favorites || g.favorites.contains(&e.path))
             .filter(|e| g.game.as_ref().is_none_or(|game| &e.game == game))
             .filter(|e| q.is_empty() || e.search.contains(&q))
             .cloned()
@@ -617,6 +708,210 @@ impl Studio {
         }
     }
 
+    fn read_favorites(&mut self) {
+        self.gallery.favorites =
+            crate::clip_space::favorites(self.gallery.entries.iter().map(|e| &e.path));
+    }
+
+    fn toggle_favorite(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let on = !self.gallery.favorites.contains(path);
+        let text = match crate::clip_space::set_favorite(path, on) {
+            Ok(()) if on => {
+                "Añadido a favoritos. No se borra al llegar al límite de espacio.".into()
+            }
+            Ok(()) => "Quitado de favoritos.".to_string(),
+            Err(error) => format!("No se pudo guardar el favorito. {error}"),
+        };
+        self.read_favorites();
+        self.space_stale();
+        self.say(text, false, cx);
+    }
+
+    fn ask_rename(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let light = self.light;
+        let field = cx.new(|cx| {
+            let mut field = Field::new(stem, cx);
+            field.light = light;
+            field
+        });
+        cx.observe(&field, |this, _, cx| {
+            if let Some(rename) = &mut this.gallery.rename {
+                rename.error = None;
+            }
+            cx.notify();
+        })
+        .detach();
+        field.update(cx, |field, cx| field.focus_all(window, cx));
+        self.gallery.menu = None;
+        self.gallery.toast = None;
+        self.gallery.rename = Some(Rename {
+            path: path.to_path_buf(),
+            field,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    /// El nombre escrito, por qué no sirve y si es el que ya tiene.
+    fn rename_state(&self, rename: &Rename, cx: &App) -> (String, Option<String>, bool) {
+        let name = rename.field.read(cx).text().trim().to_string();
+        // Windows quita los puntos del final del nombre.
+        let name = name.trim_end_matches('.').to_string();
+        let same = rename.path.file_stem().is_some_and(|stem| stem == &*name);
+        let taken = || {
+            let target = rename.path.with_file_name(format!("{name}.mp4"));
+            let itself = target.to_string_lossy().to_lowercase()
+                == rename.path.to_string_lossy().to_lowercase();
+            (!itself && target.exists())
+                .then(|| "Ya hay un clip con ese nombre en la carpeta.".to_string())
+        };
+        let error = crate::clip_space::name_error(&name)
+            .map(str::to_string)
+            .or_else(|| rename.error.clone())
+            .or_else(taken);
+        (name, error, same)
+    }
+
+    fn apply_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rename) = &self.gallery.rename else {
+            return;
+        };
+        let (name, error, same) = self.rename_state(rename, cx);
+        if error.is_some() || same {
+            return;
+        }
+        let from = rename.path.clone();
+        match crate::clip_space::rename(&from, &name) {
+            Ok(to) => {
+                let g = &mut self.gallery;
+                g.rename = None;
+                g.hover = None;
+                if let Some(poster) = g.posters.remove(&from) {
+                    g.posters.insert(to.clone(), poster);
+                }
+                g.sel.retain(|path| *path != from);
+                window.focus(&self.focus);
+                self.say(format!("Renombrado a {name}.mp4"), false, cx);
+                self.rescan();
+            }
+            Err(error) => {
+                crate::log_warn!("Biblioteca: no se pudo renombrar. {error}");
+                if let Some(rename) = &mut self.gallery.rename {
+                    rename.error = Some(format!("No se pudo renombrar. {error}"));
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn close_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.gallery.rename = None;
+        window.focus(&self.focus);
+        cx.notify();
+    }
+
+    fn copy_for_discord(&mut self, path: &PathBuf, cx: &mut Context<Self>) {
+        self.gallery.menu = None;
+        if self
+            .gallery
+            .jobs
+            .get(path)
+            .is_some_and(|job| job.done.is_none())
+        {
+            return;
+        }
+        let Some(entry) = self.gallery.find(path) else {
+            return;
+        };
+        self.gallery.toast = None;
+        self.gallery.jobs.insert(
+            path.clone(),
+            Job {
+                progress: 0.,
+                done: None,
+            },
+        );
+        let (tx, path, clip) = (
+            self.gallery.steps_tx.clone(),
+            path.clone(),
+            entry.clip.clone(),
+        );
+        std::thread::spawn(move || {
+            let mut last = Instant::now();
+            let result = crate::discord::prepare(&clip, &mut |value| {
+                if last.elapsed() >= Duration::from_millis(120) {
+                    last = Instant::now();
+                    let _ = tx.send((path.clone(), Step::Progress(value)));
+                }
+                true
+            });
+            let _ = tx.send((
+                path.clone(),
+                Step::Done(result.map_err(|error| error.to_string())),
+            ));
+        });
+        cx.notify();
+    }
+
+    /// Avance de "Copiar para Discord"; sigue aunque se cambie de pestaña.
+    pub(super) fn discord_poll(&mut self, cx: &mut Context<Self>) -> bool {
+        let before = self.gallery.jobs.len();
+        self.gallery
+            .jobs
+            .retain(|_, job| job.done.is_none_or(|(_, at)| at.elapsed() < COPIED));
+        let mut redraw = before != self.gallery.jobs.len();
+        while let Ok((path, step)) = self.gallery.steps_rx.try_recv() {
+            redraw = true;
+            match step {
+                Step::Progress(value) => {
+                    if let Some(job) = self.gallery.jobs.get_mut(&path) {
+                        job.progress = value;
+                    }
+                }
+                Step::Done(result) => {
+                    let result = result.and_then(|(file, bytes)| {
+                        library::copy(self.hwnd, &[file])
+                            .map(|()| bytes)
+                            .map_err(|error| error.to_string())
+                    });
+                    match result {
+                        Ok(bytes) => {
+                            if let Some(job) = self.gallery.jobs.get_mut(&path) {
+                                job.done = Some((bytes, Instant::now()));
+                            }
+                            let game = self
+                                .gallery
+                                .find(&path)
+                                .map_or_else(|| "Clip".into(), |e| e.game.clone());
+                            self.say(
+                                format!(
+                                    "{game} listo para Discord: {}. Pégalo con Ctrl V.",
+                                    small_size(bytes)
+                                ),
+                                false,
+                                cx,
+                            );
+                        }
+                        Err(error) => {
+                            crate::log_warn!("Copiar para Discord: {error}");
+                            self.gallery.jobs.remove(&path);
+                            self.say(
+                                format!("No se pudo copiar para Discord. {error}"),
+                                false,
+                                cx,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        redraw
+    }
+
     fn reveal_files(&mut self, paths: Vec<PathBuf>) {
         std::thread::spawn(move || {
             let _com = crate::com::Mta::enter();
@@ -735,6 +1030,7 @@ impl Studio {
     ) {
         if self.tab != Tab::Library
             || self.gallery.confirm.is_some()
+            || self.gallery.rename.is_some()
             || self.gallery.viewer.is_some()
             || self.gallery.search.read(cx).focused(window)
         {
@@ -749,6 +1045,16 @@ impl Studio {
                 }
             }
             ("f5", false) => self.rescan(),
+            ("f", false) => {
+                if let Some(path) = self.target() {
+                    self.toggle_favorite(&path, cx);
+                }
+            }
+            ("f2", false) => {
+                if let Some(path) = self.target() {
+                    self.ask_rename(&path, window, cx);
+                }
+            }
             ("r", false) => {
                 if let Some(path) = self.target() {
                     self.open_viewer(&path, Mode::Trim, window, cx);
@@ -906,6 +1212,7 @@ impl Studio {
                         .px(px(8.))
                         .py(px(4.))
                         .child(widgets::mono_text(summary, 12., th.secondary))
+                        .children(self.space_summary(th, cx))
                         .child(
                             ghost(th, "lib-folder")
                                 .h(px(36.))
@@ -973,7 +1280,8 @@ impl Studio {
                     .child(head("CALIDAD", Some(112.)))
                     .child(head("TAMAÑO", Some(76.)))
                     .child(head("HORA", Some(52.)))
-                    .child(head("", Some(34.)))
+                    // Estrella y tres puntos, con la separación de la fila entre ellos.
+                    .child(head("", Some(88.)))
                     .into_any_element(),
             );
         }
@@ -1304,6 +1612,39 @@ impl Studio {
                 );
         }
 
+        let only = self.gallery.only_favorites;
+        let count = self
+            .gallery
+            .live()
+            .filter(|e| self.gallery.favorites.contains(&e.path))
+            .count();
+        let favorites = ghost(th, "lib-favorites")
+            .h(px(44.))
+            .pl(px(12.))
+            .pr(px(14.))
+            .gap(px(8.))
+            .rounded(px(14.))
+            .text_size(px(13.))
+            .when(only, |d| {
+                d.border_color(th.accent)
+                    .bg(th.accent_soft)
+                    .text_color(th.accent_text)
+            })
+            .child(icon(
+                if only { "star_on" } else { "star" },
+                16.,
+                if only { th.accent } else { th.secondary },
+            ))
+            .child("Favoritos")
+            .child(widgets::mono_text(
+                count.to_string(),
+                11.,
+                if only { th.accent_text } else { th.muted },
+            ))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.gallery.only_favorites = !this.gallery.only_favorites;
+                cx.notify();
+            }));
         let view = self.view_toggle(th, cx);
         div()
             .relative()
@@ -1314,6 +1655,7 @@ impl Studio {
             .mb(px(36.))
             .child(search)
             .child(div().w(px(300.)).flex_none().child(kinds))
+            .child(favorites)
             .child(games)
             .child(div().flex_1())
             .child(sort)
@@ -1436,6 +1778,30 @@ impl Studio {
             }),
         );
         let p = path.clone();
+        let on = self.gallery.favorites.contains(path);
+        let favorite = menu_item(th, "lib-m-favorite")
+            .child(icon(
+                if on { "star_on" } else { "star" },
+                16.,
+                if on { th.accent } else { th.secondary },
+            ))
+            .child(div().flex_1().child(if on {
+                "Quitar de favoritos"
+            } else {
+                "Añadir a favoritos"
+            }))
+            .child(widgets::mono_text("F", 11., th.muted))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.gallery.menu = None;
+                this.toggle_favorite(&p, cx);
+            }));
+        let p = path.clone();
+        let rename = item("lib-m-rename", "pencil", "Renombrar…", "F2")
+            .on_click(cx.listener(move |this, _, window, cx| this.ask_rename(&p, window, cx)));
+        let p = path.clone();
+        let discord = item("lib-m-discord", "discord", "Copiar para Discord", "20 MB")
+            .on_click(cx.listener(move |this, _, _, cx| this.copy_for_discord(&p, cx)));
+        let p = path.clone();
         let copy = item("lib-m-copy", "copy", "Copiar archivo", "Ctrl C").on_click(cx.listener(
             move |this, _, _, cx| {
                 this.gallery.menu = None;
@@ -1477,12 +1843,44 @@ impl Studio {
             .child(trim)
             .child(edit)
             .child(menu_line(th))
+            .child(favorite)
+            .child(rename)
+            .child(menu_line(th))
             .child(copy)
+            .child(discord)
             .child(reveal)
             .child(menu_line(th))
             .child(delete)
             .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
                 this.dismiss_menu(menu.clone(), cx);
+            }))
+    }
+
+    /// Estrella de favorito: en la cuadrícula aparece con el mouse encima o si ya lo es.
+    fn star(&self, th: &Theme, path: &Path, shown: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let on = self.gallery.favorites.contains(path);
+        let hover = th.ink(0.06);
+        let p = path.to_path_buf();
+        div()
+            .id(SharedString::from(format!("lib-star-{}", path.display())))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(px(34.))
+            .h(px(34.))
+            .rounded(px(11.))
+            .cursor_pointer()
+            .opacity(if on || shown { 1. } else { 0. })
+            .hover(move |s| s.bg(hover))
+            .child(icon(
+                if on { "star_on" } else { "star" },
+                18.,
+                if on { th.accent } else { th.muted },
+            ))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_favorite(&p, cx);
             }))
     }
 
@@ -1620,6 +2018,47 @@ impl Studio {
             library::clock(entry.dur())
         };
         let p = path.clone();
+        let job = self.gallery.jobs.get(&path).map(|job| {
+            let white = hex(0xF2F2EF);
+            div()
+                .absolute()
+                .left(px(10.))
+                .right(px(10.))
+                .bottom(px(10.))
+                .flex()
+                .flex_col()
+                .gap(px(9.))
+                .pt(px(11.))
+                .px(px(12.))
+                .pb(px(12.))
+                .rounded(px(12.))
+                .bg(hexa(0x080808, 0.84))
+                .border_1()
+                .border_color(hexa(0xFAFAF7, 0.12))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(9.))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(white)
+                        .child(if job.done.is_some() {
+                            icon("check", 15., th.accent)
+                        } else {
+                            icon("discord", 15., white)
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .child(job.short_text()),
+                        )
+                        .child(widgets::mono_text(job.amount(), 11., hex(0xD6D6D2)).flex_none()),
+                )
+                .child(job.bar(hexa(0xFAFAF7, 0.14), th.accent))
+        });
         let thumb =
             div()
                 .id(SharedString::from(format!("lib-thumb-{}", path.display())))
@@ -1695,31 +2134,34 @@ impl Studio {
                         )),
                     ))
                 })
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(12.))
-                        .right(px(12.))
-                        .bottom(px(12.))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        // Al recorrer el clip, la hora ocupa más ancho: la resolución se
-                        // oculta para que no se salga de la miniatura.
-                        .when(!scrubbing, |d| {
-                            d.child(
-                                chip(format!("{}p · {}", entry.lines(), entry.fps()), true)
-                                    .text_color(hex(0xD6D6D2)),
-                            )
-                        })
-                        .child(
-                            chip(time_text, true)
-                                .ml_auto()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .when(scrubbing, |d| d.bg(th.accent).text_color(hex(0x0A0A0B))),
-                        ),
-                );
+                .when(job.is_none(), |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(px(12.))
+                            .right(px(12.))
+                            .bottom(px(12.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            // Al recorrer el clip, la hora ocupa más ancho: la resolución se
+                            // oculta para que no se salga de la miniatura.
+                            .when(!scrubbing, |d| {
+                                d.child(
+                                    chip(format!("{}p · {}", entry.lines(), entry.fps()), true)
+                                        .text_color(hex(0xD6D6D2)),
+                                )
+                            })
+                            .child(
+                                chip(time_text, true)
+                                    .ml_auto()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .when(scrubbing, |d| d.bg(th.accent).text_color(hex(0x0A0A0B))),
+                            ),
+                    )
+                })
+                .children(job);
         let thumb = self.thumb_events(thumb, &path, cx);
         let meta = format!(
             "{:02}:{:02} · {}",
@@ -1768,7 +2210,13 @@ impl Studio {
                     )
                     .child(widgets::mono_text(meta, 11., th.muted).truncate()),
             )
-            .child(self.kebab(th, &path, menu_open, cx));
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .child(self.star(th, &path, hover, cx))
+                    .child(self.kebab(th, &path, menu_open, cx)),
+            );
         let hp = path.clone();
         div()
             .id(SharedString::from(format!("lib-card-{}", path.display())))
@@ -1871,6 +2319,29 @@ impl Studio {
             });
         let thumb = self.thumb_events(thumb, &path, cx);
         let fresh = self.gallery.is_new(entry);
+        let detail = match self.gallery.jobs.get(&path) {
+            Some(job) => div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .min_w(px(0.))
+                .child(if job.done.is_some() {
+                    icon("check", 14., th.accent)
+                } else {
+                    icon("discord", 14., th.secondary)
+                })
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(th.body())
+                        .child(job.text()),
+                )
+                .child(job.bar(th.ink(0.10), th.accent).w(px(120.)).flex_none())
+                .child(widgets::mono_text(job.amount(), 11., th.muted).flex_none()),
+            None => widgets::mono_text(entry.file.clone(), 11., th.muted).truncate(),
+        };
         let cell = |text: String, w: f32, color: Hsla| {
             widgets::mono_text(text, 12., color)
                 .w(px(w))
@@ -1974,7 +2445,7 @@ impl Studio {
                                 )
                             }),
                     )
-                    .child(widgets::mono_text(entry.file.clone(), 11., th.muted).truncate()),
+                    .child(detail),
             )
             .child(cell(
                 time_text,
@@ -1992,6 +2463,7 @@ impl Studio {
                 52.,
                 th.secondary,
             ))
+            .child(self.star(th, &path, true, cx))
             .child(self.kebab(th, &path, menu_open, cx))
             .when(menu_open, |d| {
                 d.child(self.anchored_menu(th, &path, 10., -6., cx))
@@ -2001,7 +2473,10 @@ impl Studio {
 
     fn no_results(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
         let q = self.gallery.search.read(cx).text().trim().to_string();
-        let title = if q.is_empty() {
+        let no_favorites = self.gallery.only_favorites && self.gallery.favorites.is_empty();
+        let title = if no_favorites {
+            "Todavía no tienes favoritos".to_string()
+        } else if q.is_empty() {
             "Ningún clip con estos filtros".to_string()
         } else {
             format!("Ningún clip coincide con «{q}»")
@@ -2031,7 +2506,11 @@ impl Studio {
                             .bg(th.ghost_bg)
                             .border_1()
                             .border_color(th.ink(0.08))
-                            .child(icon("search", 22., th.secondary)),
+                            .child(icon(
+                                if no_favorites { "star" } else { "search" },
+                                22.,
+                                th.secondary,
+                            )),
                     )
                     .child(
                         div()
@@ -2047,7 +2526,11 @@ impl Studio {
                             .text_size(px(14.))
                             .line_height(relative(1.6))
                             .text_color(th.secondary)
-                            .child("Prueba con otro nombre de juego o de archivo, o quita los filtros para ver toda la biblioteca."),
+                            .child(if no_favorites {
+                                "Marca la estrella de un clip para tenerlo a mano aquí. Los favoritos no se borran al llegar al límite de espacio."
+                            } else {
+                                "Prueba con otro nombre de juego o de archivo, o quita los filtros para ver toda la biblioteca."
+                            }),
                     )
                     .child(
                         ghost(th, "lib-clear")
@@ -2062,6 +2545,7 @@ impl Studio {
                                 this.gallery.search.update(cx, |f, cx| f.set(String::new(), cx));
                                 this.gallery.kind = Kind::All;
                                 this.gallery.game = None;
+                                this.gallery.only_favorites = false;
                                 cx.notify();
                             })),
                     ),
@@ -2201,7 +2685,7 @@ impl Studio {
         }
         let selecting = !self.gallery.sel.is_empty();
         let viewer = self.gallery.viewer.is_some();
-        let confirm = self.gallery.confirm.is_some();
+        let confirm = self.gallery.confirm.is_some() || self.gallery.rename.is_some();
         let dock = || {
             div()
                 .absolute()
@@ -2262,10 +2746,186 @@ impl Studio {
                     .into_any_element(),
             );
         }
-        if confirm {
+        if self.gallery.confirm.is_some() {
             out.push(self.confirm_dialog(th, cx).into_any_element());
         }
+        if self.gallery.rename.is_some() {
+            out.push(self.rename_dialog(th, cx).into_any_element());
+        }
         out
+    }
+
+    fn rename_dialog(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
+        let Some(rename) = &self.gallery.rename else {
+            return div();
+        };
+        let (_, error, same) = self.rename_state(rename, cx);
+        let ready = error.is_none() && !same;
+        let field = rename.field.clone();
+        let edge = if error.is_some() {
+            th.danger()
+        } else {
+            th.accent
+        };
+        let hint_color = if error.is_some() {
+            th.danger()
+        } else {
+            th.muted
+        };
+        let hint = error.unwrap_or_else(|| {
+            if same {
+                "Es el nombre actual."
+            } else {
+                "Enter guarda · Esc cancela"
+            }
+            .into()
+        });
+        let modal = div()
+            .id("lib-rename")
+            .occlude()
+            .w_full()
+            .max_w(px(520.))
+            .p(px(28.))
+            .rounded(px(26.))
+            .bg(th.dialog())
+            .border_1()
+            .border_color(th.ghost_border)
+            .shadow_lg()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "enter" => this.apply_rename(window, cx),
+                    "escape" => this.close_rename(window, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(46.))
+                            .rounded(px(14.))
+                            .bg(th.ink(0.05))
+                            .border_1()
+                            .border_color(th.ink(0.10))
+                            .child(icon("pencil", 22., th.text)),
+                    )
+                    .child(
+                        ghost(th, "lib-rename-x")
+                            .size(px(34.))
+                            .px(px(0.))
+                            .justify_center()
+                            .rounded(px(11.))
+                            .child(icon("x", 15., th.secondary))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.close_rename(window, cx)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(20.))
+                    .text_size(px(24.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(relative(1.2))
+                    .child("Renombrar clip"),
+            )
+            .child(
+                div()
+                    .mt(px(10.))
+                    .text_size(px(13.))
+                    .line_height(relative(1.6))
+                    .text_color(th.secondary)
+                    .child("El archivo también cambia de nombre en la carpeta. Los recortes que ya hiciste de este clip no cambian."),
+            )
+            .child(
+                div()
+                    .mt(px(24.))
+                    .text_size(px(13.))
+                    .text_color(th.secondary)
+                    .child("Nombre del archivo"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(48.))
+                    .mt(px(10.))
+                    .px(px(16.))
+                    .rounded(px(14.))
+                    .bg(th.field)
+                    .border_1()
+                    .border_color(edge)
+                    .font_family(theme::mono())
+                    .text_size(px(13.))
+                    .child(div().flex_1().min_w(px(0.)).h(px(22.)).child(field))
+                    .child(div().text_color(th.muted).child(".mp4")),
+            )
+            .child(
+                div()
+                    .mt(px(10.))
+                    .min_h(px(18.))
+                    .text_size(px(12.))
+                    .text_color(hint_color)
+                    .child(hint),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .mt(px(18.))
+                    .child(
+                        ghost(th, "lib-rename-cancel")
+                            .flex_1()
+                            .justify_center()
+                            .h(px(46.))
+                            .rounded(px(14.))
+                            .text_size(px(13.))
+                            .child("Cancelar")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.close_rename(window, cx)),
+                            ),
+                    )
+                    .child(
+                        cta(th, "lib-rename-ok")
+                            .flex_1()
+                            .h(px(46.))
+                            .rounded(px(14.))
+                            .text_size(px(13.))
+                            .opacity(if ready { 1. } else { 0.45 })
+                            .child("Renombrar")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.apply_rename(window, cx)),
+                            ),
+                    ),
+            )
+            .with_animation(
+                "lib-rename-in",
+                Animation::new(Duration::from_millis(450)),
+                |el, d| {
+                    let k = widgets::ease_out(d);
+                    el.opacity(k).mt(px(16. * (1. - k)))
+                },
+            );
+        div()
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(24.))
+            .bg(th.modal_scrim)
+            .child(modal)
     }
 
     fn selection_bar(&mut self, th: &Theme, cx: &mut Context<Self>) -> impl IntoElement {

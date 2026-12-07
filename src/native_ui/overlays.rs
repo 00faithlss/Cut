@@ -2,7 +2,7 @@
 //! shortcut-conflict dialog.
 use super::theme::px;
 use super::{
-    Conflict, Studio,
+    Conflict, Shortcut, Studio,
     theme::{self, Theme, hex, hexa},
     widgets::{cta, ghost, icon, kbd, mark},
 };
@@ -256,51 +256,69 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let key = c.key.label();
-        let ptt = self.state.settings.push_to_talk;
-        let save_label = if c.talk {
-            self.state.hotkey.label()
-        } else {
-            key.clone()
-        };
-        let talk_label = if c.talk {
-            key.clone()
-        } else {
-            ptt.map_or("Sin tecla".to_string(), |b| b.label())
-        };
-        let (title, body) = if c.talk {
-            (
-                format!("{key} ya guarda clips"),
-                "Una tecla no puede hacer dos cosas: cada vez que hablaras también guardarías un clip. Elige otra o intercambia los atajos.",
+        let title = format!("{key} ya está en uso");
+        let body = format!(
+            "La usa «{}». Cada tecla solo puede tener un atajo.",
+            c.owner.name()
+        );
+        // Con los nombres completos no caben los dos botones en una fila.
+        let swap = self.swap_plan(c).map(|_| {
+            format!(
+                "Intercambiar con «{}»",
+                match c.owner {
+                    Shortcut::Save => "Guardar",
+                    Shortcut::Short => "Clip corto",
+                    Shortcut::Record => "Grabar",
+                    Shortcut::Talk => "Hablar",
+                }
             )
-        } else {
-            (
-                format!("{key} ya es tu tecla para hablar"),
-                "Una tecla no puede hacer dos cosas: cada vez que guardes un clip también se abriría tu micrófono. Elige otra o intercambia los atajos.",
-            )
-        };
-        let swap = self.swap_plan(c).map(|(save, talk)| {
-            if c.talk {
-                format!("Guardar pasa a {}", save.label())
-            } else {
-                format!("Hablar pasa a {}", talk.label())
-            }
         });
-        let preview_row = |ic: &'static str, label: &'static str, key: String, last: bool| {
+        let rows = Shortcut::ALL.map(|shortcut| {
+            let (note, used) = if shortcut == c.target {
+                (Some(("La quieres aquí", th.accent_text)), Some(c.key))
+            } else if shortcut == c.owner {
+                (Some(("Ya la tiene", th.secondary)), Some(c.key))
+            } else {
+                (None, self.key_of(shortcut))
+            };
+            let involved = note.is_some();
+            let label = used.map_or("Sin tecla".to_string(), |b| b.label());
             div()
                 .flex()
                 .items_center()
                 .gap(px(12.))
                 .px(px(16.))
                 .py(px(13.))
-                .when(!last, |d| d.border_b_1().border_color(th.line))
-                .child(icon(ic, 18., th.secondary))
-                .child(div().flex_1().text_size(px(13.)).child(label))
-                .child(kbd(th, key, false))
-        };
+                .when(shortcut != Shortcut::Save, |d| {
+                    d.border_t_1().border_color(th.line)
+                })
+                .opacity(if involved { 1. } else { 0.6 })
+                .child(icon(
+                    shortcut.icon(),
+                    18.,
+                    if involved { th.text } else { th.muted },
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().text_size(px(13.)).child(shortcut.name()))
+                        .when_some(note, |d, (text, color)| {
+                            d.child(div().text_size(px(11.)).text_color(color).child(text))
+                        }),
+                )
+                .child(kbd(th, label, false).when(involved, |d| {
+                    d.border_color(th.accent)
+                        .bg(th.accent_soft)
+                        .text_color(th.accent_text)
+                }))
+        });
         let modal = div()
             .id("conflict-modal")
             .occlude()
-            .w(px(480.))
+            .w(px(500.))
             .p(px(28.))
             .rounded(px(26.))
             .bg(th.sheet)
@@ -366,8 +384,7 @@ impl Studio {
                     .border_color(th.card_border)
                     .bg(th.field)
                     .overflow_hidden()
-                    .child(preview_row("save", "Guardar clip", save_label, false))
-                    .child(preview_row("mic", "Pulsar para hablar", talk_label, true)),
+                    .children(rows),
             )
             .child(
                 div()
@@ -399,7 +416,7 @@ impl Studio {
                             .child("Elegir otra tecla")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.conflict = None;
-                                this.begin_edit(c.talk);
+                                this.begin_edit(c.target);
                                 cx.notify();
                             })),
                     ),

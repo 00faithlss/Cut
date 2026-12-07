@@ -496,7 +496,81 @@ impl Studio {
             })
     }
 
+    /// Pie de la tarjeta del replay mientras no hay un juego abierto.
+    fn waiting_footer(&self, th: &Theme, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_end()
+            .justify_between()
+            .gap(px(20.))
+            .mt(px(22.))
+            .pt(px(20.))
+            .border_t_1()
+            .border_color(th.line)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(220.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(th.secondary)
+                            .child(
+                                div()
+                                    .w(px(10.))
+                                    .h(px(10.))
+                                    .rounded_full()
+                                    .border_2()
+                                    .border_color(th.muted),
+                            )
+                            .child("Esperando un juego"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(26.))
+                            .line_height(relative(1.15))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("No se graba nada todavía"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .line_height(relative(1.6))
+                            .text_color(th.secondary)
+                            .child("Abre un juego y el replay empieza solo."),
+                    ),
+            )
+            .child(
+                ghost(th, "force-capture")
+                    .gap(px(10.))
+                    .h(px(46.))
+                    .px(px(16.))
+                    .rounded(px(14.))
+                    .text_size(px(13.))
+                    .child(icon("play", 15., th.secondary))
+                    .child("Grabar igual ahora")
+                    .on_click(cx.listener(|this, _, _, _| {
+                        this.controller.send(C::Force(true));
+                    })),
+            )
+    }
+
     fn replay_card(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
+        let waiting = self.state.waiting && !self.state.paused;
+        let available = format!("{:.0} MB de video", self.state.buffer_bytes as f64 / 1e6);
+        let label = match &self.state.game {
+            Some(game) => format!("Grabando {game} · {available}"),
+            None if self.state.forced => format!("Grabando sin juego · {available}"),
+            None => format!("Disponible · {available}"),
+        };
         let seconds = self.state.profile.seconds.max(4);
         let labels = [
             (seconds, 0.),
@@ -549,66 +623,80 @@ impl Studio {
                 )
             })
             .child(ticks)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_end()
-                    .justify_between()
-                    .gap(px(16.))
-                    .mt(px(22.))
-                    .pt(px(20.))
-                    .border_t_1()
-                    .border_color(th.line)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(th.secondary)
-                                    .child(format!(
-                                        "Disponible · {:.0} MB de video",
-                                        self.state.buffer_bytes as f64 / 1_000_000.
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .id("replay-time")
-                                    .cursor_pointer()
-                                    .font_family(theme::mono())
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_size(px(60.))
-                                    .line_height(relative(0.95))
-                                    .child(clock(
-                                        self.state.seconds.min(self.state.profile.seconds),
-                                    ))
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.set_tab(Tab::Clips, cx)),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        cta(th, "save-clip")
-                            .h(px(52.))
-                            .pl(px(18.))
-                            .pr(px(10.))
-                            .rounded(px(16.))
-                            .text_size(px(15.))
-                            .child(icon("save", 19., th.on_accent))
-                            .child("Guardar clip")
-                            .child(kbd(th, self.state.hotkey.label(), true))
-                            .opacity(if self.state.seconds > 0 { 1. } else { 0.45 })
-                            .on_click(cx.listener(|this, _, _, _| {
-                                if this.state.seconds > 0 {
-                                    this.save_clip();
-                                }
-                            })),
-                    ),
-            )
+            .when(waiting, |d| d.child(self.waiting_footer(th, cx)))
+            .when(!waiting, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_end()
+                        .justify_between()
+                        .gap(px(16.))
+                        .mt(px(22.))
+                        .pt(px(20.))
+                        .border_t_1()
+                        .border_color(th.line)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(th.secondary)
+                                        .child(label),
+                                )
+                                .when(self.state.forced, |d| {
+                                    d.child(
+                                        div()
+                                            .id("unforce-capture")
+                                            .cursor_pointer()
+                                            .text_size(px(12.))
+                                            .text_color(th.muted)
+                                            .underline()
+                                            .child("Volver a esperar un juego")
+                                            .on_click(cx.listener(|this, _, _, _| {
+                                                this.controller.send(C::Force(false));
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .id("replay-time")
+                                        .cursor_pointer()
+                                        .font_family(theme::mono())
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_size(px(60.))
+                                        .line_height(relative(0.95))
+                                        .child(clock(
+                                            self.state.seconds.min(self.state.profile.seconds),
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.set_tab(Tab::Clips, cx)
+                                        })),
+                                ),
+                        )
+                        .child(
+                            cta(th, "save-clip")
+                                .h(px(52.))
+                                .pl(px(18.))
+                                .pr(px(10.))
+                                .rounded(px(16.))
+                                .text_size(px(15.))
+                                .child(icon("save", 19., th.on_accent))
+                                .child("Guardar clip")
+                                .child(kbd(th, self.state.hotkey.label(), true))
+                                .opacity(if self.state.seconds > 0 { 1. } else { 0.45 })
+                                .on_click(cx.listener(|this, _, _, _| {
+                                    if this.state.seconds > 0 {
+                                        this.save_clip();
+                                    }
+                                })),
+                        ),
+                )
+            })
     }
 
     pub(super) fn capture(&mut self, th: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -690,7 +778,8 @@ impl Studio {
                     .child(h1(th, "Captura"))
                     .child(widgets::backed(th, source_row).mt(px(6.))),
             )
-            .child(self.mixer(th, cx));
+            .child(self.mixer(th, cx))
+            .child(self.record_card(th, cx));
 
         let right = div()
             .flex()

@@ -18,7 +18,7 @@ use windows::{
         },
         UI::Shell::{
             Common::ITEMIDLIST, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
-            FOF_SILENT, ILFindLastID, SHFILEOPSTRUCTW, SHFileOperationW,
+            FOF_SILENT, FOF_WANTNUKEWARNING, ILFindLastID, SHFILEOPSTRUCTW, SHFileOperationW,
             SHOpenFolderAndSelectItems, SHParseDisplayName,
         },
     },
@@ -150,6 +150,8 @@ pub fn describe(stem: &str) -> (String, bool) {
             });
         if last.eq_ignore_ascii_case("recorte") {
             cut = true;
+        } else if last.eq_ignore_ascii_case("manual") && parts.len() > 1 {
+            // Grabación manual: el resto del nombre es el de siempre.
         } else if !(number || date) {
             break;
         }
@@ -201,7 +203,8 @@ pub fn scan(directory: PathBuf, known: Known, tx: Sender<(Vec<Arc<Entry>>, bool)
                 continue;
             };
             let stem = clip.stem();
-            let (named, cut) = describe(&stem);
+            let (named, _) = describe(&stem);
+            let cut = crate::clip_space::is_cut(&path);
             let game = folder_game(&directory, &path).unwrap_or(named);
             let file = clip.file_name();
             list.push(Arc::new(Entry {
@@ -318,6 +321,16 @@ fn wide_list(paths: &[PathBuf]) -> Vec<u16> {
 
 /// Manda los archivos a la Papelera de reciclaje, sin preguntar ni mostrar progreso.
 pub fn recycle(paths: &[PathBuf]) -> Result<()> {
+    recycle_with(paths, 0)
+}
+
+/// Igual, pero Windows pregunta antes de borrar para siempre un clip que no cabe en la
+/// papelera. Es para lo que Cut elimina solo.
+pub fn recycle_safely(paths: &[PathBuf]) -> Result<()> {
+    recycle_with(paths, FOF_WANTNUKEWARNING.0)
+}
+
+fn recycle_with(paths: &[PathBuf], extra: u32) -> Result<()> {
     if paths.is_empty() {
         return Ok(());
     }
@@ -325,7 +338,8 @@ pub fn recycle(paths: &[PathBuf]) -> Result<()> {
     let mut operation = SHFILEOPSTRUCTW {
         wFunc: FO_DELETE,
         pFrom: PCWSTR(from.as_ptr()),
-        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI).0 as u16,
+        fFlags: ((FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI).0 | extra)
+            as u16,
         ..Default::default()
     };
     let code = unsafe { SHFileOperationW(&mut operation) };
@@ -396,6 +410,20 @@ pub fn size(bytes: u64) -> String {
 pub fn clock(seconds: f64) -> String {
     let s = seconds.max(0.).round() as u64;
     format!("{:02}:{:02}", s / 60, s % 60)
+}
+
+/// "01:24" o, pasada una hora, "1:01:24".
+pub fn clock_long(seconds: u64) -> String {
+    if seconds >= 3600 {
+        format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    } else {
+        clock(seconds as f64)
+    }
 }
 
 /// "00:47,2".
@@ -476,6 +504,10 @@ mod tests {
         );
         assert_eq!(describe("Cut_30-11-2026"), ("Clip".into(), false));
         assert_eq!(describe("partida"), ("partida".into(), false));
+        assert_eq!(
+            describe("Cut_FiveM_06-12-2026_manual_02"),
+            ("FiveM".into(), false)
+        );
     }
 
     #[test]

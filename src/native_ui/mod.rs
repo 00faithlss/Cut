@@ -8,9 +8,11 @@ mod fonts;
 mod gallery;
 mod overlays;
 pub(crate) mod preferences;
+mod recorder;
 mod sea;
 mod select;
 mod settings;
+mod space;
 mod tape;
 mod theme;
 mod tray;
@@ -40,11 +42,42 @@ enum Slider {
     Mic,
 }
 
-/// A captured key that collides with the other shortcut.
+/// Los atajos globales.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shortcut {
+    Save,
+    Short,
+    Record,
+    Talk,
+}
+
+impl Shortcut {
+    const ALL: [Self; 4] = [Self::Save, Self::Short, Self::Record, Self::Talk];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Save => "Guardar clip",
+            Self::Short => "Guardar clip corto",
+            Self::Record => "Grabación manual",
+            Self::Talk => "Pulsar para hablar",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Save => "save",
+            Self::Short => "clock",
+            Self::Record => "film",
+            Self::Talk => "mic",
+        }
+    }
+}
+
+/// A captured key that another shortcut already uses.
 #[derive(Clone, Copy)]
 struct Conflict {
-    /// True when the key being assigned is "pulsar para hablar".
-    talk: bool,
+    target: Shortcut,
+    owner: Shortcut,
     key: Binding,
 }
 
@@ -106,7 +139,7 @@ impl SmoothScroll {
 
 struct Studio {
     hwnd: isize,
-    _tray: Option<tray_icon::TrayIcon>,
+    tray: Option<tray::Tray>,
     _instance: Option<crate::instance::Instance>,
     prefs: preferences::Preferences,
     light: bool,
@@ -119,8 +152,8 @@ struct Studio {
     /// Versión cuyo aviso de actualización se cerró en esta sesión.
     update_hidden: Option<String>,
     focus: FocusHandle,
-    /// Some(false) = capturing the save key, Some(true) = capturing the talk key.
-    editing: Option<bool>,
+    /// The shortcut whose key is being captured.
+    editing: Option<Shortcut>,
     conflict: Option<Conflict>,
     flash: SharedString,
     last_talk: Option<Binding>,
@@ -138,6 +171,12 @@ struct Studio {
     sea: Entity<sea::SeaView>,
     tape: Entity<tape::TapeView>,
     seg: HashMap<&'static str, SegMem>,
+    /// Última opción disponible de un selector; las siguientes quedan apagadas.
+    seg_last: HashMap<&'static str, usize>,
+    /// Indicador de grabación sobre el juego, mientras está abierto.
+    overlay: Option<recorder::Overlay>,
+    /// Espacio de los clips y juegos que ya tienen carpeta.
+    space: space::Space,
     sliders: HashMap<Slider, Rc<RefCell<Bounds<Pixels>>>>,
     track_ids: Vec<String>,
     drag: Option<(Slider, u16)>,
@@ -297,11 +336,11 @@ impl Studio {
 
     // ---------- shortcuts ----------
 
-    fn begin_edit(&mut self, talk: bool) {
+    fn begin_edit(&mut self, shortcut: Shortcut) {
         self.stop_talk_preview();
         self.controller.send(C::MicPreview(false));
         crate::hotkey::set_editing(true);
-        self.editing = Some(talk);
+        self.editing = Some(shortcut);
         self.flash = "".into();
         self.controller.send(C::Editing(true));
     }
@@ -320,66 +359,134 @@ impl Studio {
         crate::hotkey::set_talk_preview(false);
     }
 
-    /// A key was captured for the save (`talk == false`) or talk (`true`) shortcut.
-    fn captured(&mut self, talk: bool, binding: Binding) {
-        let save = self.state.hotkey;
-        let ptt = self.state.settings.push_to_talk;
-        if talk {
-            if binding == save {
-                self.conflict = Some(Conflict {
-                    talk: true,
-                    key: binding,
-                });
-                return;
-            }
-            if !binding.valid_talk() {
-                self.flash = "Esa tecla no sirve para hablar. Prueba con otra.".into();
-                return;
-            }
-            let mut s = self.state.settings.clone();
-            s.push_to_talk = Some(binding);
-            self.send_audio(s);
-            self.last_talk = Some(binding);
-            self.flash = "".into();
-        } else {
-            if Some(binding) == ptt {
-                self.conflict = Some(Conflict {
-                    talk: false,
-                    key: binding,
-                });
-                return;
-            }
-            if !binding.valid() {
-                self.flash = "Elige una tecla, un botón del mouse o una combinación válida.".into();
-                return;
-            }
-            self.controller.send(C::Hotkey(binding));
-            self.flash = "".into();
+    /// The key a shortcut uses now; `None` when it is turned off.
+    fn key_of(&self, shortcut: Shortcut) -> Option<Binding> {
+        match shortcut {
+            Shortcut::Save => Some(self.state.hotkey),
+            Shortcut::Short => self.prefs.short_key,
+            Shortcut::Record => self.prefs.record_key,
+            Shortcut::Talk => self.state.settings.push_to_talk,
         }
     }
 
-    /// New (save, talk) pair for "Intercambiar", if it is valid.
-    fn swap_plan(&self, c: Conflict) -> Option<(Binding, Binding)> {
-        let save = self.state.hotkey;
-        let ptt = self.state.settings.push_to_talk;
-        let (new_save, new_talk) = if c.talk { (ptt?, c.key) } else { (c.key, save) };
-        (new_save.valid() && new_talk.valid_talk() && new_save != new_talk)
-            .then_some((new_save, new_talk))
+    /// Which of the other shortcuts already uses a key.
+    fn key_owner(&self, target: Shortcut, key: Binding) -> Option<Shortcut> {
+        Shortcut::ALL
+            .into_iter()
+            .find(|other| *other != target && self.key_of(*other) == Some(key))
+    }
+
+    /// Guarda la tecla de un atajo que se puede desactivar y recuerda la última.
+    fn set_extra(&mut self, shortcut: Shortcut, key: Option<Binding>) {
+        let (current, last) = match shortcut {
+            Shortcut::Short => (&mut self.prefs.short_key, &mut self.prefs.short_last),
+            Shortcut::Record => (&mut self.prefs.record_key, &mut self.prefs.record_last),
+            _ => return,
+        };
+        if let Some(used) = key.or(*current) {
+            *last = Some(used);
+        }
+        *current = key;
+        self.persist();
+    }
+
+    fn send_extra(&self) {
+        self.controller.send(C::ExtraKeys {
+            short: self.prefs.short_key,
+            record: self.prefs.record_key,
+        });
+    }
+
+    /// A key was captured for a shortcut.
+    fn captured(&mut self, target: Shortcut, binding: Binding) {
+        if let Some(owner) = self.key_owner(target, binding) {
+            self.conflict = Some(Conflict {
+                target,
+                owner,
+                key: binding,
+            });
+            return;
+        }
+        if !binding.valid() {
+            self.flash = "Elige una tecla, un botón del mouse o una combinación válida.".into();
+            return;
+        }
+        self.flash = "".into();
+        match target {
+            Shortcut::Save => self.controller.send(C::Hotkey(binding)),
+            Shortcut::Short | Shortcut::Record => {
+                self.set_extra(target, Some(binding));
+                self.send_extra();
+            }
+            Shortcut::Talk => {
+                let mut s = self.state.settings.clone();
+                s.push_to_talk = Some(binding);
+                self.send_audio(s);
+                self.last_talk = Some(binding);
+            }
+        }
+    }
+
+    /// The key the owner gets with "Intercambiar": the one the target had.
+    fn swap_plan(&self, c: Conflict) -> Option<Binding> {
+        self.key_of(c.target)
+            .filter(|old| old.valid() && *old != c.key)
     }
 
     fn swap_keys(&mut self) {
         let Some(c) = self.conflict.take() else {
             return;
         };
-        let Some((save, talk)) = self.swap_plan(c) else {
+        let Some(old) = self.swap_plan(c) else {
             return;
         };
-        self.controller.send(C::Shortcuts {
-            save,
-            talk: Some(talk),
-        });
-        self.last_talk = Some(talk);
+        let key = |shortcut: Shortcut| {
+            if shortcut == c.target {
+                Some(c.key)
+            } else if shortcut == c.owner {
+                Some(old)
+            } else {
+                self.key_of(shortcut)
+            }
+        };
+        let keys = crate::hotkey::Keys {
+            save: key(Shortcut::Save).unwrap_or(self.state.hotkey),
+            short: key(Shortcut::Short),
+            record: key(Shortcut::Record),
+        };
+        let talk = key(Shortcut::Talk);
+        for (shortcut, next) in [
+            (Shortcut::Short, keys.short),
+            (Shortcut::Record, keys.record),
+        ] {
+            if next != self.key_of(shortcut) {
+                self.set_extra(shortcut, next);
+            }
+        }
+        if talk.is_some() {
+            self.last_talk = talk;
+        }
+        self.controller.send(C::Shortcuts { keys, talk });
         self.flash = "".into();
+    }
+
+    /// Interruptor del clip corto o de la grabación manual.
+    fn toggle_extra(&mut self, shortcut: Shortcut) {
+        if self.key_of(shortcut).is_some() {
+            self.set_extra(shortcut, None);
+            self.send_extra();
+            self.flash = format!("Atajo de {} desactivado.", shortcut.name().to_lowercase()).into();
+            return;
+        }
+        let key = match shortcut {
+            Shortcut::Record => self.prefs.record_last.unwrap_or(Binding::RECORD_DEFAULT),
+            _ => self.prefs.short_last.unwrap_or(Binding::SHORT_DEFAULT),
+        };
+        if key.valid() && self.key_owner(shortcut, key).is_none() {
+            self.captured(shortcut, key);
+        } else {
+            self.begin_edit(shortcut);
+        }
     }
 
     fn toggle_talk(&mut self) {
@@ -391,12 +498,12 @@ impl Studio {
             self.flash = "Pulsar para hablar desactivado.".into();
         } else if let Some(key) = self
             .last_talk
-            .filter(|k| *k != self.state.hotkey && k.valid_talk())
+            .filter(|k| self.key_owner(Shortcut::Talk, *k).is_none() && k.valid_talk())
         {
             s.push_to_talk = Some(key);
             self.send_audio(s);
         } else {
-            self.begin_edit(true);
+            self.begin_edit(Shortcut::Talk);
         }
     }
 
@@ -485,6 +592,11 @@ impl Studio {
             || old.notice != fresh.notice
             || old.active != fresh.active
             || old.paused != fresh.paused
+            || old.waiting != fresh.waiting
+            || old.forced != fresh.forced
+            || old.recording != fresh.recording
+            || old.recorded != fresh.recorded
+            || old.game != fresh.game
             || old.hotkey != fresh.hotkey
             || old.startup != fresh.startup
             || old.update != fresh.update
@@ -711,6 +823,7 @@ impl Studio {
             mem
         };
         self.seg.insert(id, mem);
+        let last = self.seg_last.get(id).copied().unwrap_or(usize::MAX);
         let (from, to, nf) = (mem.from, mem.to as f32, n as f32);
         let indicator = div()
             .absolute()
@@ -728,7 +841,10 @@ impl Studio {
         let mut row = div().relative().flex().w_full();
         for (i, label) in labels.into_iter().enumerate() {
             let on = i == selected;
-            let color = if on {
+            let off = i > last;
+            let color = if off && !on {
+                th.faint
+            } else if on {
                 if accent {
                     th.on_accent
                 } else {
@@ -748,7 +864,7 @@ impl Studio {
                     .justify_center()
                     .h(px(height))
                     .rounded(px(radius - 3.))
-                    .cursor_pointer()
+                    .when(!off, |d| d.cursor_pointer())
                     .text_size(px(12.))
                     .font_family(if mono { theme::mono() } else { theme::sans() })
                     .font_weight(if on {
@@ -757,9 +873,12 @@ impl Studio {
                         FontWeight::MEDIUM
                     })
                     .text_color(color)
-                    .when(!on, move |d| d.hover(move |s| s.text_color(hover)))
+                    .when(!on && !off, move |d| d.hover(move |s| s.text_color(hover)))
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        if off {
+                            return;
+                        }
                         apply(this, i);
                         this.sync_theme(cx);
                     })),
@@ -1024,7 +1143,13 @@ impl Render for Studio {
             .id("cut-root")
             .on_action(cx.listener(|_, _: &NextFocus, window, _| window.focus_next()))
             .on_action(cx.listener(|_, _: &PreviousFocus, window, _| window.focus_prev()))
-            .on_action(cx.listener(|s, _: &Escape, _, cx| {
+            .on_action(cx.listener(|s, _: &Escape, window, cx| {
+                if s.gallery.rename.take().is_some() {
+                    // El campo tenía el foco: sin devolverlo, los atajos de la página no responden.
+                    window.focus(&s.focus);
+                    cx.notify();
+                    return;
+                }
                 if s.state.mic_preview {
                     s.controller.send(C::MicPreview(false));
                 }
@@ -1243,7 +1368,13 @@ pub fn run() -> crate::replay::Result<()> {
                                             this.controller.send(C::Visible(visible));
                                         }
                                         let mut redraw = this.sync_state();
-                                        if let Some(talk) = this.editing {
+                                        redraw |= this.discord_poll(cx);
+                                        this.space_poll(cx);
+                                        this.overlay_sync(cx);
+                                        if let Some(tray) = &mut this.tray {
+                                            tray.sync(&this.state);
+                                        }
+                                        if let Some(target) = this.editing {
                                             redraw = true;
                                             if let Some(binding) = crate::hotkey::take_captured() {
                                                 this.editing = None;
@@ -1252,7 +1383,7 @@ pub fn run() -> crate::replay::Result<()> {
                                                 if binding.is_escape() {
                                                     this.flash = "Edición cancelada.".into();
                                                 } else {
-                                                    this.captured(talk, binding);
+                                                    this.captured(target, binding);
                                                 }
                                             }
                                         }
@@ -1337,7 +1468,7 @@ pub fn run() -> crate::replay::Result<()> {
                         .detach();
                         Studio {
                             hwnd,
-                            _tray: tray_icon,
+                            tray: tray_icon,
                             _instance: instance,
                             prefs,
                             light,
@@ -1365,6 +1496,9 @@ pub fn run() -> crate::replay::Result<()> {
                             sea,
                             tape,
                             seg: HashMap::new(),
+                            seg_last: HashMap::new(),
+                            overlay: None,
+                            space: space::Space::default(),
                             sliders: HashMap::new(),
                             track_ids: Vec::new(),
                             drag: None,
@@ -1457,6 +1591,7 @@ impl Render for Shell {
         // El reproductor va en su propia capa: sus 60 cuadros por segundo no redibujan
         // la página de la biblioteca que queda debajo.
         let viewer = studio.gallery.viewer.clone();
+        let waiting = studio.state.waiting;
         // The title bar is drawn here, outside the cached page: GPUI does not carry the
         // drag and caption areas over when it reuses a cached view, so inside the page
         // they would vanish on every frame the sea alone redraws.
@@ -1489,6 +1624,7 @@ impl Render for Shell {
                 d.child(
                     div()
                         .absolute()
+                        .opacity(if waiting { 0.32 } else { 1. })
                         .left(b.origin.x)
                         .top(b.origin.y)
                         .w(b.size.width)

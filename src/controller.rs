@@ -117,11 +117,53 @@ fn profile_should_start(paused: bool) -> bool {
     !paused
 }
 
+/// Cuánto se conserva el replay después de cerrar el juego, para guardar lo último.
+const GAME_GRACE: Duration = Duration::from_secs(120);
+
+/// "Grabar solo con un juego abierto".
+#[derive(Default)]
+struct GameWatch {
+    enabled: bool,
+    /// Se pidió grabar sin esperar a un juego.
+    forced: bool,
+    open: bool,
+    seen: Option<Instant>,
+}
+
+impl GameWatch {
+    fn update(&mut self, open: bool, now: Instant) {
+        if open {
+            // Con un juego abierto ya no hace falta forzar: al cerrarlo se vuelve a esperar.
+            self.forced = false;
+            self.seen = Some(now);
+        }
+        self.open = open;
+    }
+
+    fn waiting(&self, now: Instant) -> bool {
+        self.enabled
+            && !self.forced
+            && !self.open
+            && self
+                .seen
+                .is_none_or(|seen| now.saturating_duration_since(seen) >= GAME_GRACE)
+    }
+}
+
 fn validate_shortcuts(
-    save: crate::hotkey::Binding,
+    keys: crate::hotkey::Keys,
     talk: Option<crate::hotkey::Binding>,
     registered: bool,
 ) -> Result<(), &'static str> {
+    let crate::hotkey::Keys {
+        save,
+        short,
+        record,
+    } = keys;
+    let taken = |key: crate::hotkey::Binding| !key.valid() || key == save || Some(key) == talk;
+    if short.is_some_and(taken) || record.is_some_and(taken) || short.is_some() && short == record {
+        return Err("Elige un atajo válido y distinto a los demás.");
+    }
     if !save.valid() {
         return Err("Elige una tecla, un botón del mouse o una combinación válida para guardar.");
     }
@@ -130,6 +172,13 @@ fn validate_shortcuts(
     }
     Ok(())
 }
+/// Grabación manual en marcha.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Recorded {
+    pub seconds: u64,
+    pub bytes: u64,
+}
+
 #[derive(Clone)]
 pub struct State {
     pub revision: u64,
@@ -149,6 +198,15 @@ pub struct State {
     pub software_encoding: bool,
     pub buffer_bytes: usize,
     pub paused: bool,
+    /// Sin un juego abierto, el replay espera apagado.
+    pub waiting: bool,
+    /// Se graba sin juego porque se pidió así.
+    pub forced: bool,
+    pub recording: Option<Recorded>,
+    /// Cómo terminó la última grabación manual.
+    pub recorded: String,
+    /// El juego que mantiene encendido el replay.
+    pub game: Option<String>,
     pub notice: String,
     pub directory: PathBuf,
     pub hotkey: crate::hotkey::Binding,
@@ -170,11 +228,28 @@ pub enum Command {
     StartCurrent,
     Audio(audio::Settings),
     Save,
+    /// Guarda solo los últimos segundos elegidos para el segundo atajo.
+    SaveShort,
     Toggle,
+    /// Cambió "Grabar solo con un juego abierto".
+    GameOnly(bool),
+    /// El juego abierto ahora, si hay alguno.
+    Game(Option<String>),
+    /// Grabar aunque no haya un juego, o volver a esperarlo.
+    Force(bool),
+    /// Atajos que se pueden desactivar: clip corto y grabación manual.
+    ExtraKeys {
+        short: Option<crate::hotkey::Binding>,
+        record: Option<crate::hotkey::Binding>,
+    },
+    /// Inicia la grabación manual o la detiene y la guarda.
+    Record,
+    RecordDiscard,
+    Recorded(Result<Option<crate::recording::Finished>, String>),
     Sources,
     Hotkey(crate::hotkey::Binding),
     Shortcuts {
-        save: crate::hotkey::Binding,
+        keys: crate::hotkey::Keys,
         talk: Option<crate::hotkey::Binding>,
     },
     Editing(bool),
@@ -246,6 +321,11 @@ impl Controller {
             software_encoding: false,
             buffer_bytes: 0,
             paused: false,
+            waiting: false,
+            forced: false,
+            recording: None,
+            recorded: String::new(),
+            game: None,
             notice: "Preparando captura…".into(),
             directory: if std::env::var_os("CUT_NATIVE_VALIDATION").is_some() {
                 std::env::temp_dir()
@@ -296,15 +376,41 @@ impl Controller {
     fn run(self, rx: mpsc::Receiver<Command>) {
         let _com = crate::com::Mta::enter();
         let settings = Arc::new(Mutex::new(Arc::new(self.read(|s| s.settings.clone()))));
-        let binding = Arc::new(Mutex::new(self.read(|s| s.hotkey)));
+        let prefs = crate::native_ui::preferences::Preferences::load();
+        crate::clip_folder::set_added(&prefs.games);
+        let mut watch = GameWatch {
+            enabled: prefs.game_only,
+            ..GameWatch::default()
+        };
+        // Espera desde el principio: el primer aviso del vigilante decide si se graba.
+        self.change(|s| {
+            s.waiting = prefs.game_only;
+            if s.waiting {
+                s.notice.clear();
+            }
+        });
+        let watching = Arc::new(std::sync::atomic::AtomicBool::new(prefs.game_only));
+        self.watch_games(watching.clone());
+        let keys = Arc::new(Mutex::new(crate::hotkey::Keys {
+            save: self.read(|s| s.hotkey),
+            short: prefs.short_key.filter(|key| key.valid()),
+            record: prefs.record_key.filter(|key| key.valid()),
+        }));
         let editing = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let key_tx = self.tx.clone();
         let registered = std::env::var_os("CUT_NATIVE_VALIDATION").is_none()
-            && crate::hotkey::listen(binding.clone(), editing.clone(), move || {
-                let _ = key_tx.send(Command::Save);
+            && crate::hotkey::listen(keys.clone(), editing.clone(), move |action| {
+                let _ = key_tx.send(match action {
+                    crate::hotkey::Action::Save => Command::Save,
+                    crate::hotkey::Action::SaveShort => Command::SaveShort,
+                    crate::hotkey::Action::Record => Command::Record,
+                });
             });
         crate::hotkey::configure_talk(self.read(|s| s.settings.push_to_talk));
         let mut replay: Option<Replay> = None;
+        let mut recording: Option<crate::recording::Recording> = None;
+        // Se pidió grabar y el replay todavía no entrega video, o se reinició a mitad.
+        let mut record_when_ready = false;
         let mut mic_preview: Option<crate::mic_preview::Preview> = None;
         let mut preview_generation = 0_u64;
         let mut retiring = false;
@@ -409,7 +515,7 @@ impl Controller {
                                 continue;
                             }
                         }
-                        let paused = self.read(|s| s.paused);
+                        let paused = self.read(|s| s.paused || s.waiting);
                         let unchanged = self.read(|s| s.profile == profile);
                         let selected = self.read(|s| {
                             let sources = if profile.monitor {
@@ -438,6 +544,17 @@ impl Controller {
                         }
                         if unchanged && !paused && replay.as_ref().is_some_and(|r| !r.stalled()) {
                             continue;
+                        }
+                        if recording.is_some() {
+                            if !unchanged {
+                                self.notice("Detén la grabación para cambiar la captura.");
+                                continue;
+                            }
+                            // La captura se cortó: lo grabado se guarda y sigue en otro archivo.
+                            record_when_ready = true;
+                            if let Some(replay) = &replay {
+                                replay.stop_recording();
+                            }
                         }
                         crate::log_info!(
                             "Perfil de captura: {}",
@@ -533,10 +650,12 @@ impl Controller {
                         }
                     }
                     Command::Toggle if !exiting => {
-                        let (paused, active) = self.read(|s| (s.paused, s.active));
+                        let (paused, active) = self.read(|s| (s.paused, s.active || s.waiting));
                         if !paused && (active || retiring) {
                             pending = None;
+                            record_when_ready = false;
                             if let Some(replay) = &replay {
+                                replay.stop_recording();
                                 replay.pause();
                             }
                             self.change(|s| s.paused = true);
@@ -544,6 +663,113 @@ impl Controller {
                             self.change(|s| s.paused = false);
                             self.send(Command::StartCurrent);
                         }
+                    }
+                    Command::GameOnly(enabled) => {
+                        watch.enabled = enabled;
+                        watch.forced = false;
+                        watch.seen = None;
+                        watch.open = enabled && crate::clip_folder::open_game().is_some();
+                        watching.store(enabled, std::sync::atomic::Ordering::Relaxed);
+                        self.change(|s| {
+                            s.forced = false;
+                            s.game = None;
+                        });
+                    }
+                    Command::Game(game) if watch.enabled => {
+                        watch.update(game.is_some(), Instant::now());
+                        let forced = watch.forced;
+                        if self.read(|s| s.game != game || s.forced != forced) {
+                            self.change(|s| {
+                                s.game = game;
+                                s.forced = forced;
+                            });
+                        }
+                    }
+                    Command::Force(forced) => {
+                        watch.forced = forced;
+                        if !forced {
+                            watch.seen = None;
+                        }
+                        self.change(|s| s.forced = forced);
+                    }
+                    Command::ExtraKeys { short, record } => {
+                        let (save, talk) = self.read(|s| (s.hotkey, s.settings.push_to_talk));
+                        let next = crate::hotkey::Keys {
+                            save,
+                            short,
+                            record,
+                        };
+                        // El atajo de voz no cambia aquí: solo se compara con él.
+                        if let Err(error) = validate_shortcuts(next, talk, true) {
+                            self.notice(error);
+                            continue;
+                        }
+                        *keys.lock().unwrap() = next;
+                        crate::hotkey::refresh_mouse_hook();
+                    }
+                    Command::Record if !exiting => {
+                        if recording.is_some() {
+                            record_when_ready = false;
+                            if let Some(replay) = &replay {
+                                replay.stop_recording();
+                            }
+                        } else if self.read(|s| s.paused) {
+                            self.notice("Reanuda la captura para grabar.");
+                        } else {
+                            record_when_ready = !record_when_ready;
+                        }
+                    }
+                    Command::RecordDiscard => {
+                        record_when_ready = false;
+                        if let Some(recording) = &recording {
+                            recording.discard();
+                        }
+                        if let Some(replay) = &replay {
+                            replay.stop_recording();
+                        }
+                    }
+                    Command::Recorded(result) => {
+                        recording = None;
+                        let text = match result {
+                            Ok(Some(done)) => {
+                                let file = done
+                                    .path
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned();
+                                let bytes = std::fs::metadata(&done.path).map_or(0, |m| m.len());
+                                crate::log_info!(
+                                    "Grabación guardada: {file} ({} s, {:.1} MB)",
+                                    done.seconds,
+                                    bytes as f64 / 1e6
+                                );
+                                let prefs = crate::native_ui::preferences::Preferences::load();
+                                if prefs.sound {
+                                    play_saved();
+                                }
+                                if prefs.limit {
+                                    self.enforce_limit(prefs.limit_gb, done.path);
+                                }
+                                format!(
+                                    "Guardado como {file} · {} · {}{}",
+                                    crate::library::clock_long(done.seconds),
+                                    crate::library::size(bytes),
+                                    done.note
+                                        .map_or_else(String::new, |note| format!(". {note}"))
+                                )
+                            }
+                            Ok(None) => "Grabación descartada. No se guardó nada.".into(),
+                            Err(error) => {
+                                crate::log_error!("Falló la grabación: {error}");
+                                self.notice(format!("No se pudo guardar la grabación. {error}"));
+                                String::new()
+                            }
+                        };
+                        self.change(|s| {
+                            s.recording = None;
+                            s.recorded = text;
+                        });
                     }
                     Command::Audio(value) => {
                         if value.push_to_talk.is_some_and(|b| {
@@ -564,7 +790,7 @@ impl Controller {
                         }
                         match value.save() {
                             Ok(()) => {
-                                *binding.lock().unwrap() = value;
+                                keys.lock().unwrap().save = value;
                                 crate::hotkey::refresh_mouse_hook();
                                 self.change(|s| {
                                     s.hotkey = value;
@@ -574,11 +800,15 @@ impl Controller {
                             Err(e) => self.notice(e.to_string()),
                         }
                     }
-                    Command::Shortcuts { save, talk } => {
-                        if let Err(error) = validate_shortcuts(save, talk, registered) {
+                    Command::Shortcuts {
+                        keys: next_keys,
+                        talk,
+                    } => {
+                        if let Err(error) = validate_shortcuts(next_keys, talk, registered) {
                             self.notice(error);
                             continue;
                         }
+                        let save = next_keys.save;
                         let previous = self.read(|s| s.settings.clone());
                         let mut next = previous.clone();
                         next.push_to_talk = talk;
@@ -600,7 +830,7 @@ impl Controller {
                             continue;
                         }
                         *settings.lock().unwrap() = Arc::new(next.clone());
-                        *binding.lock().unwrap() = save;
+                        *keys.lock().unwrap() = next_keys;
                         crate::hotkey::refresh_mouse_hook();
                         crate::hotkey::configure_talk(talk);
                         persist_at = None;
@@ -673,15 +903,26 @@ impl Controller {
                         editing.store(value, std::sync::atomic::Ordering::Relaxed);
                         crate::hotkey::refresh_mouse_hook();
                     }
-                    Command::Save if !exiting => {
+                    command @ (Command::Save | Command::SaveShort) if !exiting => {
+                        let last = matches!(command, Command::SaveShort).then(|| {
+                            Duration::from_secs(
+                                crate::native_ui::preferences::Preferences::load().short_seconds,
+                            )
+                        });
                         if queued.is_some() {
                             self.notice("Ya hay otro clip en espera.");
                             continue;
                         }
                         match replay
                             .as_ref()
-                            .ok_or_else(|| "Activa la captura para llenar el replay.".into())
-                            .and_then(Replay::snapshot)
+                            .ok_or_else(|| {
+                                if self.read(|s| s.waiting) {
+                                    "Esperando un juego: todavía no hay nada grabado.".into()
+                                } else {
+                                    "Activa la captura para llenar el replay.".into()
+                                }
+                            })
+                            .and_then(|replay| replay.snapshot(last))
                         {
                             Ok(snapshot) => {
                                 let directory = self.read(|s| s.directory.clone());
@@ -708,10 +949,14 @@ impl Controller {
                                     path.file_name().unwrap_or_default().to_string_lossy(),
                                     std::fs::metadata(&path).map_or(0., |m| m.len() as f64) / 1e6
                                 );
-                                if crate::native_ui::preferences::Preferences::load().sound {
+                                let prefs = crate::native_ui::preferences::Preferences::load();
+                                if prefs.sound {
                                     play_saved();
                                 }
                                 self.notice(format!("Clip guardado en {}", path.display()));
+                                if prefs.limit {
+                                    self.enforce_limit(prefs.limit_gb, path);
+                                }
                             }
                             Err(error) => {
                                 crate::log_error!("No se pudo guardar el clip: {error}");
@@ -876,7 +1121,9 @@ impl Controller {
                         });
                         exiting = true;
                         pending = None;
+                        record_when_ready = false;
                         if let Some(previous) = replay.take() {
+                            previous.stop_recording();
                             previous.pause();
                             retiring = true;
                             let tx = self.tx.clone();
@@ -899,7 +1146,12 @@ impl Controller {
                     self.notice(format!("No se pudo guardar la configuración: {e}"));
                 }
             }
-            if ready.is_some() && !exiting && !saving && Instant::now() >= next_install_check {
+            if ready.is_some()
+                && !exiting
+                && !saving
+                && recording.is_none()
+                && Instant::now() >= next_install_check
+            {
                 next_install_check = Instant::now() + Duration::from_secs(10);
                 // Al poco de abrir Cut el replay está casi vacío; después, sólo cuando
                 // nadie toca el teclado ni el mouse, para no cortar una partida.
@@ -912,7 +1164,7 @@ impl Controller {
                     }
                 }
             }
-            if exiting && !retiring && !saving {
+            if exiting && !retiring && !saving && recording.is_none() {
                 self.change(|s| s.exit_ready = true);
                 break;
             }
@@ -949,6 +1201,35 @@ impl Controller {
             } else if !visible {
                 monitor = None;
             }
+            // Una grabación manual mantiene encendida la captura aunque no haya juego.
+            let waiting = watch.waiting(Instant::now())
+                && recording.is_none()
+                && !record_when_ready
+                && self.read(|s| s.profile.monitor);
+            if !exiting && waiting != self.read(|s| s.waiting) {
+                self.change(|s| s.waiting = waiting);
+                if waiting {
+                    crate::log_info!("Sin un juego abierto: el replay queda en espera.");
+                    pending = None;
+                    self.notice("");
+                    if let Some(previous) = replay.take() {
+                        previous.pause();
+                        retiring = true;
+                        let tx = self.tx.clone();
+                        thread::spawn(move || {
+                            drop(previous);
+                            let _ = tx.send(Command::Released);
+                        });
+                    }
+                } else if !self.read(|s| s.paused) {
+                    crate::log_info!("El replay se enciende.");
+                    if retiring {
+                        pending = Some(self.read(|s| s.profile.clone()));
+                    } else {
+                        self.send(Command::StartCurrent);
+                    }
+                }
+            }
             let paused = self.read(|s| s.paused);
             let active = !paused && replay.as_ref().is_some_and(|r| !r.stalled());
             if active != was_active {
@@ -968,7 +1249,50 @@ impl Controller {
             if self.read(|s| s.active) != active {
                 self.change(|s| s.active = active);
             }
-            if !exiting && !paused && !active && !retiring && Instant::now() >= next_retry {
+            if record_when_ready
+                && active
+                && recording.is_none()
+                && let Some(current) = &replay
+            {
+                let tx = self.tx.clone();
+                let directory = self.read(|s| s.directory.clone());
+                match current.start_recording(&directory, move |result| {
+                    let _ = tx.send(Command::Recorded(result));
+                }) {
+                    Ok(Some(value)) => {
+                        crate::log_info!("Grabación manual iniciada.");
+                        record_when_ready = false;
+                        recording = Some(value);
+                        self.change(|s| {
+                            s.recording = Some(Recorded::default());
+                            s.recorded.clear();
+                        });
+                    }
+                    // Falta el primer fotograma clave: se intenta en la próxima vuelta.
+                    Ok(None) => {}
+                    Err(error) => {
+                        crate::log_error!("No se pudo iniciar la grabación: {error}");
+                        record_when_ready = false;
+                        self.notice(format!("No se pudo iniciar la grabación. {error}"));
+                    }
+                }
+            }
+            if let Some(recording) = &recording {
+                let now = Recorded {
+                    seconds: recording.seconds(),
+                    bytes: recording.bytes(),
+                };
+                if self.read(|s| s.recording.is_none_or(|old| old.seconds != now.seconds)) {
+                    self.change(|s| s.recording = Some(now));
+                }
+            }
+            if !exiting
+                && !paused
+                && !waiting
+                && !active
+                && !retiring
+                && Instant::now() >= next_retry
+            {
                 next_retry = Instant::now() + Duration::from_secs(3);
                 self.refresh_sources();
                 let recovered = self.read(|s| {
@@ -1036,6 +1360,43 @@ impl Controller {
                 }
             }
         }
+    }
+    /// Busca un juego abierto cada dos segundos, solo mientras la opción está activa.
+    fn watch_games(&self, enabled: Arc<std::sync::atomic::AtomicBool>) {
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            loop {
+                if enabled.load(std::sync::atomic::Ordering::Relaxed)
+                    && tx
+                        .send(Command::Game(crate::clip_folder::open_game()))
+                        .is_err()
+                {
+                    return;
+                }
+                thread::sleep(Duration::from_secs(2));
+            }
+        });
+    }
+    fn enforce_limit(&self, limit_gb: u32, saved: PathBuf) {
+        let controller = self.clone();
+        thread::spawn(move || {
+            let directory = controller.read(|s| s.directory.clone());
+            match crate::clip_space::enforce(&directory, limit_gb, &saved) {
+                Ok(0) => {}
+                Ok(count) => {
+                    crate::log_info!("Límite de espacio: {count} clips a la papelera.");
+                    controller.notice(if count == 1 {
+                        "Límite de espacio: 1 clip antiguo fue a la papelera.".to_string()
+                    } else {
+                        format!("Límite de espacio: {count} clips antiguos fueron a la papelera.")
+                    });
+                }
+                Err(error) => {
+                    crate::log_warn!("No se pudo aplicar el límite de espacio: {error}");
+                    controller.notice(format!("No se pudo aplicar el límite de espacio. {error}"));
+                }
+            }
+        });
     }
     fn export(&self, snapshot: Snapshot, directory: PathBuf) {
         self.notice("Guardando clip…");
@@ -1419,9 +1780,44 @@ mod tests {
     fn shortcut_swap_accepts_a_letter_and_rejects_duplicate_bindings() {
         let f9 = serde_json::from_str(r#"{"key":120,"modifiers":0}"#).unwrap();
         let a = serde_json::from_str(r#"{"key":65,"modifiers":0}"#).unwrap();
-        assert!(validate_shortcuts(a, Some(f9), true).is_ok());
-        assert!(validate_shortcuts(f9, Some(a), true).is_ok());
-        assert!(validate_shortcuts(f9, Some(f9), true).is_err());
-        assert!(validate_shortcuts(f9, Some(a), false).is_err());
+        let check = |save, short, record, talk, registered| {
+            let keys = crate::hotkey::Keys {
+                save,
+                short,
+                record,
+            };
+            validate_shortcuts(keys, Some(talk), registered).is_ok()
+        };
+        assert!(check(a, None, None, f9, true));
+        assert!(check(f9, None, None, a, true));
+        assert!(!check(f9, None, None, f9, true));
+        assert!(!check(f9, None, None, a, false));
+        let f8 = Some(crate::hotkey::Binding::RECORD_DEFAULT);
+        let f10 = Some(crate::hotkey::Binding::SHORT_DEFAULT);
+        assert!(check(f9, f10, f8, a, true));
+        assert!(!check(f9, Some(f9), None, a, true));
+        assert!(!check(f9, Some(a), None, a, true));
+        assert!(!check(f9, f10, f10, a, true));
+        assert!(!check(f9, None, Some(a), a, true));
+    }
+
+    #[test]
+    fn el_replay_espera_un_juego_y_aguanta_un_rato_al_cerrarlo() {
+        let start = Instant::now();
+        let mut watch = GameWatch::default();
+        assert!(!watch.waiting(start));
+        watch.enabled = true;
+        assert!(watch.waiting(start));
+        watch.update(true, start);
+        assert!(!watch.waiting(start));
+        watch.update(false, start + Duration::from_secs(2));
+        assert!(!watch.waiting(start + GAME_GRACE - Duration::from_secs(1)));
+        assert!(watch.waiting(start + GAME_GRACE));
+        watch.forced = true;
+        assert!(!watch.waiting(start + GAME_GRACE));
+        // Abrir un juego termina la grabación forzada: al cerrarlo se vuelve a esperar.
+        watch.update(true, start + GAME_GRACE);
+        watch.update(false, start + GAME_GRACE);
+        assert!(watch.waiting(start + GAME_GRACE * 2));
     }
 }

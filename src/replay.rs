@@ -263,7 +263,8 @@ impl Replay {
         (seconds.min(self.profile.seconds), data.error.clone())
     }
 
-    pub fn snapshot(&self) -> Result<Snapshot> {
+    /// El clip que se guarda ahora: todo el historial o solo sus últimos segundos.
+    pub fn snapshot(&self, last: Option<Duration>) -> Result<Snapshot> {
         // La carpeta se decide en el instante en que se pulsa guardar.
         let folder = crate::clip_folder::current(self.window);
         let (width, height) = self.profile.dimensions()?;
@@ -277,7 +278,7 @@ impl Replay {
         let (_, latest) = data.timestamps().ok_or("El replay está vacío.")?;
         check_freshness(latest, self.clock.now()?)?;
         let parameters = data.parameters.clone();
-        let samples = data.frames().cloned().collect();
+        let samples = data.last_frames(last).cloned().collect();
         drop(data);
         Ok(Snapshot {
             folder: folder.clone(),
@@ -306,6 +307,50 @@ impl Replay {
             audio_history: Arc::clone(&self.audio),
             audio_ready_at: std::time::Instant::now() + Duration::from_millis(250),
         })
+    }
+
+    /// Empieza una grabación manual desde el último fotograma clave. `None` si el
+    /// historial todavía no tiene ninguno.
+    pub fn start_recording(
+        &self,
+        directory: &Path,
+        done: impl FnOnce(std::result::Result<Option<crate::recording::Finished>, String>)
+        + Send
+        + 'static,
+    ) -> Result<Option<crate::recording::Recording>> {
+        let (width, height) = self.profile.dimensions()?;
+        let (tx, frames) = mpsc::channel();
+        let parameters = {
+            let mut data = self.data.lock().unwrap();
+            if data.current_group().is_empty() || data.parameters.sps.is_empty() {
+                return Ok(None);
+            }
+            for frame in data.current_group() {
+                let _ = tx.send(frame.clone());
+            }
+            data.sink = Some(tx);
+            data.parameters.clone()
+        };
+        let source = crate::recording::Source {
+            frames,
+            video: mp4::Video {
+                width,
+                height,
+                fps: self.profile.fps,
+                parameters,
+            },
+            audio: Arc::clone(&self.audio),
+            settings: Arc::clone(&self.settings),
+            window: self.window,
+        };
+        crate::recording::start(source, directory, done)
+            .map(Some)
+            .inspect_err(|_| self.stop_recording())
+    }
+
+    /// Cierra el archivo con lo grabado hasta ahora.
+    pub fn stop_recording(&self) {
+        self.data.lock().unwrap().sink = None;
     }
 
     pub fn active(&self) -> bool {
@@ -962,9 +1007,9 @@ mod tests {
             Default::default(),
         )?;
         espera_frames(&replay, 120)?;
-        let first = replay.snapshot()?;
+        let first = replay.snapshot(None)?;
         thread::sleep(Duration::from_secs(12));
-        let second = replay.snapshot()?;
+        let second = replay.snapshot(None)?;
         let advance = |a: &Frame, b: &Frame| b.timestamp.saturating_sub(a.timestamp);
         assert!(advance(&first.samples[0], &second.samples[0]) >= Duration::from_secs(9));
         assert!(
@@ -992,7 +1037,7 @@ mod tests {
             Default::default(),
         )?;
         espera_frames(&replay, 600)?;
-        let snapshot = replay.snapshot()?;
+        let snapshot = replay.snapshot(None)?;
         let elapsed = snapshot
             .samples
             .last()
@@ -1057,7 +1102,7 @@ mod tests {
         );
         espera_frames(&capture, 4)?;
         assert!(capture.buffer_bytes() > 0);
-        let snapshot = capture.snapshot()?;
+        let snapshot = capture.snapshot(None)?;
         assert_eq!(
             (
                 snapshot.video.width,
@@ -1099,7 +1144,7 @@ mod tests {
                 force_software,
             )?;
             espera_frames(&capture, 15)?;
-            let first = capture.snapshot()?;
+            let first = capture.snapshot(None)?;
             let initial_start = first.samples.first().unwrap().timestamp;
             let initial_end = first.samples.last().unwrap().timestamp;
             let directory = std::env::temp_dir().join("cut-ram-verificacion");
@@ -1107,7 +1152,7 @@ mod tests {
             let export =
                 thread::spawn(move || first.save(&saved_directory).map_err(|e| e.to_string()));
             thread::sleep(Duration::from_secs(5));
-            let second = capture.snapshot()?;
+            let second = capture.snapshot(None)?;
             let start = second.samples.first().unwrap().timestamp;
             let end = second.samples.last().unwrap().timestamp;
             assert!(
@@ -1134,6 +1179,19 @@ mod tests {
             )?;
             assert!(
                 (Duration::from_secs(14)..Duration::from_secs(17)).contains(&reader.duration())
+            );
+            // El segundo atajo guarda solo los últimos segundos, con su audio alineado.
+            let short = capture
+                .snapshot(Some(Duration::from_secs(5)))?
+                .save(&directory)?;
+            let reader = ::mp4::Mp4Reader::read_header(
+                std::io::BufReader::new(fs::File::open(&short)?),
+                fs::metadata(&short)?.len(),
+            )?;
+            assert!(
+                (Duration::from_millis(4900)..Duration::from_secs(8)).contains(&reader.duration()),
+                "El clip corto dura {:?}",
+                reader.duration()
             );
             println!(
                 "{}: {:?}, sesión {:?}, inicio {:?}, {} bytes RAM",
@@ -1186,7 +1244,7 @@ mod tests {
                     }
                     espera_frames(&replay, 2)?;
                     let path = replay
-                        .snapshot()?
+                        .snapshot(None)?
                         .save(&std::env::temp_dir().join("cut-verificacion"))?;
                     println!("monitor={monitor} cursor={cursor} {}", path.display());
                 }
@@ -1224,9 +1282,9 @@ mod tests {
         );
         espera_frames(&capture, 6)?;
         let output = std::env::temp_dir().join("cut-verificacion");
-        let first = capture.snapshot()?.save(&output)?;
+        let first = capture.snapshot(None)?.save(&output)?;
         espera_frames(&capture, 7)?;
-        let second = capture.snapshot()?.save(&output)?;
+        let second = capture.snapshot(None)?.save(&output)?;
         assert_ne!(first, second);
         println!("{}\n{}", first.display(), second.display());
         Ok(())
@@ -1247,7 +1305,7 @@ mod tests {
         )?;
         espera_frames(&replay, 4)?;
         let path = replay
-            .snapshot()?
+            .snapshot(None)?
             .save(&std::env::temp_dir().join("cut-verificacion"))?;
         println!("{}", path.display());
         Ok(())

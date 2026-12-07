@@ -73,26 +73,32 @@ impl Mux {
         });
         config.timescale = VIDEO_CLOCK;
         writer.add_track(&config)?;
-        let mut names = Vec::new();
-        for (name, channels) in audio {
-            let mut config = TrackConfig::from(AacConfig {
-                bitrate: if channels == 1 { 96_000 } else { 128_000 },
-                chan_conf: if channels == 1 {
-                    ChannelConfig::Mono
-                } else {
-                    ChannelConfig::Stereo
-                },
-                ..Default::default()
-            });
-            config.timescale = AUDIO_CLOCK;
-            writer.add_track(&config)?;
-            names.push(name);
-        }
-        Ok(Self {
+        let mut mux = Self {
             writer,
             path: path.to_path_buf(),
-            names,
-        })
+            names: Vec::new(),
+        };
+        for (name, channels) in audio {
+            mux.add_audio(name, channels)?;
+        }
+        Ok(mux)
+    }
+
+    /// Agrega una pista AAC y devuelve su número; también vale con el archivo empezado.
+    pub fn add_audio(&mut self, name: String, channels: u16) -> Result<usize> {
+        let mut config = TrackConfig::from(AacConfig {
+            bitrate: if channels == 1 { 96_000 } else { 128_000 },
+            chan_conf: if channels == 1 {
+                ChannelConfig::Mono
+            } else {
+                ChannelConfig::Stereo
+            },
+            ..Default::default()
+        });
+        config.timescale = AUDIO_CLOCK;
+        self.writer.add_track(&config)?;
+        self.names.push(name);
+        Ok(self.names.len() - 1)
     }
 
     /// One picture, already length-prefixed. Times in `VIDEO_CLOCK` ticks.
@@ -332,7 +338,8 @@ fn label_audio_tracks<'a>(path: &Path, mut names: impl Iterator<Item = &'a str>)
         if &kind == b"moov" {
             // Media Foundation finaliza con moov después de mdat. Al reescribir
             // ese índice, los offsets de los datos ya guardados siguen vigentes.
-            if offset + size != length || size > 32 * 1024 * 1024 {
+            // Una grabación manual de varias horas necesita un índice grande.
+            if offset + size != length || size > 512 * 1024 * 1024 {
                 return Err(invalid_atoms());
             }
             let mut movie = vec![0; (size - header_size) as usize];

@@ -1,7 +1,8 @@
 //! "Ajustes" tab: shortcuts, global microphone, behaviour, appearance and about.
 use super::theme::px;
 use super::{
-    Select, Slider, Studio,
+    Select, Shortcut, Slider, Studio,
+    clips::{DURATION_LABELS, DURATIONS, set_duration},
     theme::{self, Theme},
     widgets::{Cap, backed, card, ghost, h1, h2, icon, keycap, mark, switch},
 };
@@ -9,13 +10,31 @@ use crate::controller::Command as C;
 use gpui::{prelude::*, *};
 use std::time::Duration;
 
-const SECTIONS: [(&str, usize); 5] = [
+const SECTIONS: [(&str, usize); 6] = [
     ("Atajos", 1),
     ("Micrófono", 2),
     ("Comportamiento", 3),
-    ("Apariencia", 4),
-    ("Acerca de", 5),
+    ("Espacio", super::space::SECTION),
+    ("Apariencia", 5),
+    ("Acerca de", 6),
 ];
+
+/// El clip corto ofrece las primeras duraciones del replay.
+const SHORT_DURATIONS: usize = 4;
+
+fn set_short_duration(s: &mut Studio, i: usize) {
+    s.prefs.short_seconds = DURATIONS[i];
+    s.persist();
+}
+
+/// "30 s" o "2 min".
+fn duration(seconds: u64) -> String {
+    if seconds < 60 {
+        format!("{seconds} s")
+    } else {
+        format!("{} min", seconds / 60)
+    }
+}
 
 fn set_theme(s: &mut Studio, i: usize) {
     match i {
@@ -46,7 +65,7 @@ impl Studio {
             })
     }
 
-    fn setting_row(
+    pub(super) fn setting_row(
         &self,
         th: &Theme,
         id: &'static str,
@@ -84,12 +103,96 @@ impl Studio {
     fn shortcuts_card(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
         let capturing = self.editing;
         let ptt = self.state.settings.push_to_talk;
-        let save_label: SharedString = if capturing == Some(false) {
+        let short = self.prefs.short_key;
+        let replay = self.state.profile.seconds;
+        // El clip corto nunca dura más que el replay.
+        let short_seconds = self.prefs.short_seconds.min(replay);
+        let save_label: SharedString = if capturing == Some(Shortcut::Save) {
             "Pulsa…".into()
         } else {
             self.state.hotkey.label().into()
         };
-        let talk_label: SharedString = if capturing == Some(true) {
+        let short_label: SharedString = if capturing == Some(Shortcut::Short) {
+            "Pulsa…".into()
+        } else {
+            short
+                .or(self.prefs.short_last)
+                .map_or("Sin tecla".into(), |b| b.label().into())
+        };
+        let record = self.prefs.record_key;
+        let record_label: SharedString = if capturing == Some(Shortcut::Record) {
+            "Pulsa…".into()
+        } else {
+            record
+                .or(self.prefs.record_last)
+                .map_or("Sin tecla".into(), |b| b.label().into())
+        };
+        let index = |seconds: u64| {
+            DURATIONS
+                .iter()
+                .rposition(|value| *value <= seconds)
+                .unwrap_or(0)
+        };
+        let long_segments = self.segmented(
+            th,
+            "seg-key-long",
+            DURATION_LABELS.iter().map(|s| s.to_string()).collect(),
+            index(replay),
+            true,
+            34.,
+            13.,
+            false,
+            set_duration,
+            cx,
+        );
+        self.seg_last.insert("seg-key-short", index(replay));
+        let short_segments = self.segmented(
+            th,
+            "seg-key-short",
+            DURATION_LABELS[..SHORT_DURATIONS]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            index(short_seconds).min(SHORT_DURATIONS - 1),
+            true,
+            34.,
+            13.,
+            false,
+            set_short_duration,
+            cx,
+        );
+        let duration_row = |label: &'static str, segments: Div| {
+            div()
+                .flex()
+                .items_center()
+                .mt(px(16.))
+                .pl(px(38.))
+                .child(
+                    div()
+                        .w(px(118.))
+                        .flex_none()
+                        .text_size(px(13.))
+                        .text_color(th.secondary)
+                        .child(label),
+                )
+                .child(div().flex_1().min_w(px(0.)).child(segments))
+        };
+        let texts = |title: &'static str, note: String| {
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .child(div().text_size(px(12.)).text_color(th.muted).child(note))
+        };
+        let talk_label: SharedString = if capturing == Some(Shortcut::Talk) {
             "Pulsa…".into()
         } else {
             ptt.or(self.last_talk)
@@ -115,33 +218,120 @@ impl Studio {
             .child(self.section_title(th, "Atajos", Some("Funcionan con Cut en segundo plano o dentro del juego.")))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(16.))
                     .pt(px(22.))
                     .pb(px(20.))
                     .mt(px(4.))
                     .border_b_1()
                     .border_color(th.line)
-                    .child(icon("save", 22., th.meter_hi))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w(px(0.))
                             .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child("Guardar clip"))
-                            .child(div().text_size(px(12.)).text_color(th.muted).child("Guarda el replay con una tecla, combinación o botón del mouse.")),
+                            .items_center()
+                            .gap(px(16.))
+                            .child(icon("save", 22., th.meter_hi))
+                            .child(texts(
+                                "Guardar clip",
+                                format!("Guarda los últimos {} del replay.", duration(replay)),
+                            ))
+                            .child(
+                                div()
+                                    .id("cap-save")
+                                    .cursor_pointer()
+                                    .child(keycap(
+                                        th,
+                                        save_label,
+                                        if capturing == Some(Shortcut::Save) { Cap::Active } else { Cap::Plain },
+                                        true,
+                                    ))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.begin_edit(Shortcut::Save);
+                                        cx.notify();
+                                    })),
+                            ),
                     )
+                    .child(duration_row("Duración", long_segments)),
+            )
+            .child(
+                div()
+                    .pt(px(22.))
+                    .pb(px(20.))
+                    .border_b_1()
+                    .border_color(th.line)
                     .child(
                         div()
-                            .id("cap-save")
-                            .cursor_pointer()
-                            .child(keycap(th, save_label, if capturing == Some(false) { Cap::Active } else { Cap::Plain }, true))
+                            .flex()
+                            .items_center()
+                            .gap(px(16.))
+                            .child(icon("clock", 22., if short.is_some() { th.meter_hi } else { th.muted }))
+                            .child(texts(
+                                "Guardar clip corto",
+                                format!(
+                                    "Guarda solo los últimos {}, para jugadas rápidas.",
+                                    duration(short_seconds)
+                                ),
+                            ))
+                            .child(switch(th, "short-switch", short.is_some()).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.toggle_extra(Shortcut::Short);
+                                    cx.notify();
+                                },
+                            )))
+                            .child(
+                                div()
+                                    .id("cap-short")
+                                    .when(short.is_some(), |d| d.cursor_pointer())
+                                    .child(keycap(
+                                        th,
+                                        short_label,
+                                        if capturing == Some(Shortcut::Short) { Cap::Active } else { Cap::Plain },
+                                        short.is_some() || capturing == Some(Shortcut::Short),
+                                    ))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.prefs.short_key.is_some() {
+                                            this.begin_edit(Shortcut::Short);
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    )
+                    .when(short.is_some(), |d| {
+                        d.child(duration_row("Duración corta", short_segments))
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .py(px(20.))
+                    .border_b_1()
+                    .border_color(th.line)
+                    .child(icon("film", 22., if record.is_some() { th.meter_hi } else { th.muted }))
+                    .child(texts(
+                        "Grabación manual",
+                        "Pulsa para empezar a grabar y otra vez para guardar.".into(),
+                    ))
+                    .child(switch(th, "record-switch", record.is_some()).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.toggle_extra(Shortcut::Record);
+                            cx.notify();
+                        },
+                    )))
+                    .child(
+                        div()
+                            .id("cap-record")
+                            .when(record.is_some(), |d| d.cursor_pointer())
+                            .child(keycap(
+                                th,
+                                record_label,
+                                if capturing == Some(Shortcut::Record) { Cap::Active } else { Cap::Plain },
+                                record.is_some() || capturing == Some(Shortcut::Record),
+                            ))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.begin_edit(false);
-                                cx.notify();
+                                if this.prefs.record_key.is_some() {
+                                    this.begin_edit(Shortcut::Record);
+                                    cx.notify();
+                                }
                             })),
                     ),
             )
@@ -179,12 +369,12 @@ impl Studio {
                             .child(keycap(
                                 th,
                                 talk_label,
-                                if capturing == Some(true) { Cap::Active } else { Cap::Talk },
-                                ptt.is_some() || capturing == Some(true),
+                                if capturing == Some(Shortcut::Talk) { Cap::Active } else { Cap::Talk },
+                                ptt.is_some() || capturing == Some(Shortcut::Talk),
                             ).max_w(px(280.)).h_auto().min_h(px(44.)).py(px(10.)))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.state.settings.push_to_talk.is_some() {
-                                    this.begin_edit(true);
+                                    this.begin_edit(Shortcut::Talk);
                                     cx.notify();
                                 }
                             })),
@@ -527,6 +717,7 @@ impl Studio {
                     cx.notify();
                 })),
             )
+            .child(self.game_only_rows(th, cx))
             .child(
                 self.setting_row(
                     th,
@@ -567,6 +758,21 @@ impl Studio {
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.prefs.sound = !this.prefs.sound;
+                    this.persist();
+                    cx.notify();
+                })),
+            )
+            .child(
+                self.setting_row(
+                    th,
+                    "set-record-overlay",
+                    "Indicador de grabación",
+                    "Punto rojo y tiempo en una esquina del juego al grabar a mano. No sale en el video.",
+                    self.prefs.record_overlay,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.prefs.record_overlay = !this.prefs.record_overlay;
                     this.persist();
                     cx.notify();
                 })),
@@ -784,6 +990,13 @@ impl Studio {
             .child(links)
     }
 
+    pub(super) fn scroll_to_section(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(item) = self.scroll.bounds_for_item(index) {
+            let to = self.scroll.bounds().top() - item.top() + px(22.);
+            self.scroll_to(f32::from(to), cx);
+        }
+    }
+
     pub(super) fn settings(&mut self, th: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut chips = div().flex().flex_wrap().gap(px(6.)).mt(px(8.));
         for (i, (label, index)) in SECTIONS.iter().enumerate() {
@@ -807,10 +1020,7 @@ impl Studio {
                     .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
                     .child(*label)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(item) = this.scroll.bounds_for_item(index) {
-                            let to = this.scroll.bounds().top() - item.top() + px(22.);
-                            this.scroll_to(f32::from(to), cx);
-                        }
+                        this.scroll_to_section(index, cx);
                     })),
             );
         }
@@ -826,6 +1036,7 @@ impl Studio {
             self.shortcuts_card(th, cx).into_any_element(),
             self.microphone_card(th, cx).into_any_element(),
             self.behavior_card(th, cx).into_any_element(),
+            self.space_card(th, cx).into_any_element(),
             self.appearance_card(th, cx).into_any_element(),
             self.about_card(th, cx).into_any_element(),
         ]

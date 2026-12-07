@@ -163,6 +163,32 @@ const APPS: &[&str] = &[
     "cut",
 ];
 
+/// Juegos añadidos a mano en Ajustes: rutas completas de sus ejecutables.
+static ADDED: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+pub fn set_added(games: &[String]) {
+    *ADDED.write().unwrap() = games.to_vec();
+}
+
+fn added_game(process: &str) -> bool {
+    ADDED
+        .read()
+        .unwrap()
+        .iter()
+        .any(|game| game.to_lowercase() == process.to_lowercase())
+}
+
+/// Nombre con que se muestra un juego añadido y el de su carpeta de clips.
+pub fn added_name(path: &Path) -> String {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let name = known_game(&stem.to_lowercase())
+        .map(str::to_owned)
+        .or_else(|| store_game(path))
+        .or_else(|| product_name(path))
+        .unwrap_or_else(|| pretty(&stem));
+    crate::clip_name::safe_game_name(&name)
+}
+
 /// Lo que se sabe de la ventana del clip.
 pub struct Window {
     /// Ruta completa del ejecutable (en las pruebas, a veces solo su nombre).
@@ -200,11 +226,16 @@ pub fn current(captured: Option<isize>) -> String {
     if let Some(handle) = captured {
         return classify(Window::of(handle).as_ref(), true);
     }
+    open_game().unwrap_or_else(|| DESKTOP.into())
+}
+
+/// El juego que está delante o, si no, el primero abierto detrás.
+pub fn open_game() -> Option<String> {
     if let Some(name) = Window::foreground()
         .as_ref()
         .and_then(|window| detect(window, Seen::Front))
     {
-        return name;
+        return Some(name);
     }
     let mut checked = std::collections::HashSet::new();
     open_windows()
@@ -212,7 +243,6 @@ pub fn current(captured: Option<isize>) -> String {
         .filter_map(Window::of)
         .filter(|window| checked.insert(window.process.to_lowercase()))
         .find_map(|window| detect(&window, Seen::Behind))
-        .unwrap_or_else(|| DESKTOP.into())
 }
 
 /// Cómo se ve la ventana al guardar el clip.
@@ -248,6 +278,9 @@ fn detect(window: &Window, seen: Seen) -> Option<String> {
         .to_lowercase();
     if let Some(name) = known_game(&stem) {
         return Some(name.into());
+    }
+    if added_game(&window.process) {
+        return Some(added_name(Path::new(&window.process)));
     }
     if stem.is_empty() || APPS.contains(&stem.as_str()) {
         return None;

@@ -207,6 +207,10 @@ impl Theme {
     pub fn body(&self) -> Hsla {
         hex(if self.light { 0x1E1E1C } else { 0xE4E4E0 })
     }
+    /// Rojo de la grabación manual; nada más lo usa.
+    pub fn record(&self) -> Hsla {
+        hex(if self.light { 0xD7322A } else { 0xF2463B })
+    }
     /// Superficie de los diálogos y del reproductor.
     pub fn dialog(&self) -> Hsla {
         hex(if self.light { 0xFFFFFF } else { 0x131312 })

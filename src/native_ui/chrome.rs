@@ -10,10 +10,22 @@ use gpui::{prelude::*, *};
 
 impl Studio {
     pub(super) fn titlebar(&self, th: &Theme) -> Div {
-        let (status, live) = if self.state.active {
-            (format!("Captura activa · {}", self.source_label()), true)
+        let waiting = self.state.waiting && !self.state.paused;
+        let recording = self.state.recording;
+        let (status, live) = if let Some(now) = recording {
+            let time = crate::library::clock_long(now.seconds);
+            (format!("Grabando · {time}"), true)
         } else if self.state.paused {
             ("Captura en pausa".to_string(), false)
+        } else if waiting {
+            ("Esperando un juego".to_string(), false)
+        } else if self.state.active {
+            let source = self
+                .state
+                .game
+                .clone()
+                .unwrap_or_else(|| self.source_label());
+            (format!("Captura activa · {source}"), true)
         } else {
             ("Preparando replay…".to_string(), false)
         };
@@ -102,13 +114,27 @@ impl Studio {
                     .border_color(th.ghost_border)
                     .text_size(px(12.))
                     .text_color(th.secondary)
+                    .when(recording.is_some(), |d| {
+                        let mut edge = th.record();
+                        edge.a = 0.45;
+                        d.border_color(edge).text_color(th.record())
+                    })
                     .child(
                         div()
                             .flex_none()
                             .w(px(7.))
                             .h(px(7.))
                             .rounded_full()
-                            .bg(if live { th.accent } else { th.faint }),
+                            .when(waiting, |d| d.border(gpui::px(1.5)).border_color(th.muted))
+                            .when(!waiting, |d| {
+                                d.bg(if recording.is_some() {
+                                    th.record()
+                                } else if live {
+                                    th.accent
+                                } else {
+                                    th.faint
+                                })
+                            }),
                     )
                     .child(div().min_w(px(0.)).truncate().child(status)),
             );

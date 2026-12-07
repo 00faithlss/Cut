@@ -6,6 +6,7 @@
 
 - Guarda de **15 segundos a 10 minutos** hacia atrás.
 - El historial vive **comprimido en RAM**: no llena el disco de archivos temporales.
+- **Grabación manual** para partidas completas, sin detener el replay.
 - **Mezclador de audio** con micrófono, aplicaciones y **pulsar para hablar**.
 - Atajos con **cualquier combinación** de teclas, también del teclado numérico.
 - Funciona en **Windows 10 desde la 1809** (incluidas LTSC 2019 y 2021) y en **Windows 11**.
@@ -27,11 +28,14 @@ Los atajos funcionan con Cut en segundo plano o en la bandeja, también dentro d
 | Acción | Qué entradas acepta |
 | --- | --- |
 | **Guardar clip** (F9 por defecto) | Teclas y botones del mouse, solos o combinados, incluidos el teclado numérico y los laterales. |
+| **Guardar clip corto** (opcional, se propone F10) | Teclas y botones del mouse, solos o combinados, incluidos el teclado numérico y los laterales. |
+| **Grabación manual** (opcional, se propone F8) | Teclas y botones del mouse, solos o combinados, incluidos el teclado numérico y los laterales. |
 | **Pulsar para hablar** (opcional) | Teclas y botones del mouse, solos o combinados, incluidos el teclado numérico y los laterales. |
 
 - Mantén las teclas y los botones de la combinación juntos y suelta para asignarla.
 - Con **pulsar para hablar** activo, tu voz entra al clip mientras mantienes el atajo. Puedes pulsar otras teclas o guardar un clip mientras hablas.
-- Si eliges una tecla que ya usa el otro atajo, Cut te ofrece intercambiarlos o elegir otra.
+- **Guardar clip corto** guarda solo los últimos segundos que elijas, hasta la duración del replay.
+- Si eliges una tecla que ya usa otro atajo, Cut te ofrece intercambiarlos o elegir otra.
 
 ## Calidad y duración
 
@@ -56,6 +60,25 @@ El historial guarda el video ya comprimido, nunca imágenes sin comprimir. Lo qu
 Son cifras aproximadas del video; el audio y la propia app suman algo más. La parte que sale de la ventana del replay se libera en cuanto ningún guardado la necesita.
 
 Al pulsar F9 se guarda lo que haya en esa ventana: con 2 minutos elegidos, aproximadamente los dos últimos minutos, aunque Cut lleve horas abierto. El inicio se ajusta a un fotograma clave, así que puede añadir un instante más. Si acabas de abrir Cut, guarda lo que haya disponible. La captura sigue mientras se escribe el MP4.
+
+## Grabar una partida completa
+
+**Captura → Iniciar grabación** graba desde ese momento hasta que la detengas. El replay sigue funcionando y puedes guardar clips mientras tanto.
+
+- La grabación se escribe en la carpeta de clips, no en la RAM. Si queda menos de 1 GB libre, Cut la cierra y la guarda.
+- Un punto rojo con el tiempo aparece en una esquina de la pantalla y no sale en el video. Puedes ocultarlo en **Ajustes → Comportamiento**.
+- Para cambiar la fuente, la calidad o la duración del replay, detén antes la grabación. Si el equipo se apaga de golpe mientras grabas, esa grabación se pierde.
+
+## Grabar solo con un juego abierto
+
+Activa la opción en **Ajustes → Comportamiento** y el replay esperará apagado hasta que abras un juego. Al cerrarlo, se conserva dos minutos para que guardes lo último. Si Cut no reconoce un juego, agrégalo con **Añadir juego…**. Con la captura de una ventana se graba siempre.
+
+## Biblioteca
+
+- **Favoritos.** Marca la estrella de un clip o pulsa F. Puedes ver solo los favoritos.
+- **Renombrar.** Desde el menú del clip o con F2; también cambia el nombre del archivo.
+- **Copiar para Discord.** Deja en el portapapeles una copia de menos de 20 MB. Los clips de más de 5:20 que no quepan necesitan un recorte antes.
+- **Límite de espacio.** En **Ajustes → Espacio** eliges entre 10 y 100 GB. Al guardar un clip y pasar el límite, los más antiguos van a la papelera. Los favoritos y los videos que no son de Cut no se tocan.
 
 ## Audio
 
@@ -91,8 +114,8 @@ Las ediciones LTSB 2015/2016, las primeras versiones de Windows 10 y Windows de 
 
 ## Bandeja, actualizaciones y desinstalación
 
-- **Cerrar la ventana** deja Cut capturando en la bandeja. Desde su menú puedes abrir Cut, pausar o reanudar la captura, guardar un clip o **Salir de Cut**. Si prefieres que la X minimice la ventana, activa **Ajustes → Comportamiento → Minimizar al cerrar**.
-- **Editor.** Abre **Editor** desde la barra lateral para recortar un MP4 en su propia ventana. Puedes agregar más videos y audio, revisar el montaje a pantalla completa y exportar mientras Cut sigue capturando.
+- **Cerrar la ventana** deja Cut capturando en la bandeja. Desde su menú puedes abrir Cut, pausar o reanudar la captura, guardar un clip, iniciar una grabación o **Salir de Cut**. Si prefieres que la X minimice la ventana, activa **Ajustes → Comportamiento → Minimizar al cerrar**.
+- **Editor.** Abre **Editor** desde la barra lateral para recortar un MP4 en su propia ventana. Puedes agregar más videos y audio, poner un fragmento en cámara lenta o acelerarlo, revisar el montaje a pantalla completa y exportar mientras Cut sigue capturando.
 - **Actualizaciones.** Cut busca versiones nuevas al iniciar y cada seis horas; también puedes buscarlas en **Ajustes → Acerca de**. Cierra Cut Editor antes de instalar. Al aceptar, Cut descarga y verifica el instalador, espera a que terminen los clips pendientes, se actualiza y vuelve a abrirse. Después de cada actualización, **Novedades** te cuenta qué cambió.
 - **Desinstalar.** Usa antes **Salir de Cut** en la bandeja. La desinstalación conserva tus clips y los ajustes del mezclador.
 

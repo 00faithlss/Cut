@@ -8,7 +8,10 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, ERROR_CANCELLED, HANDLE, HWND},
         System::{
-            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree},
+            Com::{
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoTaskMemFree, CoUninitialize,
+            },
             DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
             Threading::CreateMutexW,
@@ -22,7 +25,7 @@ use windows::{
             WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
         },
     },
-    core::{HRESULT, HSTRING, w},
+    core::{HRESULT, HSTRING, PCWSTR, w},
 };
 
 use crate::replay::Result;
@@ -57,28 +60,52 @@ pub fn error(owner: Option<HWND>, detail: &str) {
 }
 
 pub fn choose(owner: HWND, folder: &Path, audio: bool) -> Result<Option<PathBuf>> {
+    let kind = if audio {
+        (
+            w!("Agregar audio"),
+            w!("Archivos de audio"),
+            w!("*.mp3;*.wav;*.m4a;*.aac;*.wma"),
+        )
+    } else {
+        (w!("Abrir un clip"), w!("Clips MP4"), w!("*.mp4"))
+    };
+    pick_file(owner, Some(folder), kind)
+}
+
+/// Pide el ejecutable de un juego. Llamar desde un hilo propio.
+pub fn choose_program(owner: isize) -> Result<Option<PathBuf>> {
+    let ready = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let result = pick_file(
+        HWND(owner as *mut _),
+        None,
+        (w!("Añadir juego"), w!("Programas"), w!("*.exe")),
+    );
+    if ready {
+        unsafe { CoUninitialize() };
+    }
+    result
+}
+
+fn pick_file(
+    owner: HWND,
+    folder: Option<&Path>,
+    (title, name, extensions): (PCWSTR, PCWSTR, PCWSTR),
+) -> Result<Option<PathBuf>> {
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-        let (title, name, extensions) = if audio {
-            (
-                w!("Agregar audio"),
-                w!("Archivos de audio"),
-                w!("*.mp3;*.wav;*.m4a;*.aac;*.wma"),
-            )
-        } else {
-            (w!("Abrir un clip"), w!("Clips MP4"), w!("*.mp4"))
-        };
         dialog.SetTitle(title)?;
         dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
             pszName: name,
             pszSpec: extensions,
         }])?;
         dialog.SetOptions(dialog.GetOptions()? | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM)?;
-        if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(
-            &HSTRING::from(folder.as_os_str()),
-            None,
-        ) {
+        if let Some(folder) = folder
+            && let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(
+                &HSTRING::from(folder.as_os_str()),
+                None,
+            )
+        {
             dialog.SetFolder(&item)?;
         }
         if let Err(error) = dialog.Show(Some(owner)) {
