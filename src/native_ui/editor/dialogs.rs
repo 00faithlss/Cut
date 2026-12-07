@@ -34,7 +34,7 @@ const PRESETS: [(Preset, &str, &str); 3] = [
 ];
 
 impl Editor {
-    fn scrim(&self, id: &'static str) -> Stateful<Div> {
+    pub(super) fn scrim(&self, id: &'static str) -> Stateful<Div> {
         div()
             .id(id)
             .absolute()
@@ -49,7 +49,7 @@ impl Editor {
             .occlude()
     }
 
-    fn sheet(&self, width: f32) -> Div {
+    pub(super) fn sheet(&self, width: f32) -> Div {
         let th = self.th;
         div()
             .flex()
@@ -63,7 +63,7 @@ impl Editor {
             .shadow(shadow())
     }
 
-    fn close_button(&self, id: &'static str) -> Stateful<Div> {
+    pub(super) fn close_button(&self, id: &'static str) -> Stateful<Div> {
         ghost(&self.th, id, 34., 11.)
             .w(px(34.))
             .child(icon("x", 15., soft(&self.th)))
@@ -318,6 +318,7 @@ impl Editor {
         let holes = model::gaps(&edit.video);
         let fragments = edit.video.len();
         let added = edit.video.iter().any(|s| s.media.is_some());
+        let effects = !edit.texts.is_empty() || !edit.zooms.is_empty();
         let lane = |on: bool| {
             edit.tracks
                 .iter()
@@ -355,6 +356,9 @@ impl Editor {
         }
         if added {
             reasons.push("agregaste video al montaje");
+        }
+        if effects {
+            reasons.push("agregaste texto o zoom");
         }
         let speed = match (again, reasons.is_empty()) {
             (false, _) => "Todo en Original: el video se copia tal cual, así que se exporta en segundos y sin perder calidad.".to_owned(),
@@ -626,7 +630,7 @@ impl Editor {
                                         .child("Cambiar")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.close_export(window, cx);
-                                            this.menu = Some(super::Menu::Ratio);
+                                            this.select(model::Sel::None, cx);
                                         })),
                                 ),
                         ),

@@ -4,11 +4,11 @@ use super::super::{
     widgets::icon,
 };
 use super::parts::*;
-use super::{Drag, Editor, Menu, Open};
+use super::{Drag, Editor, Open};
 use crate::editor::{
     clip::Clip,
     compose::View,
-    model::{self, Bars, CROP_ZOOMS, Fit, Lane, RATIOS},
+    model::{self, Fit, Lane, RATIOS, Sel},
 };
 use gpui::{prelude::*, *};
 
@@ -47,15 +47,21 @@ pub(super) fn ratio_size(open: &Open, i: usize) -> (u32, u32) {
 }
 
 impl Editor {
-    /// Shape of the picture on screen.
+    /// Se está eligiendo qué parte del video entra en el cuadro: se ve entero, con el
+    /// recuadro encima.
+    pub(super) fn adjusting(&self, open: &Open) -> bool {
+        !self.fullscreen
+            && open.doc.sel == Sel::None
+            && open.framing.changed()
+            && open.framing.fit == Fit::Crop
+    }
+
+    /// Shape of the picture on screen: the one of the exported video.
     fn frame_shape(&self, open: &Open, medium: &Clip) -> (u32, u32) {
-        let output = open.framing.changed() && (open.framing.fit != Fit::Crop || self.fullscreen);
-        if output {
-            ratio_size(open, open.framing.ratio)
-        } else if self.fullscreen {
-            open.size()
-        } else {
+        if self.adjusting(open) {
             (medium.recorded.w, medium.recorded.h)
+        } else {
+            ratio_size(open, open.framing.ratio)
         }
     }
 
@@ -72,11 +78,15 @@ impl Editor {
             (width / 2.).round() as u32 * 2,
             ((width * f64::from(h) / f64::from(w) / 2.).round() as u32 * 2).clamp(16, 2160),
         );
-        let cropping = open.framing.changed() && open.framing.fit == Fit::Crop && !self.fullscreen;
-        let mut view = if cropping {
+        let mut view = if self.adjusting(open) {
             View::plain(0.)
         } else {
-            View::on_canvas(&open.framing, source, size)
+            let mut view = View::on_canvas(&open.framing, source, size);
+            // Para colocar el recuadro del zoom hace falta ver la imagen entera.
+            if self.playing || self.fullscreen || !matches!(open.doc.sel, Sel::Zoom(_)) {
+                view.window = open.doc.edit.window_at(t);
+            }
+            view
         };
         view.ground = 5. / 255.;
         view.black = open.doc.edit.black_at(t);
@@ -86,7 +96,6 @@ impl Editor {
     pub(super) fn preview(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let th = self.th;
         let full = self.fullscreen;
-        let heading = (!full).then(|| self.preview_heading(cx));
         let controls = self.controls(cx);
         let Some(open) = &self.open else {
             return div().into_any_element();
@@ -139,7 +148,10 @@ impl Editor {
             .when_some(self.crop_frame(open, medium, fw, aspect, cx), |d, crop| {
                 d.child(crop)
             })
-            .child(self.labels(open, t));
+            .children(self.text_boxes(open, t, fw, fw / aspect, cx))
+            .children(self.zoom_frame(open, fw, fw / aspect, cx))
+            .child(self.labels(open, t))
+            .children(self.speed_badge(open, t));
         let entity = cx.entity();
         let space = div()
             .relative()
@@ -189,11 +201,197 @@ impl Editor {
         panel(&th)
             .flex_1()
             .min_w(px(0.))
-            .p(px(12.))
-            .children(heading)
+            .p(px(14.))
             .child(space)
-            .child(controls.px(px(6.)).pt(px(12.)).pb(px(2.)))
+            .child(controls.px(px(4.)).pt(px(12.)))
             .into_any_element()
+    }
+
+    fn speed_badge(&self, open: &Open, t: f64) -> Option<Div> {
+        let speed = open.doc.edit.video[open.video_at(t)?].speed;
+        let color = hex(0xF2F2EF);
+        (speed != 1. && !self.fullscreen).then(|| {
+            div()
+                .absolute()
+                .top(px(12.))
+                .right(px(12.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(26.))
+                .px(px(10.))
+                .rounded(px(8.))
+                .bg(hexa(0x080808, 0.74))
+                .border_1()
+                .border_color(hexa(0xFAFAF7, 0.12))
+                .child(icon("clock", 13., color))
+                .child(
+                    mono(model::speed_label(speed), 11., color).font_weight(FontWeight::SEMIBOLD),
+                )
+        })
+    }
+
+    /// Empieza a mover un texto o el recuadro del zoom sobre la imagen.
+    fn grab(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        window.focus(&self.focus);
+        self.playing = false;
+        let center = self.open.as_ref().and_then(|open| match open.doc.sel {
+            Sel::Text(i) => open.doc.edit.texts.get(i).map(|x| (x.x, x.y)),
+            Sel::Zoom(i) => open.doc.edit.zooms.get(i).map(|x| (x.x, x.y)),
+            _ => None,
+        });
+        if let Some(center) = center {
+            self.begin_gesture();
+            self.drag = Some(Drag::Place {
+                from: event.position,
+                center,
+            });
+        }
+        cx.notify();
+    }
+
+    /// Los textos ya vienen dibujados en la imagen: esto es lo que permite tomarlos.
+    fn text_boxes(
+        &self,
+        open: &Open,
+        t: f64,
+        width: f32,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> Vec<Stateful<Div>> {
+        let edit = &open.doc.edit;
+        let shown = || (0..edit.texts.len()).filter(|i| edit.texts[*i].shows(t));
+        if self.fullscreen || self.adjusting(open) || shown().count() != self.boxes.len() {
+            return Vec::new();
+        }
+        let p = gpui::px;
+        let accent = self.th.accent;
+        shown()
+            .zip(&self.boxes)
+            .map(|(i, &(x, y, w, h))| {
+                let on = open.doc.sel == Sel::Text(i);
+                let corner = || {
+                    div()
+                        .absolute()
+                        .w(px(9.))
+                        .h(px(9.))
+                        .rounded(px(2.))
+                        .bg(accent)
+                };
+                let far = px(-12.);
+                div()
+                    .id(("ed-text-box", i))
+                    .absolute()
+                    .left(p(x as f32 * width))
+                    .top(p(y as f32 * height))
+                    .w(p(w as f32 * width))
+                    .h(p(h as f32 * height))
+                    .cursor(CursorStyle::OpenHand)
+                    .when(on, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(px(-8.))
+                                .bottom(px(-8.))
+                                .left(px(-8.))
+                                .right(px(-8.))
+                                .border_2()
+                                .border_color(accent)
+                                .rounded(px(6.)),
+                        )
+                        .child(corner().top(far).left(far))
+                        .child(corner().top(far).right(far))
+                        .child(corner().bottom(far).left(far))
+                        .child(corner().bottom(far).right(far))
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            this.select(Sel::Text(i), cx);
+                            this.grab(event, window, cx);
+                            if event.click_count == 2 {
+                                this.drag = None;
+                                this.write = true;
+                            }
+                        }),
+                    )
+            })
+            .collect()
+    }
+
+    /// Oscurece todo menos un rectángulo, en puntos del cuadro.
+    fn around((x, y, w, h): (f32, f32, f32, f32), alpha: f32) -> Div {
+        let p = gpui::px;
+        let shade = || div().absolute().bg(hexa(0x040404, alpha));
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .child(shade().top_0().left_0().w_full().h(p(y)))
+            .child(shade().top(p(y + h)).left_0().w_full().bottom_0())
+            .child(shade().top(p(y)).left_0().w(p(x)).h(p(h)))
+            .child(shade().top(p(y)).left(p(x + w)).right_0().h(p(h)))
+    }
+
+    fn zoom_frame(
+        &self,
+        open: &Open,
+        width: f32,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let Sel::Zoom(i) = open.doc.sel else {
+            return None;
+        };
+        if self.playing || self.fullscreen {
+            return None;
+        }
+        let th = self.th;
+        let zoom = open.doc.edit.zooms.get(i)?;
+        let (x, y, w, h) = zoom.target();
+        let (x, w) = (x as f32 * width, w as f32 * width);
+        let (y, h) = (y as f32 * height, h as f32 * height);
+        let p = gpui::px;
+        Some(
+            Self::around((x, y, w, h), 0.55).child(
+                div()
+                    .id("ed-zoom-frame")
+                    .absolute()
+                    .left(p(x))
+                    .top(p(y))
+                    .w(p(w))
+                    .h(p(h))
+                    .border_2()
+                    .border_color(th.accent)
+                    .rounded(px(8.))
+                    .cursor(CursorStyle::OpenHand)
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::grab))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(10.))
+                            .left(px(10.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .h(px(24.))
+                            .px(px(9.))
+                            .rounded(px(8.))
+                            .bg(th.accent)
+                            .text_color(th.on_accent)
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .whitespace_nowrap()
+                            .child(icon("zoom_in", 13., th.on_accent))
+                            .child(format!(
+                                "{} · arrastra para mover",
+                                model::speed_label(zoom.times)
+                            )),
+                    ),
+            ),
+        )
     }
 
     fn labels(&self, open: &Open, _: f64) -> Div {
@@ -255,7 +453,7 @@ impl Editor {
         aspect: f32,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        if self.fullscreen || !open.framing.changed() || open.framing.fit != Fit::Crop {
+        if !self.adjusting(open) {
             return None;
         }
         let (x, y, w, h) = open
@@ -265,286 +463,61 @@ impl Editor {
         let (x, w) = (x as f32 * width, w as f32 * width);
         let (y, h) = (y as f32 * height, h as f32 * height);
         let p = gpui::px;
-        let shade = || div().absolute().bg(hexa(0x040404, 0.68));
         let line = || div().absolute().bg(hexa(0xECECE8, 0.22));
         let third = |n: f32| relative(n / 3.);
         Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .child(shade().top_0().left_0().w_full().h(p(y)))
-                .child(shade().top(p(y + h)).left_0().w_full().bottom_0())
-                .child(shade().top(p(y)).left_0().w(p(x)).h(p(h)))
-                .child(shade().top(p(y)).left(p(x + w)).right_0().h(p(h)))
-                .child(
-                    div()
-                        .id("ed-crop")
-                        .absolute()
-                        .left(p(x))
-                        .top(p(y))
-                        .w(p(w))
-                        .h(p(h))
-                        .border_2()
-                        .border_color(hex(0xF2F2EE))
-                        .rounded(px(4.))
-                        .cursor(CursorStyle::ClosedHand)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, event: &MouseDownEvent, _, _| {
-                                if let Some(open) = &this.open {
-                                    this.drag = Some(Drag::Crop {
-                                        from: event.position,
-                                        pan: open.framing.pan,
-                                    });
-                                }
-                            }),
-                        )
-                        .child(line().left(third(1.)).top_0().bottom_0().w(px(1.)))
-                        .child(line().left(third(2.)).top_0().bottom_0().w(px(1.)))
-                        .child(line().top(third(1.)).left_0().right_0().h(px(1.)))
-                        .child(line().top(third(2.)).left_0().right_0().h(px(1.)))
-                        .child(
-                            div()
-                                .absolute()
-                                .bottom(px(10.))
-                                .left_0()
-                                .w_full()
-                                .flex()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .px(px(9.))
-                                        .py(px(4.))
-                                        .rounded(px(8.))
-                                        .bg(hexa(0x040404, 0.8))
-                                        .text_size(px(11.))
-                                        .text_color(hex(0xE2E2DE))
-                                        .whitespace_nowrap()
-                                        .child(format!(
-                                            "{} · arrastra para encuadrar",
-                                            RATIOS[open.framing.ratio].key
-                                        )),
-                                ),
-                        ),
-                ),
-        )
-    }
-
-    fn preview_heading(&mut self, cx: &mut Context<Self>) -> Div {
-        let th = self.th;
-        let Some(open) = &self.open else { return div() };
-        let framing = open.framing;
-        let (w, h) = ratio_size(open, framing.ratio);
-        let label = ratio_key(open, framing.ratio);
-        let dims = open.out_dims();
-        let ratio = div()
-            .relative()
-            .flex_none()
-            .child(
-                ghost(&th, "ed-ratio", 34., 11.)
-                    .pl(px(11.))
-                    .pr(px(10.))
-                    .gap(px(9.))
-                    .child(shape(&th, w, h, 16., false))
-                    .child("Proporción")
-                    .child(mono(label, 12., th.text).font_weight(FontWeight::SEMIBOLD))
-                    .child(icon("chev", 14., th.muted))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.menu = (this.menu != Some(Menu::Ratio)).then_some(Menu::Ratio);
-                        cx.notify();
-                    })),
-            )
-            .when(self.menu == Some(Menu::Ratio), |d| {
-                d.child(deferred(self.ratio_menu(cx)).with_priority(2))
-            });
-        let mut row = div()
-            .flex()
-            .flex_none()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.))
-            .px(px(2.))
-            .pb(px(10.))
-            .child(ratio);
-        if framing.changed() {
-            let mut fit = Segments::new(
-                "ed-fit",
-                vec!["Recortar".into(), "Completo".into(), "Estirar".into()],
-                match framing.fit {
-                    Fit::Crop => 0,
-                    Fit::Whole => 1,
-                    Fit::Stretch => 2,
-                },
-            );
-            fit.height = 28.;
-            row = row.child(
-                self.segments(fit, cx, |this, i, _| {
-                    if let Some(open) = &mut this.open {
-                        open.framing.fit = match i {
-                            0 => Fit::Crop,
-                            1 => Fit::Whole,
-                            _ => Fit::Stretch,
-                        };
-                    }
-                })
-                .w(px(276.)),
-            );
-            if framing.fit == Fit::Crop {
-                let zoom = |this: &mut Self, step: isize| {
-                    if let Some(open) = &mut this.open {
-                        let at = CROP_ZOOMS
-                            .iter()
-                            .position(|z| *z == open.framing.zoom)
-                            .unwrap_or(0);
-                        let to = at.saturating_add_signed(step).min(CROP_ZOOMS.len() - 1);
-                        open.framing.zoom = CROP_ZOOMS[to];
-                    }
-                };
-                row = row
+            Self::around((x, y, w, h), 0.68).child(
+                div()
+                    .id("ed-crop")
+                    .absolute()
+                    .left(p(x))
+                    .top(p(y))
+                    .w(p(w))
+                    .h(p(h))
+                    .border_2()
+                    .border_color(hex(0xF2F2EE))
+                    .rounded(px(4.))
+                    .cursor(CursorStyle::ClosedHand)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, _| {
+                            if let Some(open) = &this.open {
+                                this.drag = Some(Drag::Crop {
+                                    from: event.position,
+                                    pan: open.framing.pan,
+                                });
+                            }
+                        }),
+                    )
+                    .child(line().left(third(1.)).top_0().bottom_0().w(px(1.)))
+                    .child(line().left(third(2.)).top_0().bottom_0().w(px(1.)))
+                    .child(line().top(third(1.)).left_0().right_0().h(px(1.)))
+                    .child(line().top(third(2.)).left_0().right_0().h(px(1.)))
                     .child(
                         div()
+                            .absolute()
+                            .bottom(px(10.))
+                            .left_0()
+                            .w_full()
                             .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(2.))
-                            .p(px(3.))
-                            .rounded(px(11.))
-                            .bg(sunk(&th, 0.35))
-                            .border_1()
-                            .border_color(th.field_border)
-                            .child(
-                                tool(&th, "ed-crop-out", 28., 8., "zoom_out", 15., true)
-                                    .tooltip(hint(&th, "Alejar el encuadre"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        zoom(this, -1);
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                mono(format!("{}%", (framing.zoom * 100.).round()), 12., th.text)
-                                    .w(px(44.))
-                                    .text_center(),
-                            )
-                            .child(
-                                tool(&th, "ed-crop-in", 28., 8., "zoom_in", 15., true)
-                                    .tooltip(hint(&th, "Acercar el encuadre"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        zoom(this, 1);
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(
-                        ghost(&th, "ed-center", 34., 11.)
-                            .px(px(12.))
-                            .child("Centrar")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(open) = &mut this.open {
-                                    open.framing.pan = (0.5, 0.5);
-                                }
-                                cx.notify();
-                            })),
-                    );
-            } else if framing.fit == Fit::Whole {
-                let mut bars = Segments::new(
-                    "ed-bars",
-                    vec!["Negro".into(), "Desenfocado".into()],
-                    usize::from(framing.bars == Bars::Blur),
-                );
-                bars.height = 28.;
-                row = row.child(
-                    self.segments(bars, cx, |this, i, _| {
-                        if let Some(open) = &mut this.open {
-                            open.framing.bars = if i == 0 { Bars::Black } else { Bars::Blur };
-                        }
-                    })
-                    .w(px(210.)),
-                );
-            }
-        }
-        row.child(div().flex_1())
-            .child(mono(format!("Salida {dims}"), 12., th.muted).whitespace_nowrap())
-    }
-
-    fn ratio_menu(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let th = self.th;
-        let rows: Vec<_> = self
-            .open
-            .iter()
-            .flat_map(|open| {
-                (0..RATIOS.len()).map(move |i| {
-                    let on = open.framing.ratio == i;
-                    let (w, h) = ratio_size(open, i);
-                    let name = ratio_name(open, i);
-                    let suffix = if i == 0 && name != "Original" {
-                        " (original)"
-                    } else {
-                        ""
-                    };
-                    (
-                        i,
-                        on,
-                        shape(&th, w, h, 26., on),
-                        ratio_key(open, i),
-                        format!("· {name}{suffix}"),
-                    )
-                })
-            })
-            .map(|(i, on, drawn, key, name)| {
-                menu_item(&th, ("ed-ratio-item", i))
-                    .px(px(10.))
-                    .py(px(9.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
                             .justify_center()
-                            .w(px(34.))
-                            .h(px(34.))
-                            .child(drawn),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .gap(px(2.))
                             .child(
                                 div()
-                                    .flex()
-                                    .gap(px(5.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(mono(key, 13., th.text))
-                                    .child(name),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(th.muted)
-                                    .child(RATIOS[i].usage),
+                                    .px(px(9.))
+                                    .py(px(4.))
+                                    .rounded(px(8.))
+                                    .bg(hexa(0x040404, 0.8))
+                                    .text_size(px(11.))
+                                    .text_color(hex(0xE2E2DE))
+                                    .whitespace_nowrap()
+                                    .child(format!(
+                                        "{} · arrastra para encuadrar",
+                                        RATIOS[open.framing.ratio].key
+                                    )),
                             ),
-                    )
-                    .when(on, |d| d.child(icon("check", 16., th.accent)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(open) = &mut this.open {
-                            open.framing.pick(i);
-                        }
-                        this.menu = None;
-                        cx.notify();
-                    }))
-            })
-            .collect();
-        popup(&th, 340.)
-            .id("ed-ratio-menu")
-            .top(px(42.))
-            .left_0()
-            .p(px(6.))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss(Menu::Ratio, cx)))
-            .children(rows)
+                    ),
+            ),
+        )
     }
 
     fn controls(&mut self, cx: &mut Context<Self>) -> Div {
@@ -557,20 +530,38 @@ impl Editor {
         let Some(open) = &self.open else { return div() };
         let (a, b) = open.doc.edit.span();
         let t = model::clock(open.doc.t);
-        let dur = model::clock(open.doc.duration());
+        let dur = model::clock(open.doc.edit.total());
         let (now, total) = (open.doc.t, open.doc.duration().max(0.001));
-        let mut speed = Segments::new(
-            "ed-speed",
-            SPEEDS.iter().map(|s| s.1.into()).collect(),
-            SPEEDS.iter().position(|s| s.0 == self.speed).unwrap_or(1),
-        );
-        speed.height = 28.;
-        speed.mono = true;
-        speed.text = 11.;
-        let speed = self
-            .segments(speed, cx, |this, i, _| this.speed = SPEEDS[i].0)
-            .flex_none()
-            .w(px(140.));
+        let (rw, rh) = ratio_size(open, open.framing.ratio);
+        let ratio = (!self.fullscreen).then(|| {
+            ghost(&th, "ed-ratio", 34., 11.)
+                .px(px(12.))
+                .child(shape(&th, rw, rh, 14., false))
+                .child(
+                    mono(ratio_key(open, open.framing.ratio), 12., th.text)
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .tooltip(hint(&th, "Proporción del video"))
+                .on_click(cx.listener(|this, _, _, cx| this.select(Sel::None, cx)))
+        });
+        // Con poco ancho quedan los controles que no tienen otra forma de usarse.
+        let roomy = self.stage_area.get().size.width > px(760.);
+        // Solo cambia cómo se mira, no lo que se exporta.
+        let at = SPEEDS.iter().position(|s| s.0 == self.speed).unwrap_or(1);
+        let speed = toggle(&th, "ed-speed", self.speed != 1.)
+            .px(px(0.))
+            .w(px(50.))
+            .font_family(theme::mono())
+            .text_size(px(11.))
+            .tooltip(hint(
+                &th,
+                "Velocidad de la vista previa · no cambia el video",
+            ))
+            .child(SPEEDS[at].1)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.speed = SPEEDS[(at + 1) % SPEEDS.len()].0;
+                cx.notify();
+            }));
         let time = match &self.time_field {
             Some(field) => div()
                 .flex()
@@ -613,6 +604,11 @@ impl Editor {
             ("mute", "Activar sonido de la vista previa")
         };
         let looping = self.looping;
+        let repeat = if looping {
+            "Repetir: activado"
+        } else {
+            "Repetir: desactivado"
+        };
         // A pantalla completa no se ve la línea de tiempo: esta barra permite moverse
         // por el clip sin salir.
         let seek = self.fullscreen.then(|| {
@@ -697,14 +693,14 @@ impl Editor {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(4.))
                     .child(
-                        button("ed-to-in", "to_in", "Ir al inicio del rango")
+                        button("ed-to-in", "to_in", "Ir al inicio (Inicio)")
                             .on_click(cx.listener(move |this, _, _, cx| this.seek(a, cx))),
                     )
                     .child(
-                        button("ed-prev", "frame_prev", "Fotograma anterior")
-                            .on_click(cx.listener(|this, _, _, cx| this.step(0., -1., cx))),
+                        button("ed-prev", "back5", "5 s atrás (J)")
+                            .on_click(cx.listener(|this, _, _, cx| this.step(-5., 0., cx))),
                     )
                     .child(
                         div()
@@ -727,11 +723,11 @@ impl Editor {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx))),
                     )
                     .child(
-                        button("ed-next", "frame_next", "Fotograma siguiente")
-                            .on_click(cx.listener(|this, _, _, cx| this.step(0., 1., cx))),
+                        button("ed-next", "ahead5", "5 s adelante (L)")
+                            .on_click(cx.listener(|this, _, _, cx| this.step(5., 0., cx))),
                     )
                     .child(
-                        button("ed-to-out", "to_out", "Ir al final del rango")
+                        button("ed-to-out", "to_out", "Ir al final (Fin)")
                             .on_click(cx.listener(move |this, _, _, cx| this.seek(b, cx))),
                     ),
             )
@@ -742,13 +738,18 @@ impl Editor {
                     .items_center()
                     .justify_end()
                     .gap(px(6.))
-                    .child(speed)
-                    .child(
-                        button("ed-camera", "camera", "Guardar fotograma como imagen (P)")
-                            .on_click(cx.listener(|this, _, _, _| this.save_frame())),
-                    )
+                    .children(ratio)
+                    .when(roomy, |d| {
+                        d.child(speed).child(
+                            button("ed-camera", "camera", "Guardar fotograma como imagen (P)")
+                                .on_click(cx.listener(|this, _, _, _| this.save_frame())),
+                        )
+                    })
                     .child(
                         toggle(&th, "ed-loop", looping)
+                            .px(px(0.))
+                            .w(px(34.))
+                            .tooltip(hint(&th, repeat))
                             .child(icon(
                                 "loop",
                                 16.,
@@ -758,7 +759,6 @@ impl Editor {
                                     th.secondary
                                 },
                             ))
-                            .child("Repetir")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.looping = !this.looping;
                                 cx.notify();

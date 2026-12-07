@@ -5,7 +5,7 @@
 
 pub const MIN_FRAGMENT: f64 = 0.5;
 const SPLIT_MARGIN: f64 = 0.2;
-const EPS: f64 = 0.01;
+pub(super) const EPS: f64 = 0.01;
 const HISTORY: usize = 50;
 pub const ZOOMS: [f64; 4] = [1., 2., 4., 8.];
 /// Velocidades de un fragmento: cuánto del clip pasa por cada segundo del video.
@@ -155,6 +155,12 @@ pub struct Edit {
     /// Al cambiar la velocidad, las voces conservan su tono.
     #[serde(default = "yes")]
     pub pitch: bool,
+    #[serde(default)]
+    pub texts: Vec<super::items::Text>,
+    #[serde(default)]
+    pub zooms: Vec<super::items::Zoom>,
+    #[serde(default)]
+    pub markers: Vec<f64>,
 }
 
 impl Edit {
@@ -165,35 +171,49 @@ impl Edit {
             fade_in: 0.,
             fade_out: 0.,
             pitch: true,
+            texts: Vec::new(),
+            zooms: Vec::new(),
+            markers: Vec::new(),
         }
     }
 
-    /// Las pistas grabadas junto con el video de un fragmento.
-    fn sound_of(&self, i: usize) -> impl Iterator<Item = &Track> {
+    /// Corta el video en `t` y también el audio grabado con ese fragmento.
+    pub(super) fn cut_video(&mut self, i: usize, t: f64) {
         let media = self.video[i].media;
+        cut_at(&mut self.video, t);
+        for track in &mut self.tracks {
+            if track.origin.as_ref().map(|o| o.media) == media {
+                cut_at(&mut track.segs, t);
+            }
+        }
+    }
+
+    /// Las pistas que suenan en un fragmento y se grabaron junto con su video.
+    pub fn sound_of(&self, i: usize) -> Vec<usize> {
+        let video = self.video[i];
         self.tracks
             .iter()
-            .filter(move |track| track.origin.as_ref().map(|o| o.media) == media)
+            .enumerate()
+            .filter(|(_, track)| track.origin.as_ref().map(|o| o.media) == video.media)
+            .filter(|(_, track)| Self::heard(track, &video).next().is_some())
+            .map(|(n, _)| n)
+            .collect()
     }
 
-    /// El audio del tramo está silenciado.
-    pub fn muted(&self, i: usize) -> bool {
-        let (a, b) = (self.video[i].at, self.video[i].until());
-        let mut found = self
-            .sound_of(i)
-            .flat_map(|track| &track.segs)
-            .filter(|seg| seg.at < b - EPS && seg.until() > a + EPS)
-            .peekable();
-        found.peek().is_some() && found.all(|seg| seg.mute)
+    fn heard<'a>(track: &'a Track, video: &Seg) -> impl Iterator<Item = &'a Seg> {
+        let (a, b) = (video.at, video.until());
+        let inside = move |seg: &&Seg| seg.at < b - EPS && seg.until() > a + EPS;
+        track.segs.iter().filter(inside)
     }
 
-    pub fn has_sound(&self, i: usize) -> bool {
-        self.sound_of(i).next().is_some()
+    /// La pista está silenciada en ese fragmento.
+    pub fn muted(&self, i: usize, track: usize) -> bool {
+        Self::heard(&self.tracks[track], &self.video[i]).all(|seg| seg.mute)
     }
 
     /// Cambia la velocidad de un fragmento de video. Su audio se estira igual y todo lo
     /// que viene después se corre; la música importada se queda en su sitio.
-    fn set_speed(&mut self, i: usize, speed: f64) {
+    pub(super) fn set_speed(&mut self, i: usize, speed: f64) {
         let old = self.video[i];
         let (a, b) = (old.at, old.until());
         self.video[i].speed = speed;
@@ -228,21 +248,25 @@ impl Edit {
                 }
             }
         }
+        self.retime(|t| {
+            if t < a {
+                t
+            } else if t < b {
+                a + (t - a) * k
+            } else {
+                t + delta
+            }
+        });
     }
 
-    fn set_muted(&mut self, i: usize, mute: bool) {
-        let video = self.video[i];
-        let (a, b) = (video.at, video.until());
-        for track in &mut self.tracks {
-            if track.origin.as_ref().map(|o| o.media) != video.media {
-                continue;
-            }
-            cut_at(&mut track.segs, a);
-            cut_at(&mut track.segs, b);
-            for seg in &mut track.segs {
-                if seg.at >= a - EPS && seg.until() <= b + EPS {
-                    seg.mute = mute;
-                }
+    fn set_muted(&mut self, i: usize, track: usize, mute: bool) {
+        let (a, b) = (self.video[i].at, self.video[i].until());
+        let segs = &mut self.tracks[track].segs;
+        cut_at(segs, a);
+        cut_at(segs, b);
+        for seg in segs {
+            if seg.at >= a - EPS && seg.until() <= b + EPS {
+                seg.mute = mute;
             }
         }
     }
@@ -298,14 +322,19 @@ pub enum Lane {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sel {
+    /// Nada: el panel muestra el proyecto.
+    None,
     Fragment(Lane, usize),
     Gap(Lane, usize),
+    Text(usize),
+    Zoom(usize),
 }
 
 impl Sel {
     pub fn lane(self) -> Lane {
         match self {
             Sel::Fragment(lane, _) | Sel::Gap(lane, _) => lane,
+            Sel::None | Sel::Text(_) | Sel::Zoom(_) => Lane::Video,
         }
     }
 }
@@ -331,7 +360,6 @@ pub struct Doc {
     pub t: f64,
     pub snap: bool,
     pub zoom: f64,
-    pub markers: Vec<f64>,
 }
 
 impl Doc {
@@ -350,7 +378,6 @@ impl Doc {
             t: 0.,
             snap: true,
             zoom: 1.,
-            markers: Vec::new(),
         }
     }
 
@@ -368,17 +395,21 @@ impl Doc {
         }
     }
 
+    /// Dónde termina lo último que hay en la línea de tiempo.
     pub fn duration(&self) -> f64 {
         self.edit
             .tracks
             .iter()
             .filter_map(|track| track.segs.last())
-            .fold(self.dur.max(self.edit.span().1), |end, seg| {
-                end.max(seg.until())
-            })
+            .fold(self.edit.span().1, |end, seg| end.max(seg.until()))
     }
 
-    fn source_duration(&self, media: Option<usize>) -> f64 {
+    /// Lo que abarca la línea de tiempo, con un poco de sitio libre al final.
+    pub fn extent(&self) -> f64 {
+        self.duration() * 1.04 + 0.6
+    }
+
+    pub(super) fn source_duration(&self, media: Option<usize>) -> f64 {
         media
             .and_then(|id| self.durations.get(&id).copied())
             .unwrap_or(self.dur)
@@ -426,7 +457,12 @@ impl Doc {
     // ---------- changes not exported yet ----------
 
     pub fn dirty(&self) -> bool {
-        self.edit != self.clean
+        // Los marcadores no salen en el video.
+        let bare = |edit: &Edit| Edit {
+            markers: Vec::new(),
+            ..edit.clone()
+        };
+        self.edit != self.clean && bare(&self.edit) != bare(&self.clean)
     }
 
     pub fn mark_exported(&mut self, edit: &Edit) {
@@ -440,6 +476,14 @@ impl Doc {
         let fragments = self.edit.video.len();
         let a = self.edit.video[0].at;
         let b = self.edit.span().1;
+        for (n, one, many) in [
+            (self.edit.texts.len(), "texto", "textos"),
+            (self.edit.zooms.len(), "zoom", "zooms"),
+        ] {
+            if n > 0 {
+                out.push(format!("{n} {}", if n == 1 { one } else { many }));
+            }
+        }
         let changed = self.edit.video.iter().filter(|seg| seg.speed != 1.).count();
         match changed {
             0 => {}
@@ -535,6 +579,16 @@ impl Doc {
     }
 
     fn clamp_selection(&mut self) {
+        match self.sel {
+            Sel::None => return,
+            Sel::Text(i) if i < self.edit.texts.len() => return,
+            Sel::Zoom(i) if i < self.edit.zooms.len() => return,
+            Sel::Text(_) | Sel::Zoom(_) => {
+                self.sel = Sel::None;
+                return;
+            }
+            _ => {}
+        }
         let lane = self.sel.lane();
         if matches!(lane, Lane::Audio(i) if i >= self.edit.tracks.len()) {
             self.sel = Sel::Fragment(Lane::Video, 0);
@@ -547,6 +601,7 @@ impl Doc {
                 n => Sel::Gap(lane, i.min(n - 1)),
             },
             Sel::Fragment(_, i) => Sel::Fragment(lane, i.min(segs.len().saturating_sub(1))),
+            other => other,
         };
     }
 
@@ -570,16 +625,28 @@ impl Doc {
         self.clamp_selection();
     }
 
-    pub fn set_muted(&mut self, i: usize, mute: bool) {
-        if i < self.edit.video.len() {
-            self.change(|edit| edit.set_muted(i, mute));
+    pub fn set_muted(&mut self, i: usize, track: usize, mute: bool) {
+        if i < self.edit.video.len() && track < self.edit.tracks.len() {
+            self.change(|edit| edit.set_muted(i, track, mute));
         }
     }
 
     // ---------- cuts ----------
 
     fn edges(&self, except: Option<(Lane, usize)>) -> Vec<f64> {
-        let mut out = vec![self.t];
+        let mut out = vec![0., self.t];
+        out.extend(&self.edit.markers);
+        // Lo que se está arrastrando no se pega a sí mismo.
+        for (i, text) in self.edit.texts.iter().enumerate() {
+            if self.sel != Sel::Text(i) {
+                out.extend([text.at, text.until()]);
+            }
+        }
+        for (i, zoom) in self.edit.zooms.iter().enumerate() {
+            if self.sel != Sel::Zoom(i) {
+                out.extend([zoom.at, zoom.until()]);
+            }
+        }
         for lane in self.lanes() {
             for (i, seg) in self.edit.segs(lane).iter().enumerate() {
                 if except != Some((lane, i)) {
@@ -595,7 +662,7 @@ impl Doc {
         if !self.snap {
             return (v, None);
         }
-        let tolerance = self.duration() / self.zoom * 0.008;
+        let tolerance = self.extent() / self.zoom * 0.008;
         let best = self
             .edges(except)
             .into_iter()
@@ -669,17 +736,37 @@ impl Doc {
 
     /// The last video fragment can't be removed.
     pub fn cant_remove(&self) -> bool {
-        matches!(self.sel, Sel::Fragment(Lane::Video, _)) && self.edit.video.len() <= 1
+        match self.sel {
+            Sel::None => true,
+            Sel::Fragment(Lane::Video, _) => self.edit.video.len() <= 1,
+            _ => false,
+        }
     }
 
     /// "Quitar" / "Cerrar hueco" on the selection.
     pub fn remove_selected(&mut self) {
         let (lane, i) = match self.sel {
+            Sel::None => return,
+            Sel::Text(i) | Sel::Zoom(i) => {
+                let text = matches!(self.sel, Sel::Text(_));
+                self.change(|edit| {
+                    if text && i < edit.texts.len() {
+                        edit.texts.remove(i);
+                    } else if !text && i < edit.zooms.len() {
+                        edit.zooms.remove(i);
+                    }
+                });
+                self.sel = Sel::None;
+                return;
+            }
             Sel::Gap(lane, i) => return self.close_gap(lane, i),
             Sel::Fragment(lane, i) => (lane, i),
         };
         if self.cant_remove() || i >= self.edit.segs(lane).len() {
             return;
+        }
+        if lane == Lane::Video {
+            return self.remove_video(i);
         }
         self.change(|edit| {
             edit.segs_mut(lane).remove(i);
@@ -738,9 +825,17 @@ impl Doc {
     /// One whole edge change as a single undo step (I, O, "Marcar", arrow keys).
     pub fn mark_edge(&mut self, lane: Lane, i: usize, side: Side, v: f64) {
         let mut next = self.clone();
-        next.set_edge(lane, i, side, v);
+        if lane == Lane::Video {
+            next.trim(&self.edit, i, side, v);
+        } else {
+            next.set_edge(lane, i, side, v);
+        }
         let edit = next.edit;
+        let start = (lane == Lane::Video && side == Side::In).then(|| self.edit.video[i].at);
         self.change(|current| *current = edit);
+        if let Some(start) = start {
+            self.t = start;
+        }
     }
 
     pub fn reset_lane(&mut self, lane: Lane) {
@@ -805,19 +900,27 @@ impl Doc {
     }
 
     pub fn toggle_marker(&mut self) {
-        if let Some(i) = self.markers.iter().position(|m| (m - self.t).abs() < 0.25) {
-            self.markers.remove(i);
-        } else {
-            self.markers.push(self.t);
-            self.markers.sort_by(f64::total_cmp);
-        }
+        let t = self.t;
+        self.change(|edit| {
+            if let Some(i) = edit.markers.iter().position(|m| (m - t).abs() < 0.25) {
+                edit.markers.remove(i);
+            } else {
+                edit.markers.push(t);
+                edit.markers.sort_by(f64::total_cmp);
+            }
+        });
     }
 
     pub fn jump_marker(&mut self, forward: bool) -> bool {
         let found = if forward {
-            self.markers.iter().copied().find(|m| *m > self.t + 0.05)
+            self.edit
+                .markers
+                .iter()
+                .copied()
+                .find(|m| *m > self.t + 0.05)
         } else {
-            self.markers
+            self.edit
+                .markers
                 .iter()
                 .copied()
                 .rev()
@@ -844,7 +947,7 @@ fn stepped(list: &[f64], now: f64, closer: bool) -> f64 {
 }
 
 /// Corta la pista en `t` si cae dentro de un fragmento, sin mover nada.
-fn cut_at(segs: &mut Vec<Seg>, t: f64) {
+pub(super) fn cut_at(segs: &mut Vec<Seg>, t: f64) {
     if let Some(i) = segs
         .iter()
         .position(|g| t > g.at + EPS && t < g.until() - EPS)
@@ -1281,14 +1384,16 @@ mod tests {
         assert_eq!(d.edit.tracks[0].segs.len(), 3);
         near(d.edit.tracks[0].segs[2].at, 45.);
         near(d.edit.tracks[0].segs[2].source(45.), 50.);
-        assert!(!d.edit.muted(1));
-        d.set_muted(1, true);
-        assert!(d.edit.muted(1) && !d.edit.muted(0) && !d.edit.muted(2));
+        assert!(!d.edit.muted(1, 0));
+        d.set_muted(1, 0, true);
+        assert!(d.edit.muted(1, 0) && !d.edit.muted(0, 0) && !d.edit.muted(2, 0));
+        // Las demás pistas siguen sonando en ese tramo.
+        assert!(!d.edit.muted(1, 1));
         let track = &d.edit.tracks[0];
         assert_eq!(track.gain(&track.segs[1], 42.), 0.);
         assert_eq!(track.gain(&track.segs[0], 10.), 1.);
-        d.set_muted(1, false);
-        assert!(!d.edit.muted(1));
+        d.set_muted(1, 0, false);
+        assert!(!d.edit.muted(1, 0));
         assert_eq!(d.changes()[0], "Velocidad cambiada en 1 fragmento");
     }
 
@@ -1313,27 +1418,26 @@ mod tests {
     #[test]
     fn cortar_quitar_y_cerrar_hueco_solo_mueven_su_pista() {
         let mut d = doc();
-        assert!(d.split_at(Lane::Video, 40.));
-        assert_eq!(d.sel, Sel::Fragment(Lane::Video, 1));
-        assert!(d.split_at(Lane::Video, 60.));
-        d.sel = Sel::Fragment(Lane::Video, 1);
+        let lane = Lane::Audio(0);
+        assert!(d.split_at(lane, 40.));
+        assert_eq!(d.sel, Sel::Fragment(lane, 1));
+        assert!(d.split_at(lane, 60.));
+        d.sel = Sel::Fragment(lane, 1);
         d.remove_selected();
         let hole = Gap {
             a: 40.,
             b: 60.,
             next: 1,
         };
-        assert_eq!(gaps(&d.edit.video), [hole]);
-        assert_eq!(d.edit.span(), (0., 120.));
-        let audio = d.edit.tracks.clone();
-        d.sel = Sel::Gap(Lane::Video, 0);
+        assert_eq!(gaps(d.edit.segs(lane)), [hole]);
+        let others = (d.edit.video.clone(), d.edit.tracks[1..].to_vec());
+        d.sel = Sel::Gap(lane, 0);
         d.remove_selected();
-        assert!(gaps(&d.edit.video).is_empty());
-        assert_eq!(d.edit.span(), (0., 100.));
-        assert_eq!(d.edit.tracks, audio);
-        assert_eq!(d.sel, Sel::Fragment(Lane::Video, 1));
-        // The joined fragment shows the source it had before moving.
-        near(d.edit.video[1].source(40.), 60.);
+        assert!(gaps(d.edit.segs(lane)).is_empty());
+        assert_eq!((d.edit.video.clone(), d.edit.tracks[1..].to_vec()), others);
+        assert_eq!(d.sel, Sel::Fragment(lane, 1));
+        // The joined fragment plays the source it had before moving.
+        near(d.edit.segs(lane)[1].source(40.), 60.);
     }
 
     #[test]
@@ -1441,19 +1545,16 @@ mod tests {
         let mut d = doc();
         d.t = 20.;
         d.mark_edge(Lane::Video, 0, Side::In, 20.);
+        // El video empieza en el corte y el cabezal sigue sobre la misma imagen.
+        assert_eq!(d.edit.span(), (0., 100.));
+        near(d.t, 0.);
         d.t = 60.;
         d.mark_edge(Lane::Video, 0, Side::Out, 60.);
         assert_eq!(d.edit.span(), (0., 60.));
-        assert_eq!(
-            gaps(&d.edit.video),
-            [Gap {
-                a: 0.,
-                b: 20.,
-                next: 0
-            }]
-        );
+        near(d.edit.video[0].start, 20.);
+        near(d.edit.video[0].end, 80.);
         d.undo();
-        assert_eq!(d.edit.span(), (0., 120.));
+        assert_eq!(d.edit.span(), (0., 100.));
         d.undo();
         assert!(!d.dirty() && !d.can_undo());
     }
@@ -1491,7 +1592,7 @@ mod tests {
             d.t = t;
             d.toggle_marker();
         }
-        assert_eq!(d.markers, [10., 30., 50.]);
+        assert_eq!(d.edit.markers, [10., 30., 50.]);
         assert!(d.jump_marker(true));
         near(d.t, 50.);
         assert!(!d.jump_marker(true));
@@ -1499,7 +1600,7 @@ mod tests {
         near(d.t, 30.);
         d.t = 30.2;
         d.toggle_marker();
-        assert_eq!(d.markers, [10., 50.]);
+        assert_eq!(d.edit.markers, [10., 50.]);
     }
 
     #[test]

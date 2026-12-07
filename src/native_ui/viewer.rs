@@ -296,6 +296,7 @@ impl Viewer {
                     time: (i as f64 + 0.5) / STRIP as f64 * self.dur(),
                     view: View::on_canvas(&Framing::default(), (r.w, r.h), STRIP_SIZE),
                     size: STRIP_SIZE,
+                    texts: Vec::new(),
                 })
                 .collect();
             self.thumbs.want(shots);
@@ -373,6 +374,7 @@ impl Viewer {
             time: self.t.min(last).max(0.),
             view: View::on_canvas(&Framing::default(), (r.w, r.h), size),
             size,
+            texts: Vec::new(),
         })
     }
 

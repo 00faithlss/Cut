@@ -3,6 +3,7 @@ mod dialogs;
 pub(crate) mod field;
 mod header;
 mod inspector;
+mod panels;
 mod parts;
 mod preview;
 mod smooth;
@@ -27,7 +28,7 @@ use super::{
 use crate::{
     editor::{
         clip::{self, Clip, Kind},
-        export,
+        export, items,
         job::{self, Event},
         model::{self, Doc, Edit, Framing, Lane, Preset, Sel, Settings, Side},
         player::{Play, Screen, Shot, Sound, Thumbs},
@@ -75,11 +76,11 @@ pub fn run(light: bool, directory: PathBuf, initial: Option<PathBuf>) -> Result<
                 }
             })
             .detach();
-            let bounds = Bounds::centered(None, size(px(1600.), px(900.)), cx);
+            let bounds = Bounds::centered(None, size(px(1600.), px(960.)), cx);
             let opened = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(1050.), px(720.))),
+                    window_min_size: Some(size(px(1120.), px(800.))),
                     titlebar: Some(TitlebarOptions {
                         title: Some("Cut Editor".into()),
                         appears_transparent: true,
@@ -210,7 +211,6 @@ pub(super) enum Tool {
 pub(super) enum Menu {
     Clips,
     Keys,
-    Ratio,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -224,6 +224,17 @@ pub(super) enum Drag {
     Crop {
         from: Point<Pixels>,
         pan: (f64, f64),
+    },
+    /// Un texto o un zoom a lo largo de su pista: dónde se tomó y dónde estaba.
+    Item {
+        from: f64,
+        span: (f64, f64),
+    },
+    ItemEdge(Side),
+    /// Un texto o el recuadro del zoom sobre la imagen.
+    Place {
+        from: Point<Pixels>,
+        center: (f64, f64),
     },
 }
 
@@ -244,6 +255,15 @@ pub(super) enum Status {
     Ready,
     Exporting(f64),
     Done { name: String, details: String },
+}
+
+/// Lo que agrega la columna izquierda en el cabezal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Add {
+    Text,
+    Zoom,
+    Slow,
+    Marker,
 }
 
 pub(super) struct Context2 {
@@ -286,11 +306,17 @@ pub(super) struct Editor {
     menu: Option<Menu>,
     ctx: Option<Context2>,
     drag: Option<Drag>,
-    tip: Option<usize>,
+    /// Lo que abarcaba la línea de tiempo al empezar a arrastrar: así no cambia de escala
+    /// bajo el mouse.
+    held: Option<f64>,
+    mouse: Point<Pixels>,
     frame_saved: Option<Instant>,
     fullscreen: bool,
     time_field: Option<Entity<Field>>,
     name_field: Entity<Field>,
+    text_field: Entity<Field>,
+    /// El texto recién agregado espera que se escriba en él.
+    write: bool,
     export_open: bool,
     status: Status,
     cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -309,6 +335,8 @@ pub(super) struct Editor {
     plan: Option<Play>,
     asked: Option<Shot>,
     shown: Option<(Shot, Arc<RenderImage>)>,
+    /// Dónde quedó cada texto de la imagen a la vista.
+    boxes: Vec<(f64, f64, f64, f64)>,
     strip: HashMap<(Option<usize>, u64), Option<Arc<RenderImage>>>,
     strip_order: Vec<(Option<usize>, u64)>,
     strip_wanted: Vec<(Option<usize>, u64)>,
@@ -377,6 +405,14 @@ impl Editor {
             }
         })
         .detach();
+        let text_field = cx.new(|cx| {
+            let mut field = Field::new(String::new(), cx);
+            field.light = light;
+            field.limit = items::MAX_TEXT;
+            field
+        });
+        cx.observe(&text_field, |this, _, cx| this.typed(cx))
+            .detach();
         Self {
             _presence: presence,
             hwnd,
@@ -401,11 +437,14 @@ impl Editor {
             menu: None,
             ctx: None,
             drag: None,
-            tip: Some(0),
+            held: None,
+            mouse: Point::default(),
             frame_saved: None,
             fullscreen: false,
             time_field: None,
             name_field: cx.new(|cx| Field::new(String::new(), cx)),
+            text_field,
+            write: false,
             export_open: false,
             status: Status::Ready,
             cancel: None,
@@ -427,6 +466,7 @@ impl Editor {
             plan: None,
             asked: None,
             shown: None,
+            boxes: Vec::new(),
             strip: HashMap::new(),
             strip_order: Vec::new(),
             strip_wanted: Vec::new(),
@@ -607,6 +647,7 @@ impl Editor {
             }
             redraw = true;
         }
+        redraw |= self.stretch(dt);
         self.request_picture();
         self.sync_sound();
         if redraw {
@@ -668,12 +709,15 @@ impl Editor {
                 }
             }
             Event::Shown(shot, image) => match image {
-                Ok(image) => {
+                Ok(mut image) => {
+                    let boxes = std::mem::take(&mut image.boxes);
                     if self.open.is_some()
                         && let Some(image) = images(image)
-                        && let Some((_, old)) = self.shown.replace((shot, image))
                     {
-                        self.trash.push(old);
+                        self.boxes = boxes;
+                        if let Some((_, old)) = self.shown.replace((shot, image)) {
+                            self.trash.push(old);
+                        }
                     }
                 }
                 Err(error) => {
@@ -689,6 +733,7 @@ impl Editor {
                 }
             }
             Event::Exported(result) => self.finish_export(result, cx),
+            Event::Color(color) => self.restyle(cx, |text| text.color = color),
             Event::FrameSaved => self.frame_saved = Some(Instant::now()),
             Event::Error(error) => self.fail(error),
         }
@@ -761,6 +806,11 @@ impl Editor {
             time: seg.source(t).min(last).max(0.),
             view,
             size,
+            texts: if self.adjusting(open) {
+                Vec::new()
+            } else {
+                open.doc.edit.texts_at(t)
+            },
         })
     }
 
@@ -867,11 +917,72 @@ impl Editor {
     }
 
     fn select(&mut self, sel: Sel, cx: &mut Context<Self>) {
-        if let Some(open) = &mut self.open {
+        self.end_gesture();
+        if let Some(open) = &mut self.open
+            && open.doc.sel != sel
+        {
             open.doc.sel = sel;
+            self.reset_scroll(Pane::Side);
         }
         self.ctx = None;
         cx.notify();
+    }
+
+    /// Selecciona un texto o un zoom y lleva el cabezal adentro para que se vea.
+    fn select_item(&mut self, sel: Sel, cx: &mut Context<Self>) {
+        self.select(sel, cx);
+        self.playing = false;
+        if let Some(open) = &mut self.open
+            && let Some((at, len)) = open.doc.item_span(sel)
+            && !(at..at + len).contains(&open.doc.t)
+        {
+            open.doc.t = at + (len / 2.).min(0.6);
+        }
+    }
+
+    fn add(&mut self, kind: Add, cx: &mut Context<Self>) {
+        self.playing = false;
+        self.act(cx, |doc| match kind {
+            Add::Text => doc.add_text(),
+            Add::Zoom => doc.add_zoom(),
+            Add::Slow => doc.add_slow(),
+            Add::Marker => doc.toggle_marker(),
+        });
+        self.write = kind == Add::Text;
+        if kind != Add::Marker {
+            self.reset_scroll(Pane::Side);
+        }
+    }
+
+    /// Lo escrito en el panel pasa al texto; todo lo tecleado seguido se deshace junto.
+    fn typed(&mut self, cx: &mut Context<Self>) {
+        let written = self.text_field.read(cx).text().to_owned();
+        let Some(open) = &mut self.open else { return };
+        let Sel::Text(i) = open.doc.sel else { return };
+        if open.doc.edit.texts.get(i).is_none_or(|t| t.text == written) {
+            return;
+        }
+        if open.gesture.is_none() {
+            open.gesture = Some(open.doc.edit.clone());
+        }
+        open.doc.edit.texts[i].text = written;
+        cx.notify();
+    }
+
+    fn restyle(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut items::Text)) {
+        self.act(cx, |doc| {
+            if let Sel::Text(i) = doc.sel {
+                doc.change(|edit| edit.texts.get_mut(i).map_or((), f));
+            }
+        });
+    }
+
+    fn rezoom(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut items::Zoom)) {
+        self.act(cx, |doc| {
+            if let Sel::Zoom(i) = doc.sel {
+                doc.change(|edit| edit.zooms.get_mut(i).map_or((), f));
+            }
+        });
     }
 
     fn seek(&mut self, t: f64, cx: &mut Context<Self>) {
@@ -890,9 +1001,13 @@ impl Editor {
 
     fn split_here(&mut self, cx: &mut Context<Self>) {
         self.act(cx, |doc| {
-            let (lane, t) = (doc.sel.lane(), doc.t);
-            doc.split_at(lane, t);
+            doc.split_here();
         });
+    }
+
+    fn trim_here(&mut self, side: Side, cx: &mut Context<Self>) {
+        self.playing = false;
+        self.act(cx, |doc| doc.trim_here(side));
     }
 
     fn mark(&mut self, side: Side, cx: &mut Context<Self>) {
@@ -902,13 +1017,6 @@ impl Editor {
                 doc.mark_edge(lane, i, side, t);
             }
         });
-    }
-
-    fn video_index(open: &Open) -> usize {
-        match open.doc.sel {
-            Sel::Fragment(Lane::Video, i) => i.min(open.doc.edit.video.len() - 1),
-            _ => 0,
-        }
     }
 
     fn close_time(&mut self) {
@@ -1076,6 +1184,21 @@ impl Editor {
             }
             return;
         }
+        if self.text_field.read(cx).focused(window) && !self.modal() {
+            if key == "enter" || key == "escape" {
+                self.end_gesture();
+                window.focus(&self.focus);
+                cx.notify();
+            }
+            return;
+        }
+        if self.menu == Some(Menu::Keys) {
+            if key == "escape" || key == "?" {
+                self.menu = None;
+                cx.notify();
+            }
+            return;
+        }
         if key == "escape" && self.confirm.is_some() {
             self.confirm = None;
             cx.notify();
@@ -1091,8 +1214,11 @@ impl Editor {
             return;
         }
         if key == "escape" {
-            self.ctx = None;
-            self.menu = None;
+            // Primero se cierra lo que esté abierto; después se suelta la selección.
+            let busy = self.menu.take().is_some() | self.ctx.take().is_some();
+            if !busy && self.tool == Tool::Select {
+                self.select(Sel::None, cx);
+            }
             self.tool = Tool::Select;
             cx.notify();
             return;
@@ -1119,6 +1245,20 @@ impl Editor {
             return;
         }
         match key {
+            "t" | "z" if !event.is_held => {
+                // La letra del atajo no debe llegar al campo que se abre.
+                cx.stop_propagation();
+                let kind = if key == "t" { Add::Text } else { Add::Zoom };
+                self.add(kind, cx);
+            }
+            "q" => self.trim_here(Side::In, cx),
+            "w" => self.trim_here(Side::Out, cx),
+            "home" => self.seek(0., cx),
+            "end" => {
+                let end = self.open.as_ref().map_or(0., |o| o.doc.edit.span().1);
+                self.seek(end, cx);
+            }
+            "?" => self.menu = Some(Menu::Keys),
             "f" => self.toggle_fullscreen(window, cx),
             "space" | "k" if !event.is_held => self.toggle_play(cx),
             "v" => {
@@ -1162,7 +1302,48 @@ impl Editor {
 
     // ---------- mouse drags ----------
 
+    /// Guarda la escala de la línea de tiempo mientras dure un arrastre.
+    fn hold(&mut self) {
+        self.held = self.open.as_ref().map(|o| o.doc.extent());
+    }
+
+    fn extent(&self) -> f64 {
+        self.held
+            .unwrap_or_else(|| self.open.as_ref().map_or(1., |o| o.doc.extent()))
+    }
+
+    /// Con un borde arrastrado hasta la orilla, la línea de tiempo se aleja para poder
+    /// recuperar más video.
+    fn stretch(&mut self, dt: f64) -> bool {
+        let Some(Drag::Edge(Side::Out)) = self.drag else {
+            return false;
+        };
+        let (Some(held), Some(open)) = (self.held, &self.open) else {
+            return false;
+        };
+        let most = open.doc.duration().max(open.doc.dur) * 4.2;
+        if self.mouse.x < self.view_area.get().right() - px(14.) || held > most {
+            return false;
+        }
+        self.held = Some(held * (1. + dt * 0.7));
+        self.drag_edge(Side::Out);
+        true
+    }
+
+    fn drag_edge(&mut self, side: Side) {
+        let t = self.time_at(self.mouse.x);
+        let Some(open) = &mut self.open else { return };
+        let Sel::Fragment(lane, i) = open.doc.sel else {
+            return;
+        };
+        self.snap_line = match (&open.gesture, lane) {
+            (Some(original), Lane::Video) => open.doc.trim(original, i, side, t),
+            _ => open.doc.set_edge(lane, i, side, t),
+        };
+    }
+
     fn dragging(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        self.mouse = event.position;
         let Some(drag) = self.drag else { return };
         if event.pressed_button != Some(MouseButton::Left) {
             self.drop_drag(cx);
@@ -1170,12 +1351,31 @@ impl Editor {
         }
         let x = event.position.x;
         match drag {
-            Drag::Edge(side) => {
+            Drag::Edge(side) => self.drag_edge(side),
+            Drag::Item { from, span } => {
                 let t = self.time_at(x);
-                if let Some(open) = &mut self.open
-                    && let Sel::Fragment(lane, i) = open.doc.sel
-                {
-                    self.snap_line = open.doc.set_edge(lane, i, side, t);
+                if let Some(open) = &mut self.open {
+                    self.snap_line = open.doc.move_item(open.doc.sel, span, t - from);
+                }
+            }
+            Drag::ItemEdge(side) => {
+                let t = self.time_at(x);
+                if let Some(open) = &mut self.open {
+                    self.snap_line = open.doc.set_item_edge(open.doc.sel, side, t);
+                }
+            }
+            Drag::Place { from, center } => {
+                let area = self.frame_area.get().size;
+                let to = (
+                    center.0 + f64::from((x - from.x) / area.width),
+                    center.1 + f64::from((event.position.y - from.y) / area.height),
+                );
+                if let Some(open) = &mut self.open {
+                    match open.doc.sel {
+                        Sel::Text(i) => open.doc.edit.texts[i].place(to.0, to.1),
+                        Sel::Zoom(i) => open.doc.edit.zooms[i].place(to.0, to.1),
+                        _ => {}
+                    }
                 }
             }
             Drag::Scrub => {
@@ -1214,6 +1414,7 @@ impl Editor {
         if self.drag.take().is_some() {
             self.end_gesture();
             self.snap_line = None;
+            self.held = None;
             cx.notify();
         }
     }
@@ -1252,6 +1453,12 @@ impl Render for Editor {
         {
             self.close_time();
         }
+        if self.write {
+            self.write = false;
+            self.sync_text(cx);
+            self.text_field
+                .update(cx, |field, cx| field.focus_all(window, cx));
+        }
         self.animate_scroll(window);
         let th = self.th;
         let body = div()
@@ -1269,16 +1476,17 @@ impl Render for Editor {
                     .flex()
                     .flex_col()
                     .size_full()
-                    .gap(px(14.))
-                    .p(px(14.))
+                    .gap(px(12.))
+                    .p(px(12.))
                     .child(
                         div()
                             .flex()
                             .flex_1()
                             .min_h(px(0.))
-                            .gap(px(14.))
+                            .gap(px(12.))
+                            .child(self.rail(cx))
                             .child(self.preview(cx))
-                            .child(self.inspector(cx)),
+                            .child(self.inspector(window, cx)),
                     )
                     .child(self.timeline(cx)),
             )
@@ -1310,6 +1518,9 @@ impl Render for Editor {
             }))
             .when(!self.fullscreen, |d| d.child(self.header(cx)))
             .child(body)
+            .when(self.menu == Some(Menu::Keys), |d| {
+                d.child(self.keys_dialog(cx))
+            })
             .when(self.export_open, |d| d.child(self.export_dialog(cx)))
             .when(self.confirm.is_some(), |d| d.child(self.confirm_dialog(cx)))
     }

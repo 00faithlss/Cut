@@ -115,7 +115,7 @@ Las ediciones LTSB 2015/2016, las primeras versiones de Windows 10 y Windows de 
 ## Bandeja, actualizaciones y desinstalación
 
 - **Cerrar la ventana** deja Cut capturando en la bandeja. Desde su menú puedes abrir Cut, pausar o reanudar la captura, guardar un clip, iniciar una grabación o **Salir de Cut**. Si prefieres que la X minimice la ventana, activa **Ajustes → Comportamiento → Minimizar al cerrar**.
-- **Editor.** Abre **Editor** desde la barra lateral para recortar un MP4 en su propia ventana. Puedes agregar más videos y audio, poner un fragmento en cámara lenta o acelerarlo, revisar el montaje a pantalla completa y exportar mientras Cut sigue capturando.
+- **Editor.** Abre **Editor** desde la barra lateral para recortar un MP4 en su propia ventana. Puedes agregar más videos y audio, escribir textos sobre la imagen, acercarla con zoom, poner un fragmento en cámara lenta o acelerarlo, revisar el montaje a pantalla completa y exportar mientras Cut sigue capturando. Pulsa `?` en el Editor para ver sus atajos.
 - **Actualizaciones.** Cut busca versiones nuevas al iniciar y cada seis horas; también puedes buscarlas en **Ajustes → Acerca de**. Cierra Cut Editor antes de instalar. Al aceptar, Cut descarga y verifica el instalador, espera a que terminen los clips pendientes, se actualiza y vuelve a abrirse. Después de cada actualización, **Novedades** te cuenta qué cambió.
 - **Desinstalar.** Usa antes **Salir de Cut** en la bandeja. La desinstalación conserva tus clips y los ajustes del mezclador.
 

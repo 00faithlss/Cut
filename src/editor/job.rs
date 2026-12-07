@@ -12,8 +12,9 @@ use std::{
 };
 
 use windows::Win32::{
-    Foundation::HWND,
+    Foundation::{COLORREF, HWND},
     System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
+    UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW},
 };
 
 use super::{
@@ -45,6 +46,7 @@ pub enum Event {
     Progress(f64),
     Exported(std::result::Result<Exported, String>),
     FrameSaved,
+    Color(u32),
     Error(String),
 }
 
@@ -82,6 +84,28 @@ fn dialog(work: impl FnOnce() + Send + 'static) {
 
 pub fn error(owner: isize, text: String) {
     dialog(move || shell::error(Some(HWND(owner as *mut _)), &text));
+}
+
+/// El selector de colores de Windows; el color va como 0xRRGGBB.
+pub fn color(owner: isize, current: u32, tx: Sender<Event>) {
+    let swap = |c: u32| (c & 0xFF) << 16 | c & 0xFF00 | c >> 16 & 0xFF;
+    dialog(move || {
+        let mut custom = [COLORREF(0xFFFFFF); 16];
+        for (slot, (color, _)) in custom.iter_mut().zip(super::items::COLORS) {
+            *slot = COLORREF(swap(color));
+        }
+        let mut choice = CHOOSECOLORW {
+            lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
+            hwndOwner: HWND(owner as *mut _),
+            rgbResult: COLORREF(swap(current)),
+            lpCustColors: custom.as_mut_ptr(),
+            Flags: CC_FULLOPEN | CC_RGBINIT,
+            ..Default::default()
+        };
+        if unsafe { ChooseColorW(&mut choice) }.as_bool() {
+            let _ = tx.send(Event::Color(swap(choice.rgbResult.0)));
+        }
+    });
 }
 
 pub fn choose(owner: isize, folder: PathBuf, pick: Pick, epoch: u64, tx: Sender<Event>) {

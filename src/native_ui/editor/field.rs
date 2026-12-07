@@ -55,6 +55,8 @@ pub struct Field {
     shift: Pixels,
     selecting: bool,
     pub light: bool,
+    /// Cuántas letras caben.
+    pub limit: usize,
 }
 
 impl Field {
@@ -70,6 +72,7 @@ impl Field {
             shift: px(0.),
             selecting: false,
             light: false,
+            limit: usize::MAX,
         }
     }
 
@@ -121,7 +124,12 @@ impl Field {
     }
 
     fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
-        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+        let kept = self.text.chars().count() - self.text[range.clone()].chars().count();
+        let clean: String = text
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(self.limit.saturating_sub(kept))
+            .collect();
         let end = range.start + clean.len();
         self.text.replace_range(range, &clean);
         self.marked = None;

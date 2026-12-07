@@ -2,8 +2,8 @@
 use windows::{
     Win32::Graphics::{
         Direct3D::{
-            D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_SRV_DIMENSION_TEXTURE2D, Fxc::D3DCompile,
-            ID3DBlob, ID3DInclude,
+            D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
+            D3D_SRV_DIMENSION_TEXTURE2D, Fxc::D3DCompile, ID3DBlob, ID3DInclude,
         },
         Direct3D11::*,
         Dxgi::Common::{
@@ -14,7 +14,9 @@ use windows::{
 };
 
 use super::{
+    items::Text,
     model::{Bars, Fit, Framing},
+    text::{Look, Writer},
     video::{describe, texture},
 };
 use crate::replay::Result;
@@ -24,6 +26,8 @@ use crate::replay::Result;
 pub struct View {
     pub source: (f64, f64, f64, f64),
     pub place: (f64, f64, f64, f64),
+    /// Part of the output that fills the screen: smaller than `WHOLE` with a zoom.
+    pub window: (f64, f64, f64, f64),
     pub blur: bool,
     pub black: f64,
     /// Grey level of the black (the preview's black is a little lighter).
@@ -48,6 +52,7 @@ impl View {
         Self {
             source: WHOLE,
             place: WHOLE,
+            window: WHOLE,
             blur: false,
             black: 0.,
             ground,
@@ -98,6 +103,7 @@ impl View {
 struct Constants {
     source: [f32; 4],
     place: [f32; 4],
+    window: [f32; 4],
     limit: [f32; 4],
     blur: f32,
     black: f32,
@@ -123,6 +129,95 @@ pub struct Compositor {
     /// A tiny copy of the picture, the base of the blurred background.
     soft: Option<(Target, ID3D11ShaderResourceView)>,
     planes: Option<(ID3D11Texture2D, [Option<ID3D11ShaderResourceView>; 2])>,
+    /// Solo existe si el montaje tiene textos.
+    labels: Option<Labels>,
+}
+
+struct Labels {
+    writer: Writer,
+    vertex: ID3D11VertexShader,
+    pixel: ID3D11PixelShader,
+    blend: ID3D11BlendState,
+    known: Vec<(Look, Label)>,
+}
+
+#[derive(Clone)]
+struct Label {
+    size: (u32, u32),
+    halo: u32,
+    view: ID3D11ShaderResourceView,
+}
+
+/// Cuántos textos dibujados se conservan: de sobra para los que están a la vista.
+const KEPT_LABELS: usize = 24;
+
+impl Labels {
+    fn new(device: &ID3D11Device) -> Result<Self> {
+        let (mut vertex, mut pixel, mut blend) = (None, None, None);
+        let mut desc = D3D11_BLEND_DESC::default();
+        desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+            BlendEnable: true.into(),
+            SrcBlend: D3D11_BLEND_ONE,
+            DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
+            BlendOp: D3D11_BLEND_OP_ADD,
+            SrcBlendAlpha: D3D11_BLEND_ONE,
+            DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,
+            BlendOpAlpha: D3D11_BLEND_OP_ADD,
+            RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+        };
+        unsafe {
+            let code = compile(s!("label_vertex"), s!("vs_5_0"))?;
+            device.CreateVertexShader(
+                bytes(&code),
+                None::<&ID3D11ClassLinkage>,
+                Some(&mut vertex),
+            )?;
+            let code = compile(s!("label_pixel"), s!("ps_5_0"))?;
+            device.CreatePixelShader(
+                bytes(&code),
+                None::<&ID3D11ClassLinkage>,
+                Some(&mut pixel),
+            )?;
+            device.CreateBlendState(&desc, Some(&mut blend))?;
+        }
+        Ok(Self {
+            writer: Writer::new()?,
+            vertex: vertex.ok_or("Falta el shader de los textos.")?,
+            pixel: pixel.ok_or("Falta el shader de los textos.")?,
+            blend: blend.ok_or("Falta la mezcla de los textos.")?,
+            known: Vec::new(),
+        })
+    }
+
+    fn get(&mut self, device: &ID3D11Device, look: Look) -> Result<Label> {
+        if let Some((_, label)) = self.known.iter().find(|(known, _)| *known == look) {
+            return Ok(label.clone());
+        }
+        let picture = self.writer.paint(&look)?;
+        let mut desc = describe(picture.width, picture.height, DXGI_FORMAT_B8G8R8A8_UNORM);
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE.0 as u32;
+        let data = D3D11_SUBRESOURCE_DATA {
+            pSysMem: picture.data.as_ptr().cast(),
+            SysMemPitch: picture.width * 4,
+            SysMemSlicePitch: 0,
+        };
+        let (mut texture, mut view) = (None, None);
+        unsafe {
+            device.CreateTexture2D(&desc, Some(&data), Some(&mut texture))?;
+            let texture = texture.ok_or("No se pudo preparar el texto.")?;
+            device.CreateShaderResourceView(&texture, None, Some(&mut view))?;
+        }
+        let label = Label {
+            size: (picture.width, picture.height),
+            halo: picture.halo,
+            view: view.ok_or("No se pudo preparar el texto.")?,
+        };
+        if self.known.len() >= KEPT_LABELS {
+            self.known.remove(0);
+        }
+        self.known.push((look, label.clone()));
+        Ok(label)
+    }
 }
 
 impl Compositor {
@@ -174,6 +269,7 @@ impl Compositor {
                 target: None,
                 soft: None,
                 planes: None,
+                labels: None,
             })
         }
     }
@@ -267,6 +363,90 @@ impl Compositor {
         Ok(target.texture.clone())
     }
 
+    /// Escribe los textos sobre la última imagen y devuelve dónde quedó cada uno, en
+    /// fracciones de la salida.
+    pub fn write(&mut self, texts: &[Text], black: f64) -> Result<Vec<(f64, f64, f64, f64)>> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let target = self.target.as_ref().ok_or("Todavía no hay imagen.")?;
+        let (w, h) = (f64::from(target.size.0), f64::from(target.size.1));
+        if self.labels.is_none() {
+            self.labels = Some(Labels::new(&self.device)?);
+        }
+        let labels = self.labels.as_mut().ok_or("No hay textos.")?;
+        let mut boxes = Vec::with_capacity(texts.len());
+        for text in texts {
+            let label = labels.get(&self.device, Look::new(text, target.size.0))?;
+            let (wide, high) = (f64::from(label.size.0), f64::from(label.size.1));
+            // En píxeles enteros las letras quedan nítidas.
+            let left = (text.x * w - wide / 2.).round();
+            let top = (text.y * h - high / 2.).round();
+            let halo = f64::from(label.halo);
+            boxes.push((
+                (left + halo) / w,
+                (top + halo) / h,
+                (wide - 2. * halo) / w,
+                (high - 2. * halo) / h,
+            ));
+            let constants = Constants {
+                source: [0.; 4],
+                place: [
+                    (left / w) as f32,
+                    (top / h) as f32,
+                    (wide / w) as f32,
+                    (high / h) as f32,
+                ],
+                window: [0.; 4],
+                limit: [0.; 4],
+                blur: 0.,
+                black: black as f32,
+                ground: 0.,
+                taps: 1.,
+            };
+            unsafe {
+                let context = &self.context;
+                Self::begin(
+                    (&self.context, &self.constants, &self.sampler),
+                    target,
+                    &constants,
+                );
+                context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                context.OMSetBlendState(&labels.blend, None, u32::MAX);
+                context.VSSetShader(&labels.vertex, None);
+                context.VSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
+                context.PSSetShader(&labels.pixel, None);
+                context.PSSetShaderResources(0, Some(&[None, None, Some(label.view)]));
+                context.Draw(4, 0);
+                context.PSSetShaderResources(0, Some(&[None, None, None]));
+                context.OMSetBlendState(None, None, u32::MAX);
+                context.OMSetRenderTargets(None, None);
+            }
+        }
+        Ok(boxes)
+    }
+
+    /// Lo común a cada dibujo: dónde, con qué constantes y cómo se muestrea.
+    unsafe fn begin(
+        (context, buffer, sampler): (&ID3D11DeviceContext, &ID3D11Buffer, &ID3D11SamplerState),
+        target: &Target,
+        constants: &Constants,
+    ) {
+        unsafe {
+            context.UpdateSubresource(buffer, 0, None, (&raw const *constants).cast(), 0, 0);
+            context.OMSetRenderTargets(Some(&[Some(target.view.clone())]), None);
+            context.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                Width: target.size.0 as f32,
+                Height: target.size.1 as f32,
+                MaxDepth: 1.,
+                ..Default::default()
+            }]));
+            context.IASetInputLayout(None);
+            context.PSSetConstantBuffers(0, Some(&[Some(buffer.clone())]));
+            context.PSSetSamplers(0, Some(&[Some(sampler.clone())]));
+        }
+    }
+
     fn pass(
         &self,
         target: &Target,
@@ -281,8 +461,23 @@ impl Compositor {
             f64::from(visible.0) / f64::from(coded.0),
             f64::from(visible.1) / f64::from(coded.1),
         );
-        let reduce = (view.source.2 * f64::from(visible.0) / (view.place.2 * f64::from(size.0)))
-            .max(view.source.3 * f64::from(visible.1) / (view.place.3 * f64::from(size.1)));
+        let along = |source: f64, visible: u32, place: f64, window: f64, size: u32| {
+            source * f64::from(visible) * window / (place * f64::from(size))
+        };
+        let reduce = along(
+            view.source.2,
+            visible.0,
+            view.place.2,
+            view.window.2,
+            size.0,
+        )
+        .max(along(
+            view.source.3,
+            visible.1,
+            view.place.3,
+            view.window.3,
+            size.1,
+        ));
         let four = |v: (f64, f64, f64, f64)| [v.0 as f32, v.1 as f32, v.2 as f32, v.3 as f32];
         let constants = Constants {
             source: four((
@@ -292,6 +487,7 @@ impl Compositor {
                 view.source.3 * scale.1,
             )),
             place: four(view.place),
+            window: four(view.window),
             limit: [
                 ((f64::from(visible.0) - 0.5) / f64::from(coded.0)) as f32,
                 ((f64::from(visible.1) - 0.5) / f64::from(coded.1)) as f32,
@@ -305,27 +501,14 @@ impl Compositor {
         };
         unsafe {
             let context = &self.context;
-            context.UpdateSubresource(
-                &self.constants,
-                0,
-                None,
-                (&raw const constants).cast(),
-                0,
-                0,
+            Self::begin(
+                (&self.context, &self.constants, &self.sampler),
+                target,
+                &constants,
             );
-            context.OMSetRenderTargets(Some(&[Some(target.view.clone())]), None);
-            context.RSSetViewports(Some(&[D3D11_VIEWPORT {
-                Width: size.0 as f32,
-                Height: size.1 as f32,
-                MaxDepth: 1.,
-                ..Default::default()
-            }]));
-            context.IASetInputLayout(None);
             context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             context.VSSetShader(&self.vertex, None);
             context.PSSetShader(&self.pixel, None);
-            context.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
-            context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
             context.PSSetShaderResources(0, Some(&[planes[0].clone(), planes[1].clone(), soft]));
             context.Draw(3, 0);
             context.PSSetShaderResources(0, Some(&[None, None, None]));

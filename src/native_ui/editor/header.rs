@@ -5,7 +5,10 @@ use super::super::{
 };
 use super::parts::*;
 use super::{Editor, Leave, Menu, Open};
-use crate::editor::{job::Pick, model};
+use crate::editor::{
+    job::Pick,
+    model::{self, Doc},
+};
 use gpui::{prelude::*, *};
 use std::time::SystemTime;
 use windows::Win32::{
@@ -13,23 +16,47 @@ use windows::Win32::{
     System::{SystemInformation::GetLocalTime, Time::SystemTimeToTzSpecificLocalTime},
 };
 
-const SHORTCUTS: [(&str, &str); 16] = [
-    ("Reproducir o pausar", "Espacio"),
-    ("Seleccionar", "V"),
-    ("Tijeras", "C"),
-    ("Cortar en el cabezal", "S · Ctrl K"),
-    ("Cortar todas las pistas", "Mayús S"),
-    ("Quitar fragmento · cerrar hueco", "Supr"),
-    ("Deshacer · Rehacer", "Ctrl Z · Ctrl Y"),
-    ("Marcar inicio y fin", "I · O"),
-    ("Imán", "N"),
-    ("Marcador · ir al anterior o siguiente", "M · [ ]"),
-    ("Atrás · reproducir · adelante 5 s", "J · K · L"),
-    ("Guardar fotograma", "P"),
-    ("Vista previa en pantalla completa", "F"),
-    ("Acercar · Alejar", "+ · −"),
-    ("Un fotograma · un segundo", "← → · Mayús"),
-    ("Exportar", "Ctrl E"),
+type Keys = &'static [(&'static str, &'static str)];
+
+const SHORTCUTS: [(&str, Keys); 3] = [
+    (
+        "REPRODUCIR",
+        &[
+            ("Reproducir o pausar", "Espacio · K"),
+            ("5 s atrás o adelante", "J · L"),
+            ("Un fotograma", "← →"),
+            ("Un segundo", "Mayús ← →"),
+            ("Inicio o final", "Inicio · Fin"),
+            ("Pantalla completa", "F"),
+            ("Guardar fotograma", "P"),
+        ],
+    ),
+    (
+        "EDITAR",
+        &[
+            ("Dividir en el cabezal", "S"),
+            ("Dividir todas las pistas", "Mayús S"),
+            ("Quitar antes del cabezal", "Q"),
+            ("Quitar después del cabezal", "W"),
+            ("Eliminar lo seleccionado", "Supr"),
+            ("Deshacer o rehacer", "Ctrl Z · Y"),
+            ("Soltar la selección", "Esc"),
+            ("Exportar", "Ctrl E"),
+        ],
+    ),
+    (
+        "LÍNEA DE TIEMPO",
+        &[
+            ("Añadir texto o zoom", "T · Z"),
+            ("Marcador", "M"),
+            ("Ir a otro marcador", "[ · ]"),
+            ("Seleccionar o tijeras", "V · C"),
+            ("Imán", "N"),
+            ("Acercar o alejar", "+ · −"),
+            ("Marcar inicio y fin", "I · O"),
+            ("Ver estos atajos", "?"),
+        ],
+    ),
 ];
 
 /// "Hoy · 21:05", "Ayer · 09:12" or "24-11-2026 · 18:40".
@@ -81,12 +108,40 @@ impl Editor {
             .as_ref()
             .map_or("Elegir un clip".to_owned(), |o| o.clip.file_name());
         let meta = self.open.as_ref().map(|o| {
-            format!(
-                "{}p · {} FPS · {}",
-                o.clip.recorded.short(),
-                o.clip.recorded.fps,
-                &model::clock(o.clip.dur)[..5]
-            )
+            let recorded = o.clip.recorded;
+            format!("{}p · {} FPS", recorded.short(), recorded.fps)
+        });
+        // Lo que se está escribiendo o arrastrando también se puede deshacer.
+        let undo = self
+            .open
+            .as_ref()
+            .is_some_and(|o| o.doc.can_undo() || o.gesture.is_some());
+        let redo = self.open.as_ref().is_some_and(|o| o.doc.can_redo());
+        let total = self
+            .open
+            .as_ref()
+            .map(|o| model::clock(o.doc.edit.total()))
+            .unwrap_or_default();
+        let history = has.then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(2.))
+                .when_some(meta, |d, meta| {
+                    d.child(mono(meta, 11., th.muted).whitespace_nowrap().px(px(12.)))
+                })
+                .child(div().w(px(1.)).h(px(20.)).mr(px(8.)).bg(veil(&th, 0.08)))
+                .child(
+                    tool(&th, "ed-undo", 32., 10., "undo", 17., undo)
+                        .tooltip(hint(&th, "Deshacer (Ctrl+Z)"))
+                        .on_click(cx.listener(|this, _, _, cx| this.act(cx, Doc::undo))),
+                )
+                .child(
+                    tool(&th, "ed-redo", 32., 10., "redo", 17., redo)
+                        .tooltip(hint(&th, "Rehacer (Ctrl+Y)"))
+                        .on_click(cx.listener(|this, _, _, cx| this.act(cx, Doc::redo))),
+                )
         });
         let clips = div()
             .relative()
@@ -113,20 +168,14 @@ impl Editor {
             .when(self.menu == Some(Menu::Clips), |d| {
                 d.child(deferred(self.clip_menu(cx)).with_priority(2))
             });
-        let keys = div()
-            .relative()
-            .flex_none()
-            .child(
-                tool(&th, "ed-keys", 32., 10., "keyboard", 17., true)
-                    .tooltip(hint(&th, "Atajos de teclado"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.menu = (this.menu != Some(Menu::Keys)).then_some(Menu::Keys);
-                        cx.notify();
-                    })),
-            )
-            .when(self.menu == Some(Menu::Keys), |d| {
-                d.child(deferred(self.keys_menu(cx)).with_priority(2))
-            });
+        let keys = has.then(|| {
+            tool(&th, "ed-keys", 32., 10., "keyboard", 17., true)
+                .tooltip(hint(&th, "Atajos de teclado (?)"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.menu = Some(Menu::Keys);
+                    cx.notify();
+                }))
+        });
         let drag = |id: &'static str| {
             div()
                 .id(id)
@@ -175,17 +224,15 @@ impl Editor {
                     .child(div().ml(px(9.)).w(px(1.)).h(px(20.)).bg(veil(&th, 0.08))),
             )
             .child(clips)
+            .children(history)
             .child(
                 drag("ed-drag")
                     .flex()
                     .flex_1()
                     .min_w(px(0.))
                     .items_center()
-                    .gap(px(14.))
+                    .justify_end()
                     .px(px(14.))
-                    .when_some(meta, |d, meta| {
-                        d.child(mono(meta, 11., th.muted).whitespace_nowrap())
-                    })
                     .when(dirty, |d| {
                         d.child(
                             div()
@@ -207,7 +254,7 @@ impl Editor {
                         )
                     }),
             )
-            .child(keys)
+            .children(keys)
             .when(has, |d| {
                 d.child(
                     cta(&th, "ed-export", 32., 10.)
@@ -217,7 +264,8 @@ impl Editor {
                         .text_size(px(13.))
                         .child(icon("upload", 16., th.on_accent))
                         .child("Exportar")
-                        .child(key(&th, "Ctrl E", true))
+                        .child(key(&th, total, true))
+                        .tooltip(hint(&th, "Exportar (Ctrl+E)"))
                         .on_click(cx.listener(|this, _, _, cx| this.open_export(cx))),
                 )
             })
@@ -342,35 +390,61 @@ impl Editor {
             })
     }
 
-    fn keys_menu(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn keys_dialog(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let th = self.th;
-        popup(&th, 320.)
-            .id("ed-keys-menu")
-            .top(px(40.))
-            .right_0()
-            .px(px(16.))
-            .py(px(14.))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss(Menu::Keys, cx)))
-            .child(
-                div()
-                    .mb(px(6.))
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Atajos del editor"),
-            )
-            .children(SHORTCUTS.map(|(label, keys)| {
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .py(px(5.))
-                    .text_size(px(12.))
-                    .text_color(th.secondary)
-                    .child(label)
-                    .child(key(&th, keys, false))
-            }))
+        let close = cx.listener(|this: &mut Self, _: &ClickEvent, _, cx| {
+            this.menu = None;
+            cx.notify();
+        });
+        let groups = SHORTCUTS.map(|(title, keys)| {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .child(
+                    mono(title, 11., th.muted)
+                        .font_weight(FontWeight::MEDIUM)
+                        .pb(px(10.)),
+                )
+                .children(keys.iter().map(|(label, keys)| {
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .py(px(6.))
+                        .text_size(px(13.))
+                        .text_color(pale(&th))
+                        .child(*label)
+                        .child(key(&th, *keys, false))
+                }))
+        });
+        self.scrim("ed-keys-scrim").child(
+            self.sheet(960.)
+                .id("ed-keys-sheet")
+                .p(px(32.))
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(24.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Atajos del editor"),
+                        )
+                        .child(self.close_button("ed-keys-x").on_click(close)),
+                )
+                .child(div().flex().gap(px(32.)).mt(px(26.)).children(groups)),
+        )
     }
 
     /// Close a menu after the click that landed outside, unless it was on its own button.

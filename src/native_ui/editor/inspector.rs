@@ -1,11 +1,11 @@
 //! Right panel: what is selected on the timeline.
 use super::super::{
-    theme::{self, hexa, px},
+    theme::{self, px},
     widgets::{self, icon, switch},
 };
 use super::parts::*;
 use super::smooth::Pane;
-use super::{Drag, Editor, Open};
+use super::{Drag, Editor};
 use crate::editor::{
     clip::Kind,
     model::{self, FADES, Lane, SPEEDS, Sel, Side},
@@ -24,33 +24,22 @@ fn fade_index(value: f64) -> usize {
     FADES.iter().position(|f| f.0 == value).unwrap_or(0)
 }
 
-pub(super) fn video_meta(open: &Open) -> String {
-    let n = open.doc.edit.video.len();
-    let holes = model::gaps(&open.doc.edit.video).len();
-    format!(
-        "{n} {} · {}",
-        if n == 1 { "fragmento" } else { "fragmentos" },
-        match holes {
-            0 => format!("{} FPS", open.clip.recorded.fps),
-            1 => "1 hueco".into(),
-            n => format!("{n} huecos"),
-        }
-    )
-}
-
 impl Editor {
-    pub(super) fn inspector(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn inspector(&mut self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let th = self.th;
         let content = match self.open.as_ref().map(|o| o.doc.sel) {
             Some(Sel::Gap(lane, i)) => self.gap_panel(lane, i, cx),
             Some(Sel::Fragment(Lane::Audio(track), i)) => self.audio_panel(track, i, cx),
-            Some(_) => self.video_panel(cx),
+            Some(Sel::Fragment(Lane::Video, i)) => self.fragment_panel(i, cx),
+            Some(Sel::Text(i)) => self.text_panel(i, window, cx),
+            Some(Sel::Zoom(i)) => self.zoom_panel(i, cx),
+            Some(Sel::None) => self.project_panel(cx),
             None => div(),
         };
         panel(&th)
             .id("ed-inspector")
             .flex_none()
-            .w(px(340.))
+            .w(px(328.))
             .min_h(px(0.))
             .p(px(22.))
             .overflow_hidden()
@@ -61,7 +50,7 @@ impl Editor {
             .child(content.flex_none())
     }
 
-    fn big(text: String) -> Div {
+    pub(super) fn big(text: String) -> Div {
         div()
             .mt(px(6.))
             .font_family(theme::mono())
@@ -72,7 +61,7 @@ impl Editor {
             .child(text)
     }
 
-    fn section(&self, title: impl Into<SharedString>) -> Div {
+    pub(super) fn section(&self, title: impl Into<SharedString>) -> Div {
         div()
             .mt(px(18.))
             .pt(px(16.))
@@ -83,7 +72,7 @@ impl Editor {
             .child(title.into())
     }
 
-    fn title(&self, name: &'static str, title: String, sub: String) -> Div {
+    pub(super) fn title(&self, name: &'static str, title: String, sub: String) -> Div {
         let th = self.th;
         div()
             .flex()
@@ -108,7 +97,7 @@ impl Editor {
             )
     }
 
-    fn fade(
+    pub(super) fn fade(
         &mut self,
         id: &'static str,
         label: &'static str,
@@ -132,209 +121,165 @@ impl Editor {
             .child(group)
     }
 
-    fn video_panel(&mut self, cx: &mut Context<Self>) -> Div {
+    fn fragment_panel(&mut self, at: usize, cx: &mut Context<Self>) -> Div {
         let th = self.th;
         let Some(open) = &self.open else { return div() };
-        let at = Self::video_index(open);
         let edit = &open.doc.edit;
-        let seg = edit.video[at];
         let count = edit.video.len();
-        let (fade_in, fade_out) = (edit.fade_in, edit.fade_out);
-        let total = model::clock(edit.total());
-        let head = self.title("film", "Video".into(), video_meta(open)).child(
-            link(&th, "ed-reset-video", "Restablecer").on_click(
-                cx.listener(|this, _, _, cx| this.act(cx, |doc| doc.reset_lane(Lane::Video))),
-            ),
-        );
-        let rows: Vec<_> = edit
-            .video
-            .iter()
-            .enumerate()
-            .map(|(i, seg)| {
-                let on = i == at;
-                let start = seg.at;
-                let hover = th.hover;
-                div()
-                    .id(("ed-frag", i))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .h(px(36.))
-                    .px(px(10.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(if on {
-                        hexa(theme::ACCENT, 0.45)
-                    } else {
-                        none()
-                    })
-                    .when(on, |d| d.bg(hexa(theme::ACCENT, 0.08)))
-                    .when(!on, |d| d.hover(move |s| s.bg(hover)))
-                    .cursor_pointer()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .w(px(20.))
-                            .h(px(20.))
-                            .rounded(px(6.))
-                            .bg(if on { th.accent } else { veil(&th, 0.08) })
-                            .child(mono(
-                                (i + 1).to_string(),
-                                11.,
-                                if on { th.on_accent } else { th.secondary },
-                            )),
-                    )
-                    .child(
-                        mono(
-                            format!("{} → {}", model::clock(seg.at), model::clock(seg.until())),
-                            12.,
-                            th.text,
-                        )
-                        .flex_1()
-                        .whitespace_nowrap(),
-                    )
-                    .child(mono(model::short(seg.len()), 11., th.muted).whitespace_nowrap())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select(Sel::Fragment(Lane::Video, i), cx);
-                        this.seek(start, cx);
-                    }))
+        let at = at.min(count - 1);
+        let seg = edit.video[at];
+        let t = open.doc.t;
+        let can_trim = open.doc.trimmable().is_some();
+        let inside = can_trim && t > seg.at && t < seg.until();
+        let sounds: Vec<_> = edit
+            .sound_of(at)
+            .into_iter()
+            .map(|n| {
+                (
+                    n,
+                    kind_icon(open.kind(n)),
+                    open.doc.lane_name(Lane::Audio(n)).to_owned(),
+                    edit.tracks[n].on,
+                    edit.muted(at, n),
+                )
             })
             .collect();
-        let mark = |id: &'static str,
-                    label: &'static str,
-                    value: String,
-                    letter: &'static str,
-                    side: Side,
-                    cx: &mut Context<Self>| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(44.))
-                        .text_size(px(13.))
-                        .text_color(th.secondary)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .items_center()
-                        .h(px(36.))
-                        .px(px(12.))
-                        .rounded(px(10.))
-                        .bg(sunk(&th, 0.35))
-                        .border_1()
-                        .border_color(th.field_border)
-                        .child(mono(value, 13., th.text)),
-                )
-                .child(
-                    ghost(&th, id, 36., 10.)
-                        .pl(px(12.))
-                        .pr(px(8.))
-                        .child("Marcar")
-                        .child(key(&th, letter, false))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.act(cx, |doc| {
-                                let t = doc.t;
-                                doc.mark_edge(Lane::Video, at, side, t);
-                            });
-                        })),
-                )
+        let head = self.title(
+            "film",
+            format!("Fragmento {} de {count}", at + 1),
+            format!(
+                "{} → {} del clip",
+                model::clock(seg.start),
+                model::clock(seg.end)
+            ),
+        );
+        let trim = |id: &'static str, side: Side, tip: &'static str, cx: &mut Context<Self>| {
+            let color = soft(&th);
+            ghost(&th, id, 40., 12.)
+                .flex_1()
+                .tooltip(hint(&th, tip))
+                .map(|d| match side {
+                    Side::In => d
+                        .child(icon("cut_before", 16., color))
+                        .child("Antes")
+                        .child(mono("Q", 11., th.muted)),
+                    Side::Out => d
+                        .child("Después")
+                        .child(icon("cut_after", 16., color))
+                        .child(mono("W", 11., th.muted)),
+                })
+                .when(!can_trim, |d| d.opacity(0.4).cursor_default())
+                .when(can_trim, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| this.trim_here(side, cx)))
+                })
         };
-        let start = mark(
-            "ed-mark-in",
-            "Inicio",
-            model::clock(seg.at),
-            "I",
-            Side::In,
-            cx,
-        );
-        let end = mark(
-            "ed-mark-out",
-            "Fin",
-            model::clock(seg.until()),
-            "O",
-            Side::Out,
-            cx,
-        );
-        let speed = self.speed_panel(at, cx);
-        let fades = [
-            self.fade(
-                "ed-vfade-in",
-                "Al empezar, aparece desde negro en",
-                fade_in,
+        let trims = div()
+            .flex()
+            .gap(px(8.))
+            .child(trim(
+                "ed-trim-in",
+                Side::In,
+                "Quita desde el inicio del fragmento hasta el cabezal (Q)",
                 cx,
-                |this, value, cx| this.act(cx, |d| d.change(|e| e.fade_in = value)),
-            ),
-            self.fade(
-                "ed-vfade-out",
-                "Al terminar, se apaga a negro en",
-                fade_out,
+            ))
+            .child(trim(
+                "ed-trim-out",
+                Side::Out,
+                "Quita desde el cabezal hasta el final del fragmento (W)",
                 cx,
-                |this, value, cx| this.act(cx, |d| d.change(|e| e.fade_out = value)),
-            ),
-        ];
+            ));
+        let rows: Vec<_> = sounds
+            .into_iter()
+            .map(|(n, kind, name, on, muted)| {
+                let heard = on && !muted;
+                div()
+                    .id(("ed-frag-sound", n))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .py(px(8.))
+                    .child(icon(kind, 17., if heard { pale(&th) } else { th.faint }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(13.))
+                            .text_color(if heard { th.text } else { th.muted })
+                            .child(if on {
+                                name
+                            } else {
+                                format!("{name} · apagada")
+                            }),
+                    )
+                    .child(switch(&th, ("ed-frag-switch", n), heard))
+                    .when(!on, |d| d.opacity(0.5))
+                    .when(on, |d| {
+                        d.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.act(cx, |doc| doc.set_muted(at, n, !muted));
+                            }))
+                    })
+            })
+            .collect();
+        let speed = self.speed_block(at, !rows.is_empty(), cx);
         div()
             .child(head)
             .child(
                 div()
-                    .mt(px(20.))
+                    .mt(px(22.))
                     .text_size(px(13.))
                     .text_color(th.secondary)
-                    .child("Duración exportada"),
+                    .child("Dura en el video"),
             )
-            .child(Self::big(total))
+            .child(Self::big(model::clock(seg.len())).when(seg.speed < 1., |d| {
+                d.text_color(th.accent_text)
+            }))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .mt(px(18.))
-                    .children(rows),
-            )
-            .child(self.section(format!("Fragmento {} de {count}", at + 1)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .mt(px(12.))
-                    .child(start)
-                    .child(end),
+                Self::block("Recortar en el cabezal", trims)
+                    .mt(px(22.))
+                    .child(note(
+                        &th,
+                        if inside {
+                            "El cabezal está en este fragmento: quita el sobrante y cierra el hueco."
+                        } else if can_trim {
+                            "Se recorta el fragmento donde está el cabezal."
+                        } else {
+                            "Pon el cabezal dentro de un fragmento para usarlos."
+                        },
+                    )),
             )
             .child(speed)
-            .child(self.section("Aparecer y desaparecer"))
+            .when(!rows.is_empty(), |d| {
+                d.child(self.section("Audio en este fragmento"))
+                    .child(div().mt(px(6.)).children(rows))
+            })
             .child(
-                note(
-                    &th,
-                    "En vez de empezar y terminar de golpe, la imagen sale de negro y vuelve a negro poco a poco.",
-                )
-                .mt(px(4.)),
-            )
-            .children(fades)
-            .child(
-                note(
-                    &th,
-                    "Selecciona un hueco al inicio o entre fragmentos y pulsa Supr para cerrarlo. Solo se mueve esa pista.",
-                )
-                .mt(px(18.)),
+                self.section("").child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(
+                            ghost(&th, "ed-frag-split", 42., 12.)
+                                .flex_1()
+                                .child(icon("split", 16., soft(&th)))
+                                .child("Dividir")
+                                .child(mono("S", 11., th.muted))
+                                .on_click(cx.listener(|this, _, _, cx| this.split_here(cx))),
+                        )
+                        .child(
+                            self.remove_button("ed-frag-remove", "Eliminar", count < 2, cx)
+                                .flex_1(),
+                        ),
+                ),
             )
     }
 
-    /// Velocidad del fragmento y qué pasa con su audio.
-    fn speed_panel(&mut self, at: usize, cx: &mut Context<Self>) -> Div {
+    fn speed_block(&mut self, at: usize, sound: bool, cx: &mut Context<Self>) -> Div {
         let th = self.th;
         let Some(open) = &self.open else { return div() };
-        let edit = &open.doc.edit;
-        let seg = edit.video[at];
-        let (pitch, muted, sound) = (edit.pitch, edit.muted(at), edit.has_sound(at));
+        let seg = open.doc.edit.video[at];
+        let pitch = open.doc.edit.pitch;
         let fps = open.media(seg.media).recorded.fps;
         let index = SPEEDS.iter().position(|s| s.0 == seg.speed).unwrap_or(2);
         let labels = SPEEDS.iter().map(|s| s.1.into()).collect();
@@ -344,46 +289,6 @@ impl Editor {
         let group = self.segments(group, cx, move |this, i, cx| {
             this.act(cx, |doc| doc.set_speed(at, SPEEDS[i].0));
         });
-        let tile = |label: &'static str, value: f64, color: Hsla| {
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .py(px(10.))
-                .px(px(14.))
-                .rounded(px(12.))
-                .bg(sunk(&th, 0.30))
-                .border_1()
-                .border_color(th.field_border)
-                .child(div().text_size(px(11.)).text_color(th.muted).child(label))
-                .child(mono(model::clock(value), 15., color))
-        };
-        let row = |id: &'static str, title: &'static str, text: &'static str, on: bool| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap(px(14.))
-                .py(px(8.))
-                .cursor_pointer()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.))
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(title),
-                        )
-                        .child(note(&th, text)),
-                )
-                .child(switch(&th, (id, 1usize), on))
-        };
         let left = (f64::from(fps) * seg.speed).round();
         let hint = (seg.speed < 1.).then(|| {
             format!(
@@ -399,57 +304,19 @@ impl Editor {
         div()
             .child(self.section("Velocidad"))
             .child(div().mt(px(10.)).child(group))
-            .when(seg.speed != 1., |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .gap(px(10.))
-                        .mt(px(12.))
-                        .child(tile("En el clip", seg.end - seg.start, th.text))
-                        .child(tile(
-                            "En el video",
-                            seg.len(),
-                            if seg.speed < 1. {
-                                th.accent_text
-                            } else {
-                                th.text
-                            },
-                        )),
-                )
-            })
             .when_some(hint, |d, text| d.child(note(&th, text).mt(px(10.))))
-            .when(sound, |d| {
+            .when(seg.speed != 1. && sound, |d| {
                 d.child(
-                    div()
-                        .mt(px(10.))
-                        .when(seg.speed != 1. && !muted, |d| {
-                            d.child(
-                                row(
-                                    "ed-pitch",
-                                    "Mantener el tono",
-                                    "Las voces no suenan graves ni agudas.",
-                                    pitch,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.act(cx, |doc| doc.change(|e| e.pitch = !pitch));
-                                    },
-                                )),
-                            )
-                        })
-                        .child(
-                            row(
-                                "ed-seg-mute",
-                                "Silenciar el tramo",
-                                "Útil en cámara lenta: solo imagen.",
-                                muted,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.act(cx, |doc| doc.set_muted(at, !muted));
-                                },
-                            )),
-                        ),
+                    self.switch_row(
+                        "ed-pitch",
+                        "Mantener el tono",
+                        "Las voces no suenan graves ni agudas.",
+                        pitch,
+                    )
+                    .mt(px(14.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.act(cx, |doc| doc.change(|e| e.pitch = !pitch));
+                    })),
                 )
             })
     }

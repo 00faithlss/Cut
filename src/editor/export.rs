@@ -39,7 +39,9 @@ struct Part<'a> {
 }
 
 fn copy_plan<'a>(edit: &Edit, index: &'a Index) -> Option<Vec<Part<'a>>> {
-    if edit.fade_in != 0.
+    if !edit.texts.is_empty()
+        || !edit.zooms.is_empty()
+        || edit.fade_in != 0.
         || edit.fade_out != 0.
         || edit.video.first()?.at > 0.00001
         || edit
@@ -251,6 +253,7 @@ pub fn frame(
     } else {
         1.
     };
+    view.window = edit.window_at(time);
     compositor.draw(
         reader.upload(&picture)?,
         reader.coded,
@@ -258,6 +261,7 @@ pub fn frame(
         &view,
         size,
     )?;
+    compositor.write(&edit.texts_at(time), view.black)?;
     compositor.pixels()
 }
 
@@ -567,6 +571,7 @@ fn encode(
         } else {
             1.
         };
+        view.window = edit.window_at(time);
         let picture = current
             .as_ref()
             .ok_or("No se pudo leer un fotograma del recorte.")?;
@@ -577,6 +582,7 @@ fn encode(
             &view,
             (w, h),
         )?;
+        compositor.write(&edit.texts_at(time), view.black)?;
         scaler.stretch_texture(&rgb, w, h, &frame.texture, frame.index)?;
         encoder.submit(&frame, Duration::from_secs_f64(relative))?;
     }

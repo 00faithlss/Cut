@@ -7,6 +7,7 @@ SamplerState linear_clamp : register(s0);
 cbuffer View : register(b0) {
     float4 source;   // visible crop inside the decoded texture: x, y, w, h (0..1)
     float4 place;    // where it goes in the output: x, y, w, h (0..1)
+    float4 window;   // part of the output that fills the screen: x, y, w, h (0..1)
     float4 limit;    // last usable texel centre (x, y); output size in pixels (z, w)
     float blur;      // 1: blurred copy of the picture behind the bars
     float black;     // 0..1 fade to black
@@ -34,11 +35,11 @@ float3 rgb(float2 uv) {
 }
 
 float4 pixel(Vertex v) : SV_Target {
-    float2 at = v.position.xy / limit.zw;
+    float2 at = window.xy + v.position.xy / limit.zw * window.zw;
     float2 inside = (at - place.xy) / place.zw;
     float3 color = ground.xxx;
     if (all(inside >= 0) && all(inside <= 1)) {
-        float2 step = source.zw / (place.zw * limit.zw);
+        float2 step = source.zw * window.zw / (place.zw * limit.zw);
         float3 sum = 0;
         for (float i = 0; i < taps; i++)
             for (float j = 0; j < taps; j++)
@@ -62,4 +63,22 @@ float4 pixel(Vertex v) : SV_Target {
         color = lerp(ground.xxx, sum / total, 0.55);
     }
     return float4(lerp(color, ground.xxx, black), 1);
+}
+
+// A text already drawn, placed over the picture.
+struct Corner {
+    float4 position : SV_Position;
+    float2 uv : TEXCOORD0;
+};
+
+Corner label_vertex(uint id : SV_VertexID) {
+    Corner c;
+    c.uv = float2(id & 1, id >> 1);
+    float2 at = place.xy + c.uv * place.zw;
+    c.position = float4(at * float2(2, -2) + float2(-1, 1), 0, 1);
+    return c;
+}
+
+float4 label_pixel(Corner c) : SV_Target {
+    return soft.SampleLevel(linear_clamp, c.uv, 0) * (1 - black);
 }

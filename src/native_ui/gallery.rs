@@ -224,6 +224,7 @@ fn shot(entry: &Entry, time: f64) -> Shot {
         time: time.min(last).max(0.),
         view: View::on_canvas(&Framing::default(), (r.w, r.h), POSTER),
         size: POSTER,
+        texts: Vec::new(),
     }
 }
 

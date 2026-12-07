@@ -4,7 +4,7 @@ mod capture;
 mod chrome;
 mod clips;
 pub(crate) mod editor;
-mod fonts;
+pub(crate) mod fonts;
 mod gallery;
 mod overlays;
 pub(crate) mod preferences;

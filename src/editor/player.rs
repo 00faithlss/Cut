@@ -17,6 +17,7 @@ use super::{
     audio::{Bank, RATE},
     clip::Clip,
     compose::{Compositor, View},
+    items::Text,
     model::Edit,
     video::{self, Picture, Reader},
 };
@@ -27,6 +28,8 @@ pub struct Image {
     pub width: u32,
     pub height: u32,
     pub data: Vec<u8>,
+    /// Dónde quedó cada texto, en fracciones de la imagen.
+    pub boxes: Vec<(f64, f64, f64, f64)>,
 }
 
 /// What a thread has to draw.
@@ -36,6 +39,7 @@ pub struct Shot {
     pub time: f64,
     pub view: View,
     pub size: (u32, u32),
+    pub texts: Vec<Text>,
 }
 
 /// One box for the newest request: older ones that nobody started are dropped.
@@ -206,11 +210,13 @@ impl Painter {
             &shot.view,
             shot.size,
         )?;
+        let boxes = self.compositor.write(&shot.texts, shot.view.black)?;
         let (width, height, data) = self.compositor.pixels()?;
         Ok(Image {
             width,
             height,
             data,
+            boxes,
         })
     }
 }
