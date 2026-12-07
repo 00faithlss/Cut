@@ -1,14 +1,14 @@
 //! Right panel: what is selected on the timeline.
 use super::super::{
     theme::{self, hexa, px},
-    widgets::{self, icon},
+    widgets::{self, icon, switch},
 };
 use super::parts::*;
 use super::smooth::Pane;
 use super::{Drag, Editor, Open};
 use crate::editor::{
     clip::Kind,
-    model::{self, FADES, Lane, Sel, Side},
+    model::{self, FADES, Lane, SPEEDS, Sel, Side},
 };
 use gpui::{prelude::*, *};
 
@@ -264,6 +264,7 @@ impl Editor {
             Side::Out,
             cx,
         );
+        let speed = self.speed_panel(at, cx);
         let fades = [
             self.fade(
                 "ed-vfade-in",
@@ -308,6 +309,7 @@ impl Editor {
                     .child(start)
                     .child(end),
             )
+            .child(speed)
             .child(self.section("Aparecer y desaparecer"))
             .child(
                 note(
@@ -324,6 +326,132 @@ impl Editor {
                 )
                 .mt(px(18.)),
             )
+    }
+
+    /// Velocidad del fragmento y qué pasa con su audio.
+    fn speed_panel(&mut self, at: usize, cx: &mut Context<Self>) -> Div {
+        let th = self.th;
+        let Some(open) = &self.open else { return div() };
+        let edit = &open.doc.edit;
+        let seg = edit.video[at];
+        let (pitch, muted, sound) = (edit.pitch, edit.muted(at), edit.has_sound(at));
+        let fps = open.media(seg.media).recorded.fps;
+        let index = SPEEDS.iter().position(|s| s.0 == seg.speed).unwrap_or(2);
+        let labels = SPEEDS.iter().map(|s| s.1.into()).collect();
+        let mut group = Segments::new("ed-seg-speed", labels, index);
+        group.mono = true;
+        group.text = 11.;
+        let group = self.segments(group, cx, move |this, i, cx| {
+            this.act(cx, |doc| doc.set_speed(at, SPEEDS[i].0));
+        });
+        let tile = |label: &'static str, value: f64, color: Hsla| {
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .py(px(10.))
+                .px(px(14.))
+                .rounded(px(12.))
+                .bg(sunk(&th, 0.30))
+                .border_1()
+                .border_color(th.field_border)
+                .child(div().text_size(px(11.)).text_color(th.muted).child(label))
+                .child(mono(model::clock(value), 15., color))
+        };
+        let row = |id: &'static str, title: &'static str, text: &'static str, on: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(14.))
+                .py(px(8.))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .child(note(&th, text)),
+                )
+                .child(switch(&th, (id, 1usize), on))
+        };
+        let left = (f64::from(fps) * seg.speed).round();
+        let hint = (seg.speed < 1.).then(|| {
+            format!(
+                "Grabado a {fps} FPS, a {} quedan {left} imágenes distintas por segundo.{}",
+                model::speed_label(seg.speed),
+                if left < 30. {
+                    " Se verá a saltos: prueba una velocidad más alta."
+                } else {
+                    ""
+                }
+            )
+        });
+        div()
+            .child(self.section("Velocidad"))
+            .child(div().mt(px(10.)).child(group))
+            .when(seg.speed != 1., |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .mt(px(12.))
+                        .child(tile("En el clip", seg.end - seg.start, th.text))
+                        .child(tile(
+                            "En el video",
+                            seg.len(),
+                            if seg.speed < 1. {
+                                th.accent_text
+                            } else {
+                                th.text
+                            },
+                        )),
+                )
+            })
+            .when_some(hint, |d, text| d.child(note(&th, text).mt(px(10.))))
+            .when(sound, |d| {
+                d.child(
+                    div()
+                        .mt(px(10.))
+                        .when(seg.speed != 1. && !muted, |d| {
+                            d.child(
+                                row(
+                                    "ed-pitch",
+                                    "Mantener el tono",
+                                    "Las voces no suenan graves ni agudas.",
+                                    pitch,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.act(cx, |doc| doc.change(|e| e.pitch = !pitch));
+                                    },
+                                )),
+                            )
+                        })
+                        .child(
+                            row(
+                                "ed-seg-mute",
+                                "Silenciar el tramo",
+                                "Útil en cámara lenta: solo imagen.",
+                                muted,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.act(cx, |doc| doc.set_muted(at, !muted));
+                                },
+                            )),
+                        ),
+                )
+            })
     }
 
     fn gap_panel(&mut self, lane: Lane, i: usize, cx: &mut Context<Self>) -> Div {

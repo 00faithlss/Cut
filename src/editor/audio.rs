@@ -11,7 +11,7 @@ use windows::{
 
 use super::{
     clip::{self, AudioTrack, Clip, Sample, Source},
-    model::Edit,
+    model::{Edit, Seg},
 };
 use crate::replay::Result;
 
@@ -322,9 +322,100 @@ fn open_stream(path: &Path, stream: u32) -> Result<(IMFSourceReader, u32, usize)
     }
 }
 
+/// Separación entre los trozos de sonido con que se estira un tramo.
+const HOP: f64 = 0.02;
+/// Cuánto se puede mover un trozo para que su onda encaje con la anterior.
+const SEEK: f64 = 0.01;
+/// Muestras por segundo al comparar ondas: alcanza para las voces.
+const COMPARE: f64 = 6000.;
+
+/// Cambia la velocidad sin cambiar el tono: superpone trozos cortos del original,
+/// cada uno colocado donde su onda continúa la del anterior (WSOLA).
+#[derive(Clone, Copy)]
+struct Stretch {
+    seg: Seg,
+    k: i64,
+    /// Punto del clip en el centro de los trozos `k` y `k + 1`.
+    current: f64,
+    next: f64,
+}
+
+impl Stretch {
+    fn nominal(seg: &Seg, k: i64) -> f64 {
+        seg.start + k as f64 * HOP * seg.speed
+    }
+
+    /// Dónde poner el trozo `k`, que sigue al que está en `previous`.
+    fn align(
+        seg: &Seg,
+        k: i64,
+        previous: f64,
+        get: &mut impl FnMut(f64) -> Result<Stereo>,
+    ) -> Result<f64> {
+        let nominal = Self::nominal(seg, k);
+        let length = (HOP * COMPARE) as usize;
+        let shifts = (2. * SEEK * COMPARE) as usize;
+        let mut read = |from: f64, n: usize| -> Result<Vec<f32>> {
+            (0..n)
+                .map(|i| get(from + i as f64 / COMPARE).map(|s| s[0] + s[1]))
+                .collect()
+        };
+        // Los trozos se cruzan en la mitad anterior a su centro.
+        let target = read(previous, length)?;
+        let near = read(nominal - HOP - SEEK, length + shifts)?;
+        let score = |shift: usize| {
+            let part = &near[shift..shift + length];
+            let dot: f32 = part.iter().zip(&target).map(|(a, b)| a * b).sum();
+            let energy: f32 = part.iter().map(|a| a * a).sum();
+            dot / (energy + 1e-6).sqrt()
+        };
+        let middle = shifts / 2;
+        let mut best = (middle, score(middle));
+        for shift in 0..=shifts {
+            let value = score(shift);
+            if value > best.1 + 1e-6 {
+                best = (shift, value);
+            }
+        }
+        Ok(nominal + (best.0 as f64 - middle as f64) / COMPARE)
+    }
+
+    fn sample(
+        slot: &mut Option<Self>,
+        seg: &Seg,
+        now: f64,
+        get: &mut impl FnMut(f64) -> Result<Stereo>,
+    ) -> Result<Stereo> {
+        let at = now - seg.at;
+        let k = (at / HOP + 1e-9).floor() as i64;
+        let grain = match slot.filter(|grain| grain.seg == *seg) {
+            Some(grain) if grain.k == k => grain,
+            known => {
+                let current = match known {
+                    Some(grain) if grain.k + 1 == k => grain.next,
+                    _ => Self::nominal(seg, k),
+                };
+                Self {
+                    seg: *seg,
+                    k,
+                    current,
+                    next: Self::align(seg, k + 1, current, get)?,
+                }
+            }
+        };
+        *slot = Some(grain);
+        let into = at - k as f64 * HOP;
+        let fade = (0.5 - 0.5 * (std::f64::consts::PI * into / HOP).cos()) as f32;
+        let a = get(grain.current + into)?;
+        let b = get(grain.next + into - HOP)?;
+        Ok([a[0] + (b[0] - a[0]) * fade, a[1] + (b[1] - a[1]) * fade])
+    }
+}
+
 /// Every track of a clip, ready to be mixed. A track that can't be decoded is silent.
 pub struct Bank {
     lanes: Vec<Option<Lane>>,
+    stretch: Vec<Option<Stretch>>,
 }
 
 impl Bank {
@@ -339,6 +430,7 @@ impl Bank {
                     Lane::open(&clip.path, track).ok()
                 })
                 .collect(),
+            stretch: vec![None; edit.tracks.len()],
         }
     }
 
@@ -358,7 +450,10 @@ impl Bank {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(Self { lanes })
+        Ok(Self {
+            stretch: vec![None; lanes.len()],
+            lanes,
+        })
     }
 
     /// Add one track of the edit to `out`, which begins at timeline time `t` and advances
@@ -375,6 +470,10 @@ impl Bank {
         else {
             return Ok(());
         };
+        if self.stretch.len() <= track {
+            self.stretch.resize(track + 1, None);
+        }
+        let stretch = &mut self.stretch[track];
         let end = t + step * out.len() as f64;
         let mut memo = None;
         for seg in &edited.segs {
@@ -391,7 +490,12 @@ impl Bank {
                 if gain <= 0. {
                     continue;
                 }
-                let value = lane.at(seg.source(now), &mut memo)?;
+                let mut get = |time| lane.at(time, &mut memo);
+                let value = if edit.pitch && seg.speed != 1. {
+                    Stretch::sample(stretch, seg, now, &mut get)?
+                } else {
+                    get(seg.source(now))?
+                };
                 slot[0] += value[0] * gain;
                 slot[1] += value[1] * gain;
             }
@@ -451,6 +555,40 @@ pub fn peaks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Estira un tono de 440 Hz y devuelve su frecuencia y su volumen más bajo.
+    fn stretched(speed: f64) -> (f64, f32) {
+        let seg = Seg {
+            speed,
+            ..Seg::whole(10.)
+        };
+        let mut slot = None;
+        let mut get = |t: f64| -> Result<Stereo> {
+            let v = (std::f64::consts::TAU * 440. * t).sin() as f32;
+            Ok([v, v])
+        };
+        let out: Vec<f32> = (0..RATE as usize)
+            .map(|i| {
+                let now = 1. + i as f64 / f64::from(RATE);
+                Stretch::sample(&mut slot, &seg, now, &mut get).unwrap()[0]
+            })
+            .collect();
+        let crossings = out.windows(2).filter(|w| w[0] < 0. && w[1] >= 0.).count();
+        let quiet = out
+            .chunks(960)
+            .map(|c| c.iter().fold(0f32, |peak, v| peak.max(v.abs())))
+            .fold(f32::MAX, f32::min);
+        (crossings as f64, quiet)
+    }
+
+    #[test]
+    fn al_cambiar_la_velocidad_el_tono_se_mantiene_sin_baches() {
+        for speed in [0.25, 0.5, 1.5, 2.] {
+            let (hertz, quiet) = stretched(speed);
+            assert!((hertz - 440.).abs() < 9., "{speed}×: {hertz} Hz");
+            assert!(quiet > 0.85, "{speed}×: volumen mínimo {quiet}");
+        }
+    }
 
     #[test]
     fn coloca_cada_muestra_en_su_sitio_aunque_empiece_antes_o_termine_despues() {

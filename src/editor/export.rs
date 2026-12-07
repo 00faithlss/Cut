@@ -42,7 +42,10 @@ fn copy_plan<'a>(edit: &Edit, index: &'a Index) -> Option<Vec<Part<'a>>> {
     if edit.fade_in != 0.
         || edit.fade_out != 0.
         || edit.video.first()?.at > 0.00001
-        || edit.video.iter().any(|segment| segment.media.is_some())
+        || edit
+            .video
+            .iter()
+            .any(|segment| segment.media.is_some() || segment.speed != 1.)
     {
         return None;
     }
@@ -591,6 +594,49 @@ fn encode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Requiere GPU y un MP4 real de más de 12 s indicado en CUT_VERIFY_MP4"]
+    fn exporta_un_tramo_en_camara_lenta() -> Result<()> {
+        let path = std::path::PathBuf::from(std::env::var_os("CUT_VERIFY_MP4").unwrap());
+        let _com = crate::com::Mta::enter()?;
+        let clip = Clip::open(&path)?;
+        let names = clip.tracks.iter().map(|t| t.name.clone()).collect();
+        let mut doc = super::super::model::Doc::new(clip.dur, f64::from(clip.recorded.fps), names);
+        doc.split_all(4.);
+        doc.split_all(8.);
+        doc.set_speed(1, 0.5);
+        let request = Request {
+            edit: doc.edit,
+            framing: Framing::default(),
+            settings: Settings::default(),
+            name: "camara_lenta".into(),
+        };
+        let folder = std::env::temp_dir().join("cut-camara-lenta");
+        let done = render(&clip, &[], &request, &folder, &mut |_| true)?;
+        let result = Clip::open(&done.path)?;
+        assert!((result.dur - clip.dur - 4.).abs() < 0.1, "{}", result.dur);
+        for track in &result.tracks {
+            let super::super::clip::Source::Aac { samples, .. } = &track.source else {
+                panic!("Falta el audio");
+            };
+            let last = samples.last().unwrap();
+            assert!((last.time + last.dur - result.dur).abs() < 0.1);
+        }
+        // El segundo 8 del resultado muestra el segundo 6 del original.
+        let fresh = Edit::fresh(result.dur, result.tracks.len());
+        let (_, _, slow) = frame(&result, &[], &fresh, &Framing::default(), 8.)?;
+        let fresh = Edit::fresh(clip.dur, clip.tracks.len());
+        let (_, _, original) = frame(&clip, &[], &fresh, &Framing::default(), 6.)?;
+        let difference: u64 = slow
+            .iter()
+            .zip(&original)
+            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .sum();
+        assert!(difference / slow.len() as u64 <= 3, "{difference}");
+        println!("{}", done.path.display());
+        Ok(())
+    }
 
     #[test]
     fn la_mezcla_va_antes_que_las_fuentes() {

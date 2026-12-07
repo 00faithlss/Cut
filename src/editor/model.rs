@@ -8,6 +8,14 @@ const SPLIT_MARGIN: f64 = 0.2;
 const EPS: f64 = 0.01;
 const HISTORY: usize = 50;
 pub const ZOOMS: [f64; 4] = [1., 2., 4., 8.];
+/// Velocidades de un fragmento: cuánto del clip pasa por cada segundo del video.
+pub const SPEEDS: [(f64, &str); 5] = [
+    (0.25, "0,25×"),
+    (0.5, "0,5×"),
+    (1., "1×"),
+    (1.5, "1,5×"),
+    (2., "2×"),
+];
 pub const FADES: [(f64, &str); 4] = [(0., "Sin efecto"), (0.5, "0,5 s"), (1., "1 s"), (2., "2 s")];
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -17,6 +25,24 @@ pub struct Seg {
     pub end: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<usize>,
+    #[serde(default = "normal_speed")]
+    pub speed: f64,
+    /// Fragmento de audio silenciado, sin tocar el resto de la pista.
+    #[serde(default)]
+    pub mute: bool,
+}
+
+fn normal_speed() -> f64 {
+    1.
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// "0,5×".
+pub fn speed_label(speed: f64) -> String {
+    format!("{}×", decimal((speed * 100.).round() / 100.))
 }
 
 impl Seg {
@@ -26,10 +52,13 @@ impl Seg {
             start: 0.,
             end: dur,
             media: None,
+            speed: 1.,
+            mute: false,
         }
     }
+    /// How long it lasts on the timeline.
     pub fn len(&self) -> f64 {
-        self.end - self.start
+        (self.end - self.start) / self.speed
     }
     /// Where it ends on the timeline.
     pub fn until(&self) -> f64 {
@@ -37,7 +66,7 @@ impl Seg {
     }
     /// Source time shown at timeline time `t`.
     pub fn source(&self, t: f64) -> f64 {
-        self.start + (t - self.at)
+        self.start + (t - self.at) * self.speed
     }
 }
 
@@ -103,6 +132,9 @@ impl Track {
 
     /// Volume of a fragment at timeline time `t`, fades included.
     pub fn gain(&self, seg: &Seg, t: f64) -> f64 {
+        if seg.mute {
+            return 0.;
+        }
         let mut gain = f64::from(self.vol) / 100.;
         if self.fade_in > 0. && t < seg.at + self.fade_in {
             gain *= (t - seg.at) / self.fade_in;
@@ -120,6 +152,9 @@ pub struct Edit {
     pub tracks: Vec<Track>,
     pub fade_in: f64,
     pub fade_out: f64,
+    /// Al cambiar la velocidad, las voces conservan su tono.
+    #[serde(default = "yes")]
+    pub pitch: bool,
 }
 
 impl Edit {
@@ -129,6 +164,86 @@ impl Edit {
             tracks: vec![Track::fresh(dur); tracks],
             fade_in: 0.,
             fade_out: 0.,
+            pitch: true,
+        }
+    }
+
+    /// Las pistas grabadas junto con el video de un fragmento.
+    fn sound_of(&self, i: usize) -> impl Iterator<Item = &Track> {
+        let media = self.video[i].media;
+        self.tracks
+            .iter()
+            .filter(move |track| track.origin.as_ref().map(|o| o.media) == media)
+    }
+
+    /// El audio del tramo está silenciado.
+    pub fn muted(&self, i: usize) -> bool {
+        let (a, b) = (self.video[i].at, self.video[i].until());
+        let mut found = self
+            .sound_of(i)
+            .flat_map(|track| &track.segs)
+            .filter(|seg| seg.at < b - EPS && seg.until() > a + EPS)
+            .peekable();
+        found.peek().is_some() && found.all(|seg| seg.mute)
+    }
+
+    pub fn has_sound(&self, i: usize) -> bool {
+        self.sound_of(i).next().is_some()
+    }
+
+    /// Cambia la velocidad de un fragmento de video. Su audio se estira igual y todo lo
+    /// que viene después se corre; la música importada se queda en su sitio.
+    fn set_speed(&mut self, i: usize, speed: f64) {
+        let old = self.video[i];
+        let (a, b) = (old.at, old.until());
+        self.video[i].speed = speed;
+        let k = old.speed / speed;
+        let delta = self.video[i].until() - b;
+        for seg in &mut self.video[i + 1..] {
+            seg.at += delta;
+        }
+        let media: Vec<_> = self.video.iter().map(|seg| seg.media).collect();
+        for track in &mut self.tracks {
+            let from = track.origin.as_ref().map(|o| o.media);
+            if !media.contains(&from) {
+                continue;
+            }
+            let own = from == old.media;
+            if own {
+                cut_at(&mut track.segs, a);
+                cut_at(&mut track.segs, b);
+            }
+            for seg in &mut track.segs {
+                if seg.at >= b - EPS {
+                    seg.at += delta;
+                } else if own && seg.at >= a - EPS {
+                    seg.at = a + (seg.at - a) * k;
+                    let next = seg.speed / k;
+                    // Sin restos de redondeo: volver a 1× es exactamente 1×.
+                    seg.speed = SPEEDS
+                        .iter()
+                        .map(|s| s.0)
+                        .find(|s| (s - next).abs() < 1e-6)
+                        .unwrap_or(next);
+                }
+            }
+        }
+    }
+
+    fn set_muted(&mut self, i: usize, mute: bool) {
+        let video = self.video[i];
+        let (a, b) = (video.at, video.until());
+        for track in &mut self.tracks {
+            if track.origin.as_ref().map(|o| o.media) != video.media {
+                continue;
+            }
+            cut_at(&mut track.segs, a);
+            cut_at(&mut track.segs, b);
+            for seg in &mut track.segs {
+                if seg.at >= a - EPS && seg.until() <= b + EPS {
+                    seg.mute = mute;
+                }
+            }
         }
     }
 
@@ -325,6 +440,12 @@ impl Doc {
         let fragments = self.edit.video.len();
         let a = self.edit.video[0].at;
         let b = self.edit.span().1;
+        let changed = self.edit.video.iter().filter(|seg| seg.speed != 1.).count();
+        match changed {
+            0 => {}
+            1 => out.push("Velocidad cambiada en 1 fragmento".into()),
+            n => out.push(format!("Velocidad cambiada en {n} fragmentos")),
+        }
         if fragments > 1 {
             out.push(format!(
                 "Video cortado en {fragments} fragmentos{}",
@@ -334,7 +455,7 @@ impl Doc {
                     n => format!(" ({n} huecos)"),
                 }
             ));
-        } else if a > EPS || b < self.dur - EPS {
+        } else if a > EPS || self.edit.video[0].end < self.dur - EPS {
             out.push(format!("Video recortado a {}", short(b - a)));
         }
         for (i, track) in self.edit.tracks.iter().enumerate() {
@@ -429,6 +550,32 @@ impl Doc {
         };
     }
 
+    // ---------- speed ----------
+
+    pub fn set_speed(&mut self, i: usize, speed: f64) {
+        let Some(old) = self.edit.video.get(i).copied() else {
+            return;
+        };
+        if old.speed == speed {
+            return;
+        }
+        self.change(|edit| edit.set_speed(i, speed));
+        // El cabezal sigue sobre la misma imagen.
+        let new = self.edit.video[i];
+        if self.t >= old.until() {
+            self.t += new.until() - old.until();
+        } else if self.t > old.at {
+            self.t = new.at + (self.t - old.at) * old.speed / speed;
+        }
+        self.clamp_selection();
+    }
+
+    pub fn set_muted(&mut self, i: usize, mute: bool) {
+        if i < self.edit.video.len() {
+            self.change(|edit| edit.set_muted(i, mute));
+        }
+    }
+
     // ---------- cuts ----------
 
     fn edges(&self, except: Option<(Lane, usize)>) -> Vec<f64> {
@@ -471,8 +618,7 @@ impl Doc {
                 Seg {
                     at: t,
                     start: source,
-                    end: g.end,
-                    media: g.media,
+                    ..g
                 },
             ],
         );
@@ -554,11 +700,12 @@ impl Doc {
         let (v, hit) = self.snap_to(v, Some((lane, i)));
         let next = match side {
             Side::In => {
-                let low = if i > 0 { segs[i - 1].until() } else { 0. }.max(g.at - g.start);
+                let low =
+                    if i > 0 { segs[i - 1].until() } else { 0. }.max(g.at - g.start / g.speed);
                 let v = v.min(g.until() - MIN_FRAGMENT).max(low);
                 Seg {
                     at: v,
-                    start: g.start + (v - g.at),
+                    start: g.source(v),
                     ..g
                 }
             }
@@ -570,16 +717,16 @@ impl Doc {
                         .as_ref()
                         .map(|origin| origin.media),
                 };
-                let limit = if media.is_some() {
+                let limit = if media.is_some() || self.edit.video.iter().any(|s| s.speed != 1.) {
                     f64::INFINITY
                 } else {
                     self.dur
                 };
                 let next = segs.get(i + 1).map_or(limit, |n| n.at);
-                let high = next.min(g.at + (self.source_duration(media) - g.start));
+                let high = next.min(g.at + (self.source_duration(media) - g.start) / g.speed);
                 let v = v.max(g.at + MIN_FRAGMENT).min(high);
                 Seg {
-                    end: g.start + (v - g.at),
+                    end: g.source(v),
                     ..g
                 }
             }
@@ -694,6 +841,26 @@ fn stepped(list: &[f64], now: f64, closer: bool) -> f64 {
     } else {
         i.saturating_sub(1)
     }]
+}
+
+/// Corta la pista en `t` si cae dentro de un fragmento, sin mover nada.
+fn cut_at(segs: &mut Vec<Seg>, t: f64) {
+    if let Some(i) = segs
+        .iter()
+        .position(|g| t > g.at + EPS && t < g.until() - EPS)
+    {
+        let g = segs[i];
+        let source = g.source(t);
+        segs[i].end = source;
+        segs.insert(
+            i + 1,
+            Seg {
+                at: t,
+                start: source,
+                ..g
+            },
+        );
+    }
 }
 
 fn shift_after(segs: &mut [Seg], gap: Gap) {
@@ -864,7 +1031,7 @@ pub enum AudioOut {
     PerSource,
 }
 
-pub const MAX_MB: [u32; 4] = [10, 25, 50, 100];
+pub const MAX_MB: [u32; 4] = [20, 25, 50, 100];
 pub const RES: [u32; 2] = [1080, 720];
 pub const FPS: [u32; 2] = [60, 30];
 pub const BITRATES: [u32; 3] = [25, 15, 10];
@@ -903,7 +1070,7 @@ impl Default for Settings {
             fps: 0,
             br: 0,
             audio: AudioOut::Mix,
-            max_mb: 25,
+            max_mb: 20,
         }
     }
 }
@@ -1051,9 +1218,94 @@ mod tests {
             at,
             start,
             end,
-            media: None,
+            ..Seg::whole(0.)
         }
     }
+
+    #[test]
+    fn la_camara_lenta_estira_video_y_audio_y_corre_lo_que_sigue() {
+        let mut d = doc();
+        d.split_all(40.);
+        d.split_all(50.);
+        d.t = 45.;
+        let music = Track {
+            origin: Some(AudioOrigin {
+                media: 7,
+                track: 0,
+                at: 0.,
+                name: "Música".into(),
+            }),
+            ..Track::fresh(120.)
+        };
+        d.edit.tracks.push(music.clone());
+        let before = d.edit.clone();
+        d.set_speed(1, 0.5);
+        // 10 s del clip duran 20 s y el cabezal sigue en la misma imagen.
+        near(d.edit.video[1].until(), 60.);
+        near(d.edit.video[2].at, 60.);
+        near(d.edit.total(), 130.);
+        near(d.t, 50.);
+        near(d.edit.video[1].source(50.), 45.);
+        for track in &d.edit.tracks[..3] {
+            for t in [10., 41., 59., 61., 129.] {
+                let video = d.edit.video[d.edit.video_at(t).unwrap()].source(t);
+                near(track.seg_at(t).unwrap().source(t), video);
+            }
+        }
+        assert_eq!(d.edit.tracks[3], music);
+        // De 0,5× a 1,5× y de vuelta queda exactamente como estaba.
+        d.set_speed(1, 1.5);
+        near(d.edit.video[1].len(), 10. / 1.5);
+        d.set_speed(1, 1.);
+        assert!(
+            d.edit
+                .tracks
+                .iter()
+                .flat_map(|t| &t.segs)
+                .all(|s| s.speed == 1.)
+        );
+        near(d.edit.total(), before.total());
+        for _ in 0..3 {
+            d.undo();
+        }
+        assert_eq!(d.edit, before);
+    }
+
+    #[test]
+    fn el_audio_sin_cortar_se_parte_en_los_bordes_del_tramo() {
+        let mut d = doc();
+        d.split_at(Lane::Video, 40.);
+        d.split_at(Lane::Video, 50.);
+        assert_eq!(d.edit.tracks[0].segs.len(), 1);
+        d.set_speed(1, 2.);
+        assert_eq!(d.edit.tracks[0].segs.len(), 3);
+        near(d.edit.tracks[0].segs[2].at, 45.);
+        near(d.edit.tracks[0].segs[2].source(45.), 50.);
+        assert!(!d.edit.muted(1));
+        d.set_muted(1, true);
+        assert!(d.edit.muted(1) && !d.edit.muted(0) && !d.edit.muted(2));
+        let track = &d.edit.tracks[0];
+        assert_eq!(track.gain(&track.segs[1], 42.), 0.);
+        assert_eq!(track.gain(&track.segs[0], 10.), 1.);
+        d.set_muted(1, false);
+        assert!(!d.edit.muted(1));
+        assert_eq!(d.changes()[0], "Velocidad cambiada en 1 fragmento");
+    }
+
+    #[test]
+    fn los_bordes_de_un_tramo_lento_respetan_el_clip() {
+        let mut d = doc();
+        d.set_speed(0, 0.5);
+        near(d.edit.total(), 240.);
+        d.snap = false;
+        d.set_edge(Lane::Video, 0, Side::Out, 100.);
+        near(d.edit.video[0].end, 50.);
+        d.set_edge(Lane::Video, 0, Side::Out, 900.);
+        near(d.edit.video[0].end, 120.);
+        d.set_edge(Lane::Video, 0, Side::In, 20.);
+        near(d.edit.video[0].start, 10.);
+    }
+
     fn near(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-6, "{a} != {b}");
     }
@@ -1357,6 +1609,7 @@ mod tests {
         assert!(!s.reencode(&f));
         s.pick_preset(Preset::Light, &mut f, clip);
         assert!(s.reencode(&f));
+        s.max_mb = 25;
         let e = s.effective(clip, 41.7);
         // The example of the design: 25 MB, 4,3 Mb/s, 720p, 60 FPS.
         assert_eq!((e.h, e.fps, e.br), (720, 60, 4.3));

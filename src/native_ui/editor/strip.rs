@@ -43,6 +43,44 @@ fn height(lane: Lane) -> f32 {
     }
 }
 
+/// Etiqueta de velocidad sobre el tramo, tan larga como quepa.
+fn speed_tag(th: &super::Theme, speed: f64, room: Pixels) -> Option<Div> {
+    let label = model::speed_label(speed);
+    let slow = speed < 1.;
+    let text = if room > px(170.) {
+        let kind = if slow { "cámara lenta" } else { "acelerado" };
+        format!("{label} · {kind}")
+    } else if room > px(66.) {
+        label
+    } else {
+        return None;
+    };
+    let (bg, color) = if slow {
+        (th.accent, th.on_accent)
+    } else {
+        (th.chip_on, th.chip_on_text)
+    };
+    Some(
+        div()
+            .absolute()
+            .top(px(5.))
+            .left(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .h(px(22.))
+            .px(px(7.))
+            .rounded(px(7.))
+            .bg(bg)
+            .text_size(px(11.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(color)
+            .whitespace_nowrap()
+            .child(icon("clock", 12., color))
+            .child(text),
+    )
+}
+
 fn lane_key(lane: Lane) -> usize {
     match lane {
         Lane::Video => 0,
@@ -171,7 +209,7 @@ impl Editor {
                 if x + tile < left || x > right {
                     continue;
                 }
-                let time = seg.start + (i as f64 + 0.5) * seg.len() / f64::from(n);
+                let time = seg.start + (i as f64 + 0.5) * (seg.end - seg.start) / f64::from(n);
                 let fps = f64::from(medium.recorded.fps.max(1));
                 let key = (seg.media, (time * fps).round() as u64);
                 let image = self.strip.get(&key);
@@ -970,6 +1008,21 @@ impl Editor {
                         .w(x(seg.len()))
                         .h(h)
                         .rounded(px(8.))
+                        .when(seg.speed != 1. && !seg.mute, |d| {
+                            d.bg(hexa(theme::ACCENT, 0.10))
+                        })
+                        .when(seg.mute, |d| {
+                            d.bg(veil(&th, 0.03)).child(
+                                div()
+                                    .absolute()
+                                    .top(px(6.))
+                                    .left(px(8.))
+                                    .child(icon("mute", 13., th.muted)),
+                            )
+                        })
+                        .when(lane == Lane::Video && seg.speed != 1., |d| {
+                            d.children(speed_tag(&th, seg.speed, x(seg.len())))
+                        })
                         .when(on, |d| d.border_2().border_color(th.accent))
                         .when(!on, |d| {
                             d.border_1()

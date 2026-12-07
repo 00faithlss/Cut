@@ -546,7 +546,7 @@ impl Viewer {
             at: 0.,
             start: self.a,
             end: self.b,
-            media: None,
+            ..Seg::whole(0.)
         };
         let mut edit = self.edit();
         edit.video = vec![seg];
