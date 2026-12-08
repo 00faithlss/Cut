@@ -1635,16 +1635,6 @@ impl Render for Shell {
             .child(
                 AnyView::from(self.studio.clone()).cached(StyleRefinement::default().size_full()),
             )
-            .when_some(viewer, |d, v| {
-                d.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .child(AnyView::from(v).cached(StyleRefinement::default().size_full())),
-                )
-            })
             .when_some(tape, |d, b| {
                 d.child(
                     div()
@@ -1658,6 +1648,17 @@ impl Render for Shell {
                             AnyView::from(self.tape.clone())
                                 .cached(StyleRefinement::default().size_full()),
                         ),
+                )
+            })
+            // Encima de la cinta: desde Captura también se abren clips.
+            .when_some(viewer, |d, v| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .child(AnyView::from(v).cached(StyleRefinement::default().size_full())),
                 )
             })
             .child(div().absolute().top_0().left_0().w_full().child(titlebar))
