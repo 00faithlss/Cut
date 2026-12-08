@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use win_native_media::{CaptureTarget, CapturedFrame};
 use windows::{
@@ -10,25 +13,175 @@ use windows::{
     Security::Authorization::AppCapabilityAccess::{AppCapability, AppCapabilityAccessStatus},
     Win32::{
         Foundation::HWND,
-        Graphics::Direct3D11::ID3D11Device,
+        Graphics::{
+            Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Device, ID3D11Texture2D},
+            Dxgi::{Common::*, *},
+        },
         System::WinRT::{
             Direct3D11::IDirect3DDxgiInterfaceAccess,
             Graphics::Capture::IGraphicsCaptureItemInterop,
         },
-        UI::WindowsAndMessaging::IsWindow,
+        UI::{
+            HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+            WindowsAndMessaging::IsWindow,
+        },
     },
     core::{HSTRING, Interface, factory},
 };
-use windows_capture::{
-    d3d11,
-    dxgi_duplication_api::{DxgiDuplicationApi, Error},
-    monitor::Monitor,
-};
+use windows_capture::{d3d11, monitor::Monitor};
 
 use crate::{audio::Clock, compat::Capabilities, cursor::Cursor, replay::Result};
 
+/// Dispositivos D3D11 libres, con la GPU a la que pertenecen (`None`: la predeterminada).
+///
+/// Cada dispositivo nuevo deja varios MB en el driver aunque se libere, así que la captura
+/// vuelve a usar el suyo cada vez que se reinicia.
+static SPARE: Mutex<Vec<(Option<u64>, ID3D11Device)>> = Mutex::new(Vec::new());
+
+/// El driver sigue siendo el mismo y las pantallas no cambiaron desde que se creó: una
+/// GPU abierta antes de conectar una pantalla no la ve.
+fn usable(device: &ID3D11Device) -> bool {
+    unsafe {
+        device.GetDeviceRemovedReason().is_ok()
+            && device
+                .cast::<IDXGIDevice>()
+                .and_then(|device| device.GetAdapter())
+                .and_then(|adapter| adapter.GetParent::<IDXGIFactory1>())
+                .is_ok_and(|factory| factory.IsCurrent().as_bool())
+    }
+}
+
+/// Un dispositivo prestado a una sola captura: al soltarlo queda para la siguiente.
+struct Device {
+    adapter: Option<u64>,
+    device: ID3D11Device,
+}
+
+impl Device {
+    fn take(adapter: Option<u64>, create: impl FnOnce() -> Result<ID3D11Device>) -> Result<Self> {
+        let mut spare = SPARE.lock().unwrap_or_else(PoisonError::into_inner);
+        spare.retain(|(_, device)| usable(device));
+        let found = spare.iter().position(|(known, _)| *known == adapter);
+        let device = match found {
+            Some(index) => spare.swap_remove(index).1,
+            None => create()?,
+        };
+        Ok(Self { adapter, device })
+    }
+}
+
+impl Drop for Device {
+    fn drop(&mut self) {
+        unsafe {
+            if let Ok(context) = self.device.GetImmediateContext() {
+                context.ClearState();
+                context.Flush();
+            }
+        }
+        let mut spare = SPARE.lock().unwrap_or_else(PoisonError::into_inner);
+        if spare.len() < 2 {
+            spare.push((self.adapter, self.device.clone()));
+        }
+    }
+}
+
+/// Una imagen del escritorio, válida hasta pedir la siguiente.
+pub struct ScreenFrame<'a> {
+    pub duplication: &'a IDXGIOutputDuplication,
+    pub info: DXGI_OUTDUPL_FRAME_INFO,
+    pub texture: ID3D11Texture2D,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Duplicación del escritorio de una pantalla.
+pub struct ScreenCapture {
+    duplication: IDXGIOutputDuplication,
+    size: (u32, u32),
+    holding: bool,
+    device: Device,
+}
+
+impl ScreenCapture {
+    fn open(monitor: Monitor) -> Result<Self> {
+        let device = Device::take(None, || Ok(d3d11::create_d3d_device()?.0))?;
+        unsafe {
+            // Sin esto Windows no ofrece la duplicación con todos los formatos; si el
+            // proceso ya lo tiene activado, el error no importa.
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let adapter = device.device.cast::<IDXGIDevice>()?.GetAdapter()?;
+            let mut index = 0;
+            let output = loop {
+                let output = adapter
+                    .EnumOutputs(index)
+                    .map_err(|_| "La GPU principal no muestra la pantalla elegida.")?;
+                if output.GetDesc()?.Monitor.0 == monitor.as_raw_hmonitor() {
+                    break output.cast::<IDXGIOutput5>()?;
+                }
+                index += 1;
+            };
+            let duplication = output.DuplicateOutput1(
+                &device.device,
+                0,
+                &[
+                    DXGI_FORMAT_R16G16B16A16_FLOAT,
+                    DXGI_FORMAT_R8G8B8A8_UNORM,
+                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                ],
+            )?;
+            let mode = duplication.GetDesc().ModeDesc;
+            Ok(Self {
+                duplication,
+                size: (mode.Width, mode.Height),
+                holding: false,
+                device,
+            })
+        }
+    }
+
+    fn release(&mut self) -> Result<()> {
+        if std::mem::take(&mut self.holding) {
+            unsafe { self.duplication.ReleaseFrame()? };
+        }
+        Ok(())
+    }
+
+    /// La imagen siguiente, si ya hay una.
+    fn next(&mut self) -> Result<Option<ScreenFrame<'_>>> {
+        self.release()?;
+        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+        let mut resource = None;
+        match unsafe {
+            self.duplication
+                .AcquireNextFrame(0, &mut info, &mut resource)
+        } {
+            Ok(()) => self.holding = true,
+            Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+        let texture: ID3D11Texture2D = resource
+            .ok_or("Windows no entregó la imagen de la pantalla.")?
+            .cast()?;
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { texture.GetDesc(&mut desc) };
+        Ok(Some(ScreenFrame {
+            duplication: &self.duplication,
+            info,
+            texture,
+            width: desc.Width,
+            height: desc.Height,
+        }))
+    }
+}
+
+impl Drop for ScreenCapture {
+    fn drop(&mut self) {
+        let _ = self.release();
+    }
+}
+
 pub enum Capture {
-    Monitor(Box<DxgiDuplicationApi>),
+    Monitor(Box<ScreenCapture>),
     Window(Box<WindowCapture>),
 }
 
@@ -40,7 +193,7 @@ impl Capture {
                     .get(index)
                     .copied()
                     .ok_or("La pantalla ya no está conectada.")?;
-                Ok(Self::Monitor(Box::new(DxgiDuplicationApi::new(monitor)?)))
+                Ok(Self::Monitor(Box::new(ScreenCapture::open(monitor)?)))
             }
             CaptureTarget::Window(handle) => Ok(Self::Window(Box::new(WindowCapture::open(
                 HWND(handle as *mut _),
@@ -52,15 +205,15 @@ impl Capture {
 
     pub fn device(&self) -> &ID3D11Device {
         match self {
-            Self::Monitor(screen) => screen.device(),
-            Self::Window(window) => &window.device,
+            Self::Monitor(screen) => &screen.device.device,
+            Self::Window(window) => &window.device.device,
         }
     }
 
     /// Tamaño actual de la imagen de origen.
     pub fn size(&self) -> (u32, u32) {
         match self {
-            Self::Monitor(screen) => (screen.width(), screen.height()),
+            Self::Monitor(screen) => screen.size,
             Self::Window(window) => (
                 window.size.Width.max(1) as u32,
                 window.size.Height.max(1) as u32,
@@ -75,29 +228,28 @@ impl Capture {
         run: impl FnOnce(&CapturedFrame, Option<&Cursor>) -> Result<()>,
     ) -> Result<bool> {
         match self {
-            Self::Monitor(screen) => match screen.acquire_next_frame(0) {
-                Ok(frame) => {
+            Self::Monitor(screen) => match screen.next()? {
+                Some(frame) => {
                     let cursor = if let Some(cursor) = cursor {
                         cursor.update(&frame)?;
                         Some(&*cursor)
-                    } else if frame.frame_info().LastPresentTime == 0 {
+                    } else if frame.info.LastPresentTime == 0 {
                         return Ok(false);
                     } else {
                         None
                     };
                     run(
                         &CapturedFrame {
-                            texture: frame.texture().clone(),
-                            width: frame.width(),
-                            height: frame.height(),
-                            timestamp: clock.counter_time(frame.frame_info().LastPresentTime)?,
+                            texture: frame.texture.clone(),
+                            width: frame.width,
+                            height: frame.height,
+                            timestamp: clock.counter_time(frame.info.LastPresentTime)?,
                         },
                         cursor,
                     )?;
                     Ok(true)
                 }
-                Err(Error::Timeout) => Ok(false),
-                Err(error) => Err(error.into()),
+                None => Ok(false),
             },
             Self::Window(window) => window.with_frame(clock, |frame| run(frame, None)),
         }
@@ -109,13 +261,12 @@ impl Capture {
 const POOL_BUFFERS: i32 = 3;
 
 /// Dispositivo D3D11 en la GPU conectada a la pantalla donde está la ventana.
-fn device_for_window(hwnd: HWND) -> Option<ID3D11Device> {
+fn device_for_window(hwnd: HWND) -> Option<Device> {
     use windows::Win32::{
         Foundation::HMODULE,
         Graphics::{
             Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1},
             Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice},
-            Dxgi::{CreateDXGIFactory1, IDXGIFactory1},
             Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
         },
     };
@@ -131,20 +282,24 @@ fn device_for_window(hwnd: HWND) -> Option<ID3D11Device> {
                 if candidate.GetDesc().ok()?.Monitor != monitor {
                     continue;
                 }
-                let mut device = None;
-                D3D11CreateDevice(
-                    &adapter,
-                    D3D_DRIVER_TYPE_UNKNOWN,
-                    HMODULE::default(),
-                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                    Some(&[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]),
-                    D3D11_SDK_VERSION,
-                    Some(&mut device),
-                    None,
-                    None,
-                )
-                .ok()?;
-                return device;
+                let id = adapter.GetDesc1().ok()?.AdapterLuid;
+                let id = (id.HighPart as u32 as u64) << 32 | u64::from(id.LowPart);
+                return Device::take(Some(id), || {
+                    let mut device = None;
+                    D3D11CreateDevice(
+                        &adapter,
+                        D3D_DRIVER_TYPE_UNKNOWN,
+                        HMODULE::default(),
+                        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                        Some(&[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]),
+                        D3D11_SDK_VERSION,
+                        Some(&mut device),
+                        None,
+                        None,
+                    )?;
+                    Ok(device.ok_or("Windows no devolvió un dispositivo.")?)
+                })
+                .ok();
             }
         }
         None
@@ -153,13 +308,14 @@ fn device_for_window(hwnd: HWND) -> Option<ID3D11Device> {
 
 pub struct WindowCapture {
     hwnd: HWND,
-    device: ID3D11Device,
     winrt: IDirect3DDevice,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     _item: GraphicsCaptureItem,
     size: SizeInt32,
     last_check: Instant,
+    /// Al final: se devuelve cuando ya se soltó todo lo que lo usaba.
+    device: Device,
 }
 
 impl WindowCapture {
@@ -183,9 +339,9 @@ impl WindowCapture {
         // cada imagen entre adaptadores.
         let device = match device_for_window(hwnd) {
             Some(device) => device,
-            None => d3d11::create_d3d_device()?.0,
+            None => Device::take(None, || Ok(d3d11::create_d3d_device()?.0))?,
         };
-        let winrt = d3d11::create_direct3d_device(&device)?;
+        let winrt = d3d11::create_direct3d_device(&device.device)?;
         let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
         let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd)? };
         let size = item.Size()?;

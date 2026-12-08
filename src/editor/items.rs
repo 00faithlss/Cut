@@ -619,6 +619,19 @@ mod tests {
     }
 
     #[test]
+    fn restablecer_el_video_tambien_recupera_su_audio() {
+        let mut d = doc();
+        d.t = 40.;
+        d.trim_here(Side::In);
+        d.t = 10.;
+        d.trim_here(Side::Out);
+        assert!(d.edit.total() < 60.);
+        d.reset_lane(Lane::Video);
+        near(d.edit.total(), 120.);
+        in_sync(&d);
+    }
+
+    #[test]
     fn la_musica_importada_se_queda_en_su_sitio() {
         let mut d = doc();
         let music = Track {

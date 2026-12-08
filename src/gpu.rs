@@ -4,10 +4,7 @@ use std::{
     sync::OnceLock,
     time::{Duration, Instant},
 };
-use win_native_media::{
-    VideoConfig,
-    encoder::{EncodedSample, ParameterSets},
-};
+use win_native_media::{VideoConfig, encoder::EncodedSample};
 use windows::{
     Win32::{
         Graphics::{
@@ -26,7 +23,10 @@ use windows::{
     core::{GUID, Interface},
 };
 
-use crate::replay::Result;
+use crate::{
+    codec::{Codec, Parameters},
+    replay::Result,
+};
 
 pub fn cpu_config(mut config: VideoConfig) -> VideoConfig {
     if config.height > 1080 {
@@ -76,7 +76,7 @@ pub struct Encoder {
     output_info: MFT_OUTPUT_STREAM_INFO,
     requested: u32,
     sample_duration: i64,
-    pub parameters: ParameterSets,
+    pub parameters: Parameters,
 }
 
 #[derive(Clone)]
@@ -97,13 +97,27 @@ struct SoftwareSurfaces {
 static MEDIA_FOUNDATION: OnceLock<windows::core::Result<()>> = OnceLock::new();
 
 impl Encoder {
+    /// El códec pedido o el siguiente que se pueda abrir. El bitrate de `requested` es el
+    /// que necesitaría H.264: los demás usan menos.
     pub fn select(
         device: &ID3D11Device,
         requested: VideoConfig,
+        codec: Codec,
         force_software: bool,
     ) -> Result<(Self, VideoConfig, bool)> {
-        if !force_software && let Ok(encoder) = Self::new(device, requested) {
-            return Ok((encoder, requested, false));
+        let mut next = (!force_software).then_some(codec);
+        while let Some(codec) = next {
+            let config = VideoConfig {
+                bitrate: requested.bitrate / 100 * codec.percent(),
+                ..requested
+            };
+            match Self::new(device, config, codec) {
+                Ok(encoder) => return Ok((encoder, requested, false)),
+                Err(error) => {
+                    crate::log_warn!("No se pudo abrir {} por hardware: {error}", codec.name());
+                }
+            }
+            next = codec.fallback();
         }
         let config = cpu_config(requested);
         unsafe {
@@ -119,7 +133,7 @@ impl Encoder {
         }
     }
 
-    pub fn new(device: &ID3D11Device, config: VideoConfig) -> Result<Self> {
+    pub fn new(device: &ID3D11Device, config: VideoConfig, codec: Codec) -> Result<Self> {
         unsafe {
             // La GPU también se usa desde los hilos internos del codificador.
             let context = device.GetImmediateContext()?;
@@ -128,13 +142,13 @@ impl Encoder {
             MEDIA_FOUNDATION
                 .get_or_init(|| MFStartup(MF_VERSION, MFSTARTUP_FULL))
                 .clone()?;
-            Self::open(device, config)
+            Self::open(device, config, codec)
         }
     }
 
-    unsafe fn open(device: &ID3D11Device, config: VideoConfig) -> Result<Self> {
+    unsafe fn open(device: &ID3D11Device, config: VideoConfig, codec: Codec) -> Result<Self> {
         unsafe {
-            let (transform, activate) = hardware_transform(device)?;
+            let (transform, activate) = hardware_transform(device, codec)?;
             let shutdown = Shutdown {
                 transform: transform.clone(),
                 activate: Some(activate),
@@ -148,19 +162,19 @@ impl Encoder {
             let manager = manager.ok_or("Media Foundation no devolvió un administrador D3D11.")?;
             manager.ResetDevice(device, token)?;
             transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)?;
-            if let Ok(codec) = transform.cast::<ICodecAPI>() {
+            if let Ok(settings) = transform.cast::<ICodecAPI>() {
                 for (key, value) in [
                     (CODECAPI_AVEncCommonMeanBitRate, config.bitrate),
                     (CODECAPI_AVEncMPVGOPSize, config.fps),
                     (CODECAPI_AVEncMPVDefaultBPictureCount, 0),
                 ] {
-                    let _ = codec.SetValue(&key, &VARIANT::from(value));
+                    let _ = settings.SetValue(&key, &VARIANT::from(value));
                 }
-                let _ = codec.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
+                let _ = settings.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
             }
-            let output = video_type(&config, &MFVideoFormat_H264)?;
+            let output = video_type(&config, &codec.format())?;
             output.SetUINT32(&MF_MT_AVG_BITRATE, config.bitrate)?;
-            output.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
+            output.SetUINT32(&MF_MT_MPEG2_PROFILE, codec.profile())?;
             transform.SetOutputType(0, &output, 0)?;
             let input = video_type(&config, &MFVideoFormat_NV12)?;
             transform.SetInputType(0, &input, 0)?;
@@ -190,7 +204,7 @@ impl Encoder {
                 output_info,
                 requested: 0,
                 sample_duration: 10_000_000 / i64::from(config.fps),
-                parameters: ParameterSets::default(),
+                parameters: Parameters::new(codec),
             })
         }
     }
@@ -272,7 +286,7 @@ impl Encoder {
                 output_info,
                 requested: 0,
                 sample_duration: 10_000_000 / i64::from(config.fps),
-                parameters: ParameterSets::default(),
+                parameters: Parameters::default(),
             })
         }
     }
@@ -328,7 +342,7 @@ impl Encoder {
 
     /// Hardware encoder, or the one of Windows at the same size and at most 30 FPS.
     pub fn open_any(device: &ID3D11Device, mut config: VideoConfig) -> Result<(Self, VideoConfig)> {
-        match Self::new(device, config) {
+        match Self::new(device, config, Codec::H264) {
             Ok(encoder) => Ok((encoder, config)),
             Err(hardware) => {
                 config.fps = config.fps.min(30);
@@ -567,15 +581,10 @@ impl Encoder {
             bytes.Lock(&mut ptr, None, Some(&mut len))?;
             let data = std::slice::from_raw_parts(ptr, len as usize).to_vec();
             bytes.Unlock()?;
-            let mut is_keyframe = false;
-            for nal in crate::annex_b::units(&data).filter(|nal| !nal.is_empty()) {
-                match nal[0] & 31 {
-                    5 => is_keyframe = true,
-                    7 => self.parameters.sps = nal.to_vec(),
-                    8 => self.parameters.pps = nal.to_vec(),
-                    _ => {}
-                }
-            }
+            let clean = sample
+                .GetUINT32(&MFSampleExtension_CleanPoint)
+                .is_ok_and(|clean| clean != 0);
+            let is_keyframe = self.parameters.inspect(&data, clean);
             packets.push(EncodedSample {
                 data,
                 timestamp,
@@ -586,7 +595,10 @@ impl Encoder {
     }
 }
 
-unsafe fn hardware_transform(device: &ID3D11Device) -> Result<(IMFTransform, IMFActivate)> {
+unsafe fn hardware_transform(
+    device: &ID3D11Device,
+    codec: Codec,
+) -> Result<(IMFTransform, IMFActivate)> {
     unsafe {
         let dxgi: IDXGIDevice = device.cast()?;
         let adapter: IDXGIAdapter1 = dxgi.GetAdapter()?.cast()?;
@@ -606,7 +618,7 @@ unsafe fn hardware_transform(device: &ID3D11Device) -> Result<(IMFTransform, IMF
         };
         let output = MFT_REGISTER_TYPE_INFO {
             guidMajorType: MFMediaType_Video,
-            guidSubtype: MFVideoFormat_H264,
+            guidSubtype: codec.format(),
         };
         let mut list = std::ptr::null_mut();
         let mut count = 0;
@@ -620,9 +632,11 @@ unsafe fn hardware_transform(device: &ID3D11Device) -> Result<(IMFTransform, IMF
             &mut count,
         )?;
         if list.is_null() || count == 0 {
-            return Err(
-                "Este adaptador gráfico no ofrece un codificador H.264 por hardware.".into(),
-            );
+            return Err(format!(
+                "Este adaptador gráfico no ofrece un codificador {} por hardware.",
+                codec.name()
+            )
+            .into());
         }
         let entries = std::slice::from_raw_parts_mut(list, count as usize);
         let mut transform = None;
@@ -635,7 +649,7 @@ unsafe fn hardware_transform(device: &ID3D11Device) -> Result<(IMFTransform, IMF
             }
         }
         CoTaskMemFree(Some(list.cast()));
-        transform.ok_or_else(|| "No se pudo abrir el codificador H.264 por hardware.".into())
+        transform.ok_or_else(|| "No se pudo abrir el codificador por hardware.".into())
     }
 }
 

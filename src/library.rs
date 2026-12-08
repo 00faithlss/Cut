@@ -199,6 +199,7 @@ pub fn scan(directory: PathBuf, known: Known, tx: Sender<(Vec<Arc<Entry>>, bool)
             let Ok(clip) = std::path::absolute(&path)
                 .map_err(Into::into)
                 .and_then(|absolute| Clip::open(&absolute))
+                .map(Clip::summary)
             else {
                 continue;
             };

@@ -8,10 +8,10 @@ use std::{
 use ::mp4::{
     AacConfig, AvcConfig, Bytes, ChannelConfig, Mp4Config, Mp4Sample, Mp4Writer, TrackConfig,
 };
-use win_native_media::encoder::ParameterSets;
 
 use crate::{
     audio::History,
+    codec::{Codec, Parameters},
     replay::{Result, storage::Frame},
 };
 
@@ -29,7 +29,7 @@ pub struct Video {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
-    pub parameters: ParameterSets,
+    pub parameters: Parameters,
 }
 
 pub enum Audio {
@@ -46,6 +46,8 @@ pub struct Mux {
     writer: Mp4Writer<BufWriter<File>>,
     path: std::path::PathBuf,
     names: Vec<String>,
+    /// Descripción de HEVC o AV1, que la librería no sabe escribir.
+    record: Option<(Codec, Vec<u8>)>,
 }
 
 impl Mux {
@@ -55,7 +57,13 @@ impl Mux {
         video: &Video,
         audio: impl Iterator<Item = (String, u16)>,
     ) -> Result<Self> {
-        let brands = [*b"isom", *b"iso2", *b"avc1", *b"mp41"].map(::mp4::FourCC::from);
+        let parameters = &video.parameters;
+        let codec = parameters.codec;
+        let record = match codec {
+            Codec::H264 => None,
+            _ => Some((codec, parameters.record()?)),
+        };
+        let brands = [*b"isom", *b"iso2", codec.brand(), *b"mp41"].map(::mp4::FourCC::from);
         let mut writer = Mp4Writer::write_start(
             BufWriter::with_capacity(256 * 1024, file),
             &Mp4Config {
@@ -68,8 +76,13 @@ impl Mux {
         let mut config = TrackConfig::from(AvcConfig {
             width: video.width.try_into()?,
             height: video.height.try_into()?,
-            seq_param_set: video.parameters.sps.clone(),
-            pic_param_set: video.parameters.pps.clone(),
+            // Con otro códec, esta descripción se sustituye al cerrar el archivo.
+            seq_param_set: record
+                .as_ref()
+                .map_or_else(|| parameters.sps.clone(), |_| vec![0; 4]),
+            pic_param_set: record
+                .as_ref()
+                .map_or_else(|| parameters.pps.clone(), |_| vec![0]),
         });
         config.timescale = VIDEO_CLOCK;
         writer.add_track(&config)?;
@@ -77,6 +90,7 @@ impl Mux {
             writer,
             path: path.to_path_buf(),
             names: Vec::new(),
+            record,
         };
         for (name, channels) in audio {
             mux.add_audio(name, channels)?;
@@ -104,7 +118,7 @@ impl Mux {
     /// One picture, already length-prefixed. Times in `VIDEO_CLOCK` ticks.
     pub fn video(&mut self, start: u64, duration: u64, key: bool, bytes: Vec<u8>) -> Result<()> {
         if bytes.is_empty() {
-            return Err("Paquete H.264 sin datos.".into());
+            return Err("Paquete de video sin datos.".into());
         }
         self.writer.write_sample(
             1,
@@ -148,10 +162,93 @@ impl Mux {
     pub fn finish(mut self) -> Result<()> {
         self.writer.write_end()?;
         self.writer.into_writer().flush()?;
-        label_audio_tracks(&self.path, self.names.iter().map(String::as_str))?;
+        label_tracks(
+            &self.path,
+            self.names.iter().map(String::as_str),
+            self.record.as_ref(),
+        )?;
         Ok(())
     }
 }
+
+/// Parámetros de la pista HEVC o AV1 de un archivo, si la primera de video es una de ellas.
+pub fn parameters(path: &Path) -> Option<Parameters> {
+    fn inside<'a>(mut data: &'a [u8], kind: &[u8]) -> Option<&'a [u8]> {
+        while data.len() >= 8 {
+            let size = u32::from_be_bytes(data[..4].try_into().ok()?) as usize;
+            let contents = data.get(8..size)?;
+            if &data[4..8] == kind {
+                return Some(contents);
+            }
+            data = &data[size..];
+        }
+        None
+    }
+    let movie = movie(path).ok()?;
+    let mut rest = &movie[..];
+    while rest.len() >= 8 {
+        let size = u32::from_be_bytes(rest[..4].try_into().ok()?) as usize;
+        let track = rest.get(8..size)?;
+        let table = (&rest[4..8] == b"trak")
+            .then(|| inside(track, b"mdia"))
+            .flatten()
+            .filter(|media| {
+                inside(media, b"hdlr").is_some_and(|handler| handler.get(8..12) == Some(b"vide"))
+            })
+            .and_then(|media| inside(inside(inside(media, b"minf")?, b"stbl")?, b"stsd"));
+        if let Some(table) = table {
+            let entries = table.get(8..)?;
+            for (entry, record, codec) in [
+                (b"hvc1", b"hvcC", Codec::Hevc),
+                (b"hev1", b"hvcC", Codec::Hevc),
+                (b"av01", b"av1C", Codec::Av1),
+            ] {
+                if let Some(found) = inside(entries, entry) {
+                    return Parameters::from_record(codec, inside(found.get(78..)?, record)?);
+                }
+            }
+            return None;
+        }
+        rest = &rest[size..];
+    }
+    None
+}
+
+/// El índice del archivo, sin su cabecera.
+fn movie(path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    let mut offset = 0;
+    while offset < length {
+        let mut header = [0; 8];
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(&mut header)?;
+        let kind: [u8; 4] = header[4..].try_into().unwrap();
+        let mut size = u64::from(u32::from_be_bytes(header[..4].try_into().unwrap()));
+        let mut start = 8;
+        if size == 1 {
+            file.read_exact(&mut header)?;
+            size = u64::from_be_bytes(header);
+            start = 16;
+        }
+        if size < start || size > length - offset {
+            return Err(invalid_atoms());
+        }
+        if &kind == b"moov" {
+            if size > MAX_INDEX {
+                return Err(invalid_atoms());
+            }
+            let mut movie = vec![0; (size - start) as usize];
+            file.read_exact(&mut movie)?;
+            return Ok(movie);
+        }
+        offset += size;
+    }
+    Err(invalid_atoms())
+}
+
+/// Una grabación manual de varias horas necesita un índice grande.
+const MAX_INDEX: u64 = 512 * 1024 * 1024;
 
 /// Annex B (start codes) to length-prefixed units.
 pub fn length_prefixed(packet: &[u8]) -> Result<Vec<u8>> {
@@ -255,7 +352,7 @@ pub fn write(
         let duration = ticks(next.saturating_sub(origin), VIDEO_CLOCK)
             .saturating_sub(start)
             .max(1);
-        let packet = length_prefixed(frame.bytes())?;
+        let packet = video.parameters.sample(frame.bytes())?;
         mux.video(start, duration, frame.is_keyframe, packet)?;
     }
     while block < blocks {
@@ -317,7 +414,12 @@ fn write_audio_block(mux: &mut Mux, tracks: &mut [AudioSamples<'_>], block: u64)
     Ok(())
 }
 
-fn label_audio_tracks<'a>(path: &Path, mut names: impl Iterator<Item = &'a str>) -> io::Result<()> {
+/// Pone nombre a las pistas de audio y describe el video con su códec real.
+fn label_tracks<'a>(
+    path: &Path,
+    mut names: impl Iterator<Item = &'a str>,
+    record: Option<&(Codec, Vec<u8>)>,
+) -> io::Result<()> {
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
     let length = file.metadata()?.len();
     let mut offset = 0;
@@ -338,13 +440,12 @@ fn label_audio_tracks<'a>(path: &Path, mut names: impl Iterator<Item = &'a str>)
         if &kind == b"moov" {
             // Media Foundation finaliza con moov después de mdat. Al reescribir
             // ese índice, los offsets de los datos ya guardados siguen vigentes.
-            // Una grabación manual de varias horas necesita un índice grande.
-            if offset + size != length || size > 512 * 1024 * 1024 {
+            if offset + size != length || size > MAX_INDEX {
                 return Err(invalid_atoms());
             }
             let mut movie = vec![0; (size - header_size) as usize];
             file.read_exact(&mut movie)?;
-            let movie = relabel(&movie, &mut names)?;
+            let movie = rewrite_tracks(&movie, &mut names, &mut 0, None, record)?;
             if names.next().is_some() {
                 return Err(invalid_atoms());
             }
@@ -358,10 +459,6 @@ fn label_audio_tracks<'a>(path: &Path, mut names: impl Iterator<Item = &'a str>)
         file.seek(SeekFrom::Start(offset))?;
     }
     Err(invalid_atoms())
-}
-
-fn relabel<'a>(data: &[u8], names: &mut impl Iterator<Item = &'a str>) -> io::Result<Vec<u8>> {
-    rewrite_tracks(data, names, &mut 0, None)
 }
 
 fn audio_handler(mut data: &[u8]) -> io::Result<bool> {
@@ -391,6 +488,7 @@ fn rewrite_tracks<'a>(
     names: &mut impl Iterator<Item = &'a str>,
     audio_index: &mut usize,
     selected: Option<bool>,
+    record: Option<&(Codec, Vec<u8>)>,
 ) -> io::Result<Vec<u8>> {
     let mut result = Vec::with_capacity(data.len());
     while !data.is_empty() {
@@ -414,16 +512,16 @@ fn rewrite_tracks<'a>(
                 };
                 result.extend(atom(
                     kind,
-                    &rewrite_tracks(contents, names, audio_index, selected)?,
+                    &rewrite_tracks(contents, names, audio_index, selected, record)?,
                 )?);
             }
             b"mdia" => result.extend(atom(
                 kind,
-                &rewrite_tracks(contents, names, audio_index, selected)?,
+                &rewrite_tracks(contents, names, audio_index, selected, record)?,
             )?),
             b"minf" | b"stbl" => result.extend(atom(
                 kind,
-                &rewrite_tracks(contents, names, audio_index, selected)?,
+                &rewrite_tracks(contents, names, audio_index, selected, record)?,
             )?),
             b"stsd" => {
                 if contents.len() < 8 {
@@ -435,6 +533,7 @@ fn rewrite_tracks<'a>(
                     names,
                     audio_index,
                     selected,
+                    record,
                 )?);
                 result.extend(atom(kind, &entries)?);
             }
@@ -448,10 +547,20 @@ fn rewrite_tracks<'a>(
                     names,
                     audio_index,
                     selected,
+                    record,
                 )?);
                 // ISO nclx: primarias, transferencia y matriz BT.709; rango limitado.
                 entry.extend(atom(b"colr", b"nclx\0\x01\0\x01\0\x01\0")?);
-                result.extend(atom(kind, &entry)?);
+                let kind = record.map_or(*kind, |(codec, _)| codec.brand());
+                result.extend(atom(&kind, &entry)?);
+            }
+            b"avcC" if let Some((codec, record)) = record => {
+                let kind = if *codec == Codec::Av1 {
+                    b"av1C"
+                } else {
+                    b"hvcC"
+                };
+                result.extend(atom(kind, record)?);
             }
             b"colr" => {}
             b"tkhd" if selected.is_some() => {

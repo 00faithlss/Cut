@@ -1,6 +1,6 @@
 //! Niveles medidos mientras la interfaz está visible. La escala corresponde a la
 //! duración del replay; los intervalos sin muestras quedan vacíos.
-use super::theme::{self, SCALE, Theme, px};
+use super::theme::{self, Theme, px};
 use super::widgets::Glyphs;
 use gpui::{prelude::*, *};
 use std::collections::VecDeque;
@@ -87,8 +87,8 @@ fn paint_tape(
     window: &mut Window,
 ) {
     // Drawn in design pixels; `px` scales them back to the screen.
-    let w: f64 = (f32::from(bounds.size.width) / SCALE) as f64;
-    let h: f64 = (f32::from(bounds.size.height) / SCALE) as f64;
+    let w: f64 = (f32::from(bounds.size.width) / theme::scale()) as f64;
+    let h: f64 = (f32::from(bounds.size.height) / theme::scale()) as f64;
     if w < 20. || h < CH {
         return;
     }

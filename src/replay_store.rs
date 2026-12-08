@@ -1,6 +1,8 @@
 use std::{collections::VecDeque, io, sync::Arc, time::Duration};
 
-use win_native_media::encoder::{EncodedSample, ParameterSets};
+use win_native_media::encoder::EncodedSample;
+
+use crate::codec::Parameters;
 
 #[derive(Clone)]
 pub(crate) struct Frame {
@@ -42,7 +44,7 @@ pub(super) struct Buffer {
     // Cada GOP empieza con un fotograma que puede decodificarse por sí solo.
     groups: VecDeque<Vec<Frame>>,
     bytes: usize,
-    pub parameters: ParameterSets,
+    pub parameters: Parameters,
     pub error: Option<String>,
     /// Grabación manual en marcha: recibe cada fotograma que entra al historial.
     pub sink: Option<std::sync::mpsc::Sender<Frame>>,

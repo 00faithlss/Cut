@@ -160,8 +160,12 @@ impl Studio {
         )
     }
 
-    /// Abre Ajustes y baja hasta "Espacio en disco" cuando la página ya está medida.
     fn open_space(&mut self, cx: &mut Context<Self>) {
+        self.open_section(SECTION, cx);
+    }
+
+    /// Abre Ajustes y baja hasta una tarjeta cuando la página ya está medida.
+    pub(super) fn open_section(&mut self, index: usize, cx: &mut Context<Self>) {
         self.set_tab(Tab::Settings, cx);
         cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -169,7 +173,7 @@ impl Studio {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.tab == Tab::Settings {
-                    this.scroll_to_section(SECTION, cx);
+                    this.scroll_to_section(index, cx);
                 }
             });
         })
@@ -238,7 +242,7 @@ impl Studio {
         card(th)
             .flex_none()
             .p(px(28.))
-            .max_w(px(760.))
+            .when(!self.wide, |d| d.max_w(px(760.)))
             .child(
                 div()
                     .flex()

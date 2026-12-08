@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     editor::{
-        clip::Kind as TrackKind,
+        clip::{Clip, Kind as TrackKind},
         compose::View,
         export::Request,
         job::{self, Event},
@@ -73,6 +73,8 @@ const PLAYHEAD_REACH: f32 = 6.;
 
 pub(super) struct Viewer {
     entry: Arc<Entry>,
+    /// El mismo clip con sus paquetes de audio, que la Biblioteca no guarda.
+    clip: Option<Arc<Clip>>,
     light: bool,
     pub(super) focus: FocusHandle,
     t: f64,
@@ -191,7 +193,9 @@ impl Viewer {
             }
         })
         .detach();
+        job::open(entry.clip.path.clone(), tx.clone());
         Self {
+            clip: None,
             muted: vec![false; entry.clip.tracks.len()],
             light,
             focus: cx.focus_handle(),
@@ -250,6 +254,14 @@ impl Viewer {
 
     fn dur(&self) -> f64 {
         self.entry.dur()
+    }
+
+    /// Las imágenes que siguen en la memoria de la ventana: GPUI no las suelta solas.
+    pub(super) fn take_images(&mut self) -> Vec<Arc<RenderImage>> {
+        let mut images = std::mem::take(&mut self.trash);
+        images.extend(self.shown.take().map(|(_, image)| image));
+        images.extend(self.strip.iter_mut().filter_map(Option::take));
+        images
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -347,6 +359,7 @@ impl Viewer {
                 }
                 self.save_in(directory);
             }
+            Event::Open(clip) => self.clip = Some(Arc::new(clip)),
             Event::Error(error) => self.error = Some(error),
             _ => {}
         }
@@ -360,14 +373,14 @@ impl Viewer {
         if w < 16 || h < 16 {
             return None;
         }
-        // Nunca más grande que el video, y en pasos de 16 para no redibujar por un píxel.
+        // Nunca más grande que el video, y en pasos de 16 para no redibujar por un píxel. El
+        // alto sale del ancho: redondeado por su cuenta, dejaba barras a los lados.
         let k = (f64::from(r.w) / f64::from(w))
             .min(f64::from(r.h) / f64::from(h))
             .min(1.);
-        let size = (
-            (((f64::from(w) * k) as u32) / 16 * 16).max(16),
-            (((f64::from(h) * k) as u32) / 16 * 16).max(16),
-        );
+        let width = (((f64::from(w) * k) as u32) / 16 * 16).max(16);
+        let height = f64::from(width) * f64::from(r.h) / f64::from(r.w);
+        let size = (width, (height.round() as u32).max(16));
         let last = self.dur() - 0.5 / f64::from(r.fps.max(1));
         Some(Shot {
             path: self.entry.clip.path.clone(),
@@ -406,6 +419,9 @@ impl Viewer {
     }
 
     fn sync_sound(&mut self) {
+        let Some(clip) = self.clip.clone() else {
+            return;
+        };
         let silent = self.muted.iter().all(|m| *m);
         if !self.playing || silent || self.behind() {
             if self.plan.take().is_some() {
@@ -420,7 +436,7 @@ impl Viewer {
             .is_some_and(|p| p.edit.tracks == edit.tracks && (p.now() - self.t).abs() < 0.18);
         if !current {
             let plan = Play {
-                clip: self.entry.clip.clone(),
+                clip,
                 sources: Vec::new(),
                 edit,
                 solo: None,
@@ -598,20 +614,20 @@ impl Viewer {
                 };
             }
             Grab::Strip => {
-                let t = self.time_on(&self.rail, x, 7. * theme::SCALE);
+                let t = self.time_on(&self.rail, x, 7. * theme::scale());
                 self.t = t.clamp(self.a, self.b);
                 self.playing = false;
             }
             Grab::A => {
-                let t = self.time_on(&self.rail, x, 7. * theme::SCALE);
+                let t = self.time_on(&self.rail, x, 7. * theme::scale());
                 self.set_a((t * 10.).round() / 10.);
             }
             Grab::B => {
-                let t = self.time_on(&self.rail, x, 7. * theme::SCALE);
+                let t = self.time_on(&self.rail, x, 7. * theme::scale());
                 self.set_b((t * 10.).round() / 10.);
             }
             Grab::Range { from, a, b } => {
-                let t = self.time_on(&self.rail, x, 7. * theme::SCALE);
+                let t = self.time_on(&self.rail, x, 7. * theme::scale());
                 // El tramo conserva su duración y no sale del clip.
                 let shift = (((t - from) * 10.).round() / 10.).clamp(-a, self.dur() - b);
                 self.a = a + shift;
@@ -649,17 +665,17 @@ impl Viewer {
     /// Qué tirador toma un clic en la tira: el más cercano si está a mano.
     fn strip_grab(&self, x: Pixels) -> Grab {
         let b = self.rail.get();
-        let inset = 7. * theme::SCALE;
+        let inset = 7. * theme::scale();
         let width = (f32::from(b.size.width) - 2. * inset).max(1.);
         let at = |t: f64| f32::from(b.left()) + inset + width * (t / self.dur()) as f32;
         let x = f32::from(x);
         let (da, db) = ((x - at(self.a)).abs(), (x - at(self.b)).abs());
-        let reach = 16. * theme::SCALE;
+        let reach = 16. * theme::scale();
         if da <= reach && da <= db {
             Grab::A
         } else if db <= reach {
             Grab::B
-        } else if (x - at(self.t)).abs() <= PLAYHEAD_REACH * theme::SCALE {
+        } else if (x - at(self.t)).abs() <= PLAYHEAD_REACH * theme::scale() {
             // La línea blanca recorre el clip, aunque esté dentro del tramo.
             Grab::Strip
         } else if (at(self.a)..=at(self.b)).contains(&x) {
@@ -1021,7 +1037,7 @@ impl Viewer {
     fn trim_panel(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
         let dur = self.dur();
         let rail = self.rail.get();
-        let inset = 7. * theme::SCALE;
+        let inset = 7. * theme::scale();
         let width = (f32::from(rail.size.width) - 2. * inset).max(0.);
         let at = |t: f64| gpui::px(inset + width * (t / dur) as f32);
         let (xa, xb, xt) = (at(self.a), at(self.b), at(self.t));
@@ -1392,6 +1408,13 @@ impl Render for Viewer {
             let w = sw.min(room * aspect);
             (w, w / aspect)
         };
+        // El diálogo crece con la ventana hasta donde el video entra entero.
+        let dialog_w = if trim {
+            px(1060.)
+        } else {
+            let room = f32::from(view.height) - f32::from(px(46. + 40. + 42. + 36. + 44. + 60.));
+            px(940.).max(gpui::px(room * aspect).min(view.width * 0.86) + px(46.))
+        };
         let image = self.shown.as_ref().map(|(_, i)| i.clone());
         let silent = !self.muted.is_empty() && self.muted.iter().all(|m| *m);
         let video_area = self.video.clone();
@@ -1600,7 +1623,7 @@ impl Render for Viewer {
                     d.size_full().pt(px(20.)).px(px(24.)).pb(px(22.))
                 } else {
                     d.w_full()
-                        .max_w(px(if trim { 1060. } else { 940. }))
+                        .max_w(dialog_w)
                         .max_h_full()
                         .pt(px(20.))
                         .px(px(22.))

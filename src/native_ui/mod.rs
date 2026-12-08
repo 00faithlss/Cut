@@ -15,6 +15,7 @@ mod settings;
 mod space;
 mod tape;
 mod theme;
+mod tour;
 mod tray;
 mod viewer;
 mod widgets;
@@ -145,10 +146,18 @@ struct Studio {
     light: bool,
     tab: Tab,
     tab_gen: usize,
+    /// Ventana ancha: las páginas reparten su contenido en más columnas.
+    wide: bool,
+    /// Dónde quedó cada tarjeta de Ajustes.
+    sections: HashMap<usize, Rc<std::cell::Cell<Bounds<Pixels>>>>,
+    /// Presentación de lo nuevo, en la función que muestra.
+    tour: Option<tour::Tour>,
     news: bool,
     news_closing: bool,
     news_gen: usize,
     news_from: String,
+    /// Códec que se intentó elegir y este equipo no admite.
+    codec_tip: Option<crate::codec::Codec>,
     /// Versión cuyo aviso de actualización se cerró en esta sesión.
     update_hidden: Option<String>,
     focus: FocusHandle,
@@ -619,7 +628,10 @@ impl Studio {
         let library_empty = self.tab == Tab::Library
             && self.gallery.loaded_empty()
             && self.gallery.confirm.is_none();
-        (self.tab == Tab::Capture || library_empty) && !self.news && self.conflict.is_none()
+        (self.tab == Tab::Capture || library_empty)
+            && !self.news
+            && self.tour.is_none()
+            && self.conflict.is_none()
     }
 
     /// Whether the microphone is currently open to the clip.
@@ -1086,6 +1098,7 @@ impl Studio {
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.animate_scroll(window);
+        self.wide = f32::from(window.viewport_size().width) / theme::scale() >= 1500.;
         if self.news {
             self.news_scroll.animate(window);
         }
@@ -1134,6 +1147,8 @@ impl Render for Studio {
             );
         let rail = self.rail(&th, cx);
         let news = self.news.then(|| self.news_sheet(&th, cx));
+        let tour = self.tour_dialog(&th, cx);
+        let share = self.share_card(&th, cx);
         let conflict = self.conflict.map(|c| self.conflict_modal(&th, c, cx));
         let select = self.select_overlay(&th, window, cx);
         let toast = self.notice_toast(&th);
@@ -1163,6 +1178,8 @@ impl Render for Studio {
                     s.cancel_edit("Edición cancelada.");
                 } else if s.news {
                     s.close_news(cx);
+                } else if s.tour.is_some() {
+                    s.close_tour(cx);
                 } else if s.menu {
                     s.menu = false;
                 }
@@ -1211,9 +1228,11 @@ impl Render for Studio {
             )
             .children(toast)
             .children(library_layers)
+            .children(share)
             .children(update_card)
             .children(select)
             .children(news)
+            .children(tour)
             .children(conflict)
     }
 }
@@ -1303,7 +1322,6 @@ pub fn run() -> crate::replay::Result<()> {
                         let current = env!("CARGO_PKG_VERSION");
                         let news_from = prefs.seen_version.clone();
                         let updated = prefs.needs_news(returning, current);
-                        let news = updated;
                         if !updated && prefs.seen_version != current {
                             prefs.seen_version = current.into();
                             let _ = prefs.save();
@@ -1320,7 +1338,7 @@ pub fn run() -> crate::replay::Result<()> {
                                     .timer(Duration::from_millis(33))
                                     .await;
                                 let alive = this.update(cx, |this, cx| {
-                                    if this.tab == Tab::Library && this.gallery_poll(this.visible) {
+                                    if this.gallery_shown() && this.gallery_poll(this.visible) {
                                         cx.notify();
                                     }
                                 });
@@ -1368,7 +1386,7 @@ pub fn run() -> crate::replay::Result<()> {
                                             this.controller.send(C::Visible(visible));
                                         }
                                         let mut redraw = this.sync_state();
-                                        redraw |= this.discord_poll(cx);
+                                        redraw |= this.discord_poll();
                                         this.space_poll(cx);
                                         this.overlay_sync(cx);
                                         if let Some(tray) = &mut this.tray {
@@ -1474,10 +1492,15 @@ pub fn run() -> crate::replay::Result<()> {
                             light,
                             tab: Tab::Capture,
                             tab_gen: 0,
-                            news,
+                            wide: false,
+                            sections: HashMap::new(),
+                            tour: updated.then(tour::Tour::default),
+                            news: false,
                             news_closing: false,
                             news_gen: 0,
                             news_from,
+
+                            codec_tip: None,
                             update_hidden: None,
                             focus,
                             editing: None,
@@ -1585,7 +1608,9 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = window.viewport_size();
+        theme::fit(f32::from(view.width), f32::from(view.height));
         let studio = self.studio.read(cx);
         let tape = self.slot.get().filter(|_| studio.tape_visible());
         // El reproductor va en su propia capa: sus 60 cuadros por segundo no redibujan

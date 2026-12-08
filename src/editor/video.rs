@@ -14,7 +14,7 @@ use windows::{
     core::{GUID, Interface},
 };
 
-use super::clip;
+use super::{clip, hevc};
 use crate::replay::Result;
 
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
@@ -87,15 +87,26 @@ pub fn describe(
     }
 }
 
+enum Image {
+    Sample(IMFSample),
+    Texture(std::rc::Rc<ID3D11Texture2D>),
+}
+
 /// One decoded picture.
 pub struct Picture {
-    sample: IMFSample,
+    image: Image,
     /// Presentation time in seconds.
     pub time: f64,
 }
 
+enum Source {
+    Media(IMFSourceReader),
+    /// HEVC where Windows has no decoder for it.
+    Hevc(Box<hevc::Decoder>),
+}
+
 pub struct Reader {
-    reader: IMFSourceReader,
+    source: Source,
     context: ID3D11DeviceContext,
     /// Visible and padded size of the picture.
     pub size: (u32, u32),
@@ -107,6 +118,26 @@ pub struct Reader {
 
 impl Reader {
     pub fn open(path: &Path, device: &ID3D11Device) -> Result<Self> {
+        Self::media(path, device).or_else(|error| {
+            let decoder = hevc::Decoder::open(path, device).map_err(|own| {
+                crate::log_warn!("No se pudo decodificar el video: {error}; {own}");
+                own
+            })?;
+            let (size, coded) = decoder.sizes();
+            let mut desc = describe(coded.0, coded.1, DXGI_FORMAT_NV12);
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE.0 as u32;
+            Ok(Self {
+                source: Source::Hevc(Box::new(decoder)),
+                context: unsafe { device.GetImmediateContext()? },
+                size,
+                coded,
+                surface: texture(device, &desc)?,
+                ended: false,
+            })
+        })
+    }
+
+    fn media(path: &Path, device: &ID3D11Device) -> Result<Self> {
         unsafe {
             clip::start()?;
             let options = clip::attributes()?;
@@ -135,7 +166,7 @@ impl Reader {
             let mut desc = describe(coded.0, coded.1, DXGI_FORMAT_NV12);
             desc.BindFlags = D3D11_BIND_SHADER_RESOURCE.0 as u32;
             Ok(Self {
-                reader,
+                source: Source::Media(reader),
                 context: device.GetImmediateContext()?,
                 size,
                 coded,
@@ -147,17 +178,32 @@ impl Reader {
 
     /// Move to the key frame at or before `time`; the next `read` returns from there.
     pub fn seek(&mut self, time: f64) -> Result<()> {
-        let position = PROPVARIANT::from((time.max(0.) * 1e7) as i64);
-        unsafe { self.reader.SetCurrentPosition(&GUID::zeroed(), &position)? };
+        match &mut self.source {
+            Source::Media(reader) => {
+                let position = PROPVARIANT::from((time.max(0.) * 1e7) as i64);
+                unsafe { reader.SetCurrentPosition(&GUID::zeroed(), &position)? };
+            }
+            Source::Hevc(decoder) => decoder.seek(time.max(0.)),
+        }
         self.ended = false;
         Ok(())
     }
 
     pub fn read(&mut self) -> Result<Option<Picture>> {
+        let reader = match &mut self.source {
+            Source::Media(reader) => reader,
+            Source::Hevc(decoder) => {
+                let found = decoder.read()?;
+                return Ok(found.map(|(texture, time)| Picture {
+                    image: Image::Texture(texture),
+                    time,
+                }));
+            }
+        };
         while !self.ended {
             let (mut flags, mut time, mut sample) = (0u32, 0i64, None);
             unsafe {
-                self.reader.ReadSample(
+                reader.ReadSample(
                     VIDEO,
                     0,
                     None,
@@ -171,7 +217,7 @@ impl Reader {
             }
             if let Some(sample) = sample {
                 return Ok(Some(Picture {
-                    sample,
+                    image: Image::Sample(sample),
                     time: time as f64 / 1e7,
                 }));
             }
@@ -193,33 +239,34 @@ impl Reader {
         index: u32,
         size: (u32, u32),
     ) -> Result<()> {
+        let area = D3D11_BOX {
+            left: 0,
+            top: 0,
+            front: 0,
+            right: size.0,
+            bottom: size.1,
+            back: 1,
+        };
+        let copy = |source: &ID3D11Texture2D, slice: u32| unsafe {
+            self.context
+                .CopySubresourceRegion(target, index, 0, 0, 0, source, slice, Some(&area));
+        };
+        let sample = match &picture.image {
+            Image::Sample(sample) => sample,
+            Image::Texture(texture) => {
+                copy(texture, 0);
+                return Ok(());
+            }
+        };
         unsafe {
-            let buffer = picture.sample.GetBufferByIndex(0)?;
+            let buffer = sample.GetBufferByIndex(0)?;
             if let Ok(dxgi) = buffer.cast::<IMFDXGIBuffer>() {
                 let mut raw = std::ptr::null_mut();
                 dxgi.GetResource(&ID3D11Texture2D::IID, &mut raw)?;
-                let source = ID3D11Texture2D::from_raw(raw);
-                let area = D3D11_BOX {
-                    left: 0,
-                    top: 0,
-                    front: 0,
-                    right: size.0,
-                    bottom: size.1,
-                    back: 1,
-                };
-                self.context.CopySubresourceRegion(
-                    target,
-                    index,
-                    0,
-                    0,
-                    0,
-                    &source,
-                    dxgi.GetSubresourceIndex()?,
-                    Some(&area),
-                );
+                copy(&ID3D11Texture2D::from_raw(raw), dxgi.GetSubresourceIndex()?);
                 return Ok(());
             }
-            let buffer = picture.sample.ConvertToContiguousBuffer()?;
+            let buffer = sample.ConvertToContiguousBuffer()?;
             let (mut data, mut length) = (std::ptr::null_mut(), 0);
             buffer.Lock(&mut data, None, Some(&mut length))?;
             let pitch = self.coded.0 as usize;

@@ -301,8 +301,10 @@ impl Editor {
         let recorded = open.clip.recorded;
         let edit = &open.doc.edit;
         let total = edit.total();
-        let eff = settings.effective(recorded, total);
         let framing = open.framing;
+        let again = settings.reencode(&framing) || !self.copyable;
+        let source = if again { recorded.as_h264() } else { recorded };
+        let eff = settings.effective(source, total);
         let (rw, rh) = ratio_size(open, framing.ratio);
         let ratio = (
             ratio_key(open, framing.ratio),
@@ -344,7 +346,6 @@ impl Editor {
                 format!(" Silenciadas: {}.", excluded.join(", "))
             }
         );
-        let again = settings.reencode(&framing) || !self.copyable;
         let mut reasons = Vec::new();
         if settings.preset == Preset::Light {
             reasons.push("ajusta la calidad al tamaño máximo");
@@ -725,7 +726,7 @@ impl Editor {
         let text = self.open.as_ref().map_or(String::new(), |open| {
             let eff = open
                 .settings
-                .effective(open.clip.recorded, open.doc.edit.total());
+                .effective(open.clip.recorded.as_h264(), open.doc.edit.total());
             if open.settings.reencode(&open.framing) || !self.copyable {
                 format!(
                     "Volviendo a codificar a {} · {} FPS · {} Mb/s. La captura de Cut sigue activa.",

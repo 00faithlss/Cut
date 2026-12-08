@@ -6,9 +6,11 @@ use std::{
 };
 
 use crate::{
+    codec::Codec,
     editor::{
         clip::Clip,
-        export::{self, Request},
+        export::Request,
+        helper,
         model::{Edit, Framing, Preset, Settings},
     },
     replay::Result,
@@ -39,10 +41,11 @@ fn clean(folder: &Path) {
     }
 }
 
-/// El archivo listo para pegar. Un clip que ya cabe se copia tal cual.
+/// El archivo listo para pegar. Un clip que ya cabe se copia tal cual, salvo que esté en
+/// un códec que Discord no muestra.
 pub fn prepare(clip: &Arc<Clip>, progress: &mut dyn FnMut(f64) -> bool) -> Result<(PathBuf, u64)> {
     let bytes = std::fs::metadata(&clip.path)?.len();
-    if bytes < MAX_BYTES {
+    if bytes < MAX_BYTES && clip.recorded.codec == Codec::H264 {
         return Ok((clip.path.clone(), bytes));
     }
     if clip.dur > MAX_SECONDS {
@@ -63,7 +66,7 @@ pub fn prepare(clip: &Arc<Clip>, progress: &mut dyn FnMut(f64) -> bool) -> Resul
             },
             name: clip.stem(),
         };
-        match export::render(clip, &[], &request, &folder, progress) {
+        match helper::render(clip, &[], &request, &folder, progress) {
             Ok(done) => {
                 let bytes = std::fs::metadata(&done.path)?.len();
                 return Ok((done.path, bytes));

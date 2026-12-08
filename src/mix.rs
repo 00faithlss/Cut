@@ -3,9 +3,9 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use win_native_media::audio::{EncodedAudio, aac::AacEncoder};
+use win_native_media::audio::EncodedAudio;
 
-use crate::{audio::History, replay::Result};
+use crate::{aac, audio::History, replay::Result};
 
 const RATE: u64 = 48_000;
 const FRAMES: usize = 1024;
@@ -16,7 +16,8 @@ const PCM_CEILING: f32 = 23_197.0; // -3 dBFS antes de la codificación AAC.
 
 pub struct Mix {
     channels: u16,
-    encoder: AacEncoder,
+    /// Se abre con el primer bloque que se codifica y se suelta en pausa.
+    encoder: Option<aac::Encoder>,
     pending: BTreeMap<u64, Box<[i32; FRAMES * 2]>>,
     spare: Option<Box<[i32; FRAMES * 2]>>,
     rendered_until: u64,
@@ -44,8 +45,8 @@ fn block_time(index: u64) -> Duration {
     Duration::from_nanos((u128::from(index) * FRAMES as u128 * FRAME_NS / u128::from(RATE)) as u64)
 }
 
-fn encoder(channels: u16) -> Result<AacEncoder> {
-    Ok(AacEncoder::new(
+fn encoder(channels: u16) -> Result<aac::Encoder> {
+    Ok(aac::Encoder::new(
         RATE as u32,
         channels,
         if channels == 1 { 96_000 } else { 128_000 },
@@ -56,7 +57,7 @@ impl Mix {
     pub fn new(channels: u16) -> Result<Self> {
         Ok(Self {
             channels,
-            encoder: encoder(channels)?,
+            encoder: None,
             pending: BTreeMap::new(),
             spare: None,
             rendered_until: 0,
@@ -69,12 +70,11 @@ impl Mix {
 
     /// Activa o pausa la codificación AAC. Al reanudarla empieza un codificador nuevo
     /// para que su retardo inicial no se mezcle con audio de antes de la pausa.
-    pub fn set_encoding(&mut self, encoding: bool) -> Result<()> {
-        if encoding && !self.encoding {
-            self.encoder = encoder(self.channels)?;
+    pub fn set_encoding(&mut self, encoding: bool) {
+        if !encoding {
+            self.encoder = None;
         }
         self.encoding = encoding;
-        Ok(())
     }
 
     pub fn combined() -> Result<Self> {
@@ -157,7 +157,9 @@ impl Mix {
     pub fn finish(mut self, time: Duration, history: &mut History) -> Result<()> {
         let ready = samples_at(time) / FRAMES as u64;
         self.render_before(ready, history)?;
-        self.encoder.drain(&mut self.encoded)?;
+        if let Some(encoder) = &self.encoder {
+            encoder.drain(&mut self.encoded)?;
+        }
         history.packets.extend(self.encoded.drain(..).map(Arc::new));
         // Media Foundation redondea las marcas de tiempo a 100 ns.
         let boundary = block_time(ready).saturating_sub(Duration::from_nanos(100));
@@ -205,8 +207,11 @@ impl Mix {
             }
             if self.encoding {
                 let timestamp = block_time(index);
-                self.encoder
-                    .encode(&pcm[..samples * 2], timestamp, &mut self.encoded)?;
+                let encoder = match &mut self.encoder {
+                    Some(encoder) => encoder,
+                    empty => empty.insert(encoder(self.channels)?),
+                };
+                encoder.encode(&pcm[..samples * 2], timestamp, &mut self.encoded)?;
                 history.packets.extend(self.encoded.drain(..).map(Arc::new));
             }
         }
@@ -277,7 +282,7 @@ mod tests {
         let mut mix = Mix::new(2)?;
         let mut history = mix.new_history("Fuente");
         let pcm = 1500i16.to_le_bytes().repeat(FRAMES * 8 * 2);
-        mix.set_encoding(false)?;
+        mix.set_encoding(false);
         mix.add(Duration::from_secs(1), &pcm, 2);
         mix.render(Duration::from_secs(2), &mut history)?;
         assert!(history.packets.is_empty(), "No debe codificar en pausa");
@@ -286,7 +291,7 @@ mod tests {
         // El bloque AAC que contiene el segundo 3; Media Foundation redondea a 100 ns.
         let resumed = block_time(samples_at(Duration::from_secs(3)) / FRAMES as u64)
             .saturating_sub(Duration::from_nanos(100));
-        mix.set_encoding(true)?;
+        mix.set_encoding(true);
         mix.add(Duration::from_secs(3), &pcm, 2);
         mix.render(Duration::from_secs(4), &mut history)?;
         assert!(!history.packets.is_empty(), "Falta audio AAC al reanudar");

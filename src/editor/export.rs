@@ -5,10 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use win_native_media::{
-    VideoConfig,
-    encoder::{EncodedSample, ParameterSets},
-};
+use win_native_media::{VideoConfig, encoder::EncodedSample};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
 
 use super::{
@@ -19,7 +16,8 @@ use super::{
     video::{self, Picture, Reader},
 };
 use crate::{
-    audio::History, clip_name, gpu::Encoder, mix::Mix, mp4, replay::Result, scale::Scaler,
+    audio::History, clip_name, codec::Parameters, gpu::Encoder, mix::Mix, mp4, replay::Result,
+    scale::Scaler,
 };
 
 type Progress<'a> = &'a mut dyn FnMut(f64) -> bool;
@@ -101,7 +99,7 @@ pub fn copies(clip: &Clip, edit: &Edit, framing: &Framing, settings: &Settings) 
             .is_some_and(|plan| plan.iter().all(|part| part.encode == 0))
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 pub struct Request {
     pub edit: Edit,
     pub framing: Framing,
@@ -109,6 +107,7 @@ pub struct Request {
     pub name: String,
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
 pub struct Exported {
     pub path: PathBuf,
     pub width: u32,
@@ -157,10 +156,7 @@ pub fn render(
                 width: clip.recorded.w,
                 height: clip.recorded.h,
                 fps: clip.recorded.fps,
-                parameters: ParameterSets {
-                    sps: index.sps.clone(),
-                    pps: index.pps.clone(),
-                },
+                parameters: index.parameters.clone(),
             };
             let mut mux = mp4::Mux::create(&temporary, file, &video, audio.names())?;
             let mut source = File::open(&clip.path)?;
@@ -178,7 +174,10 @@ pub fn render(
                     active(progress, 0.82 * relative / edit.total())?;
                     let (key, packet) = if i < part.encode {
                         let packet = boundary.next().ok_or("Falta un fotograma del corte.")?;
-                        (packet.is_keyframe, mp4::into_length_prefixed(packet.data)?)
+                        (
+                            packet.is_keyframe,
+                            video.parameters.own_sample(packet.data)?,
+                        )
                     } else {
                         Clip::read(&mut source, sample, &mut bytes)?;
                         (sample.key, bytes.clone())
@@ -265,7 +264,7 @@ pub fn frame(
     compositor.pixels()
 }
 
-/// Los tramos codificados y copiados comparten una sola descripción AVC.
+/// Los tramos codificados y copiados comparten una sola descripción del video.
 /// Si el codificador no coincide con el original, se codifica todo el recorte.
 fn encode_boundaries(
     clip: &Clip,
@@ -295,7 +294,7 @@ fn encode_boundaries(
         let mut packets = Vec::new();
         if part.encode != 0 {
             let prefix = &part.samples[..part.encode];
-            let mut encoder = Encoder::new(&device, config)?;
+            let mut encoder = Encoder::new(&device, config, original.parameters.codec)?;
             reader.seek(prefix[0].time)?;
             for sample in prefix {
                 let picture = loop {
@@ -336,8 +335,7 @@ fn encode_boundaries(
             encoder.drain(&mut packets)?;
             if packets.len() != prefix.len()
                 || !packets.first().is_some_and(|packet| packet.is_keyframe)
-                || encoder.parameters.sps != original.sps
-                || encoder.parameters.pps != original.pps
+                || encoder.parameters != original.parameters
             {
                 return Err("El codificador usa parámetros diferentes a los del clip.".into());
             }
@@ -459,7 +457,9 @@ fn encode(
 ) -> Result<(mp4::Mux, (u32, u32, u32))> {
     let edit = &request.edit;
     let (path, file) = target;
-    let effective = request.settings.effective(clip.recorded, edit.total());
+    let effective = request
+        .settings
+        .effective(clip.recorded.as_h264(), edit.total());
     let (w, h) = request
         .framing
         .dims(effective.h, (clip.recorded.w, clip.recorded.h));
@@ -492,7 +492,7 @@ fn encode(
     let mut file = Some(file);
     let count = (edit.total() * f64::from(fps)).ceil().max(1.) as u64;
     let mut processed = 0;
-    let mut flush = |packets: &mut Vec<EncodedSample>, parameters: &ParameterSets| -> Result<()> {
+    let mut flush = |packets: &mut Vec<EncodedSample>, parameters: &Parameters| -> Result<()> {
         if packets.is_empty() {
             return Ok(());
         }
@@ -515,7 +515,7 @@ fn encode(
                 start,
                 end.saturating_sub(start),
                 packet.is_keyframe,
-                mp4::into_length_prefixed(packet.data)?,
+                parameters.own_sample(packet.data)?,
             )?;
             processed += 1;
         }

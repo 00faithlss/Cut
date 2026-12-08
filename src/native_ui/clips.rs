@@ -5,7 +5,11 @@ use super::{
     theme::{self, Theme},
     widgets::{card, divider, ghost, h1, h2, icon, mono_text},
 };
-use crate::{audio::ClipAudio, controller::Command as C};
+use crate::{
+    audio::ClipAudio,
+    codec::{Codec, Support},
+    controller::Command as C,
+};
 use gpui::{prelude::*, *};
 
 const RES: [u32; 4] = [720, 1080, 1440, 2160];
@@ -36,6 +40,53 @@ fn set_fps(s: &mut Studio, i: usize) {
 fn set_bitrate(s: &mut Studio, i: usize) {
     s.set_profile(|p| p.bitrate = BITRATE[i] as _);
 }
+fn set_codec(s: &mut Studio, i: usize) {
+    let codec = Codec::ALL[i];
+    let able = crate::codec::support(codec);
+    s.codec_tip = (!able.records || !able.plays).then_some(codec);
+    if s.codec_tip.is_none() {
+        s.set_profile(|p| p.codec = codec);
+    }
+}
+
+fn codec_text(codec: Codec) -> &'static str {
+    match codec {
+        Codec::H264 => "El más compatible: se reproduce en todas partes.",
+        Codec::Hevc => {
+            "Mismo detalle con cerca de 40 % menos de espacio. Lo graban casi todas las GPU de los últimos años."
+        }
+        Codec::Av1 => "El más eficiente: cerca de la mitad del espacio de H.264.",
+    }
+}
+
+/// Lo que conviene saber antes de compartir esos clips.
+fn codec_warning(codec: Codec) -> Option<&'static str> {
+    match codec {
+        Codec::H264 => None,
+        _ => Some(
+            "Discord, WhatsApp y otros programas pueden no abrir estos clips. Copiar para Discord los convierte a H.264.",
+        ),
+    }
+}
+
+/// Por qué no se puede elegir un códec en este equipo.
+fn codec_missing(codec: Codec, able: Support) -> String {
+    if !able.records {
+        let needs = match codec {
+            Codec::Av1 => {
+                " Necesita una NVIDIA RTX 40, una AMD RX 7000, una Intel Arc o algo más nuevo."
+            }
+            _ => "",
+        };
+        format!("Tu GPU no puede grabar en {}.{needs}", codec.name())
+    } else {
+        format!(
+            "Tu GPU graba en {0}, pero Windows no puede reproducirlo. Instala la extensión de video {0} de Microsoft Store y vuelve a abrir Cut.",
+            codec.name()
+        )
+    }
+}
+
 fn set_audio_mode(s: &mut Studio, i: usize) {
     s.set_audio(|a| {
         a.clip_audio = if i == 0 {
@@ -131,7 +182,8 @@ impl Studio {
     pub(super) fn clips(&mut self, th: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = self.state.profile.clone();
         let monitor = p.monitor;
-        let mb = (p.bitrate as f64 * p.seconds as f64) / 8.;
+        let mbps = f64::from(p.bitrate * p.codec.percent()) / 100.;
+        let mb = mbps * p.seconds as f64 / 8.;
         let heavy = mb >= 2000.;
         let est = if mb >= 1000. {
             format!("≈ {:.1} GB", mb / 1000.).replace('.', ",")
@@ -255,7 +307,23 @@ impl Studio {
             };
         let res_labels = RES.iter().map(|v| format!("{v}p")).collect();
         let fps_labels = FPS.iter().map(|v| v.to_string()).collect();
-        let br_labels = BITRATE.iter().map(|v| format!("{v} Mb/s")).collect();
+        let br_labels = BITRATE
+            .iter()
+            .map(|v| format!("{} Mb/s", v * p.codec.percent() / 100))
+            .collect();
+        let codec_labels = Codec::ALL.iter().map(|c| c.name().to_string()).collect();
+        let hint = |text: String, color: Hsla| {
+            div()
+                .ml(px(132.))
+                .mt(px(-10.))
+                .text_size(px(12.))
+                .line_height(relative(1.5))
+                .text_color(color)
+                .child(text)
+        };
+        let missing = self
+            .codec_tip
+            .map(|codec| codec_missing(codec, crate::codec::support(codec)));
         let video = card(th)
             .p(px(28.))
             .child(h2("Video y audio").mb(px(24.)))
@@ -299,6 +367,21 @@ impl Studio {
                                     )),
                             )
                         },
+                    )
+                    .child(group(
+                        self,
+                        "Códec",
+                        "seg-codec",
+                        codec_labels,
+                        p.codec as usize,
+                        true,
+                        set_codec,
+                        cx,
+                    ))
+                    .child(hint(codec_text(p.codec).into(), th.muted))
+                    .when_some(
+                        missing.or(codec_warning(p.codec).map(Into::into)),
+                        |d, text| d.child(hint(text, th.warn_text)),
                     )
                     .child(group(
                         self,
@@ -472,7 +555,7 @@ impl Studio {
                             .justify_between()
                             .mt(px(8.))
                             .child(mono_text(
-                                format!("{}p · {} FPS · {} Mb/s · sin audio", p.height, p.fps, p.bitrate),
+                                format!("{}p · {} FPS · {mbps:.0} Mb/s · sin audio", p.height, p.fps),
                                 11.,
                                 th.muted,
                             ))

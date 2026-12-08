@@ -17,6 +17,7 @@ use super::{
     audio::{Bank, RATE},
     clip::Clip,
     compose::{Compositor, View},
+    helper,
     items::Text,
     model::Edit,
     video::{self, Picture, Reader},
@@ -33,7 +34,7 @@ pub struct Image {
 }
 
 /// What a thread has to draw.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Shot {
     pub path: PathBuf,
     pub time: f64,
@@ -114,7 +115,7 @@ const RELEASE_AFTER: Duration = Duration::from_secs(10);
 
 /// Dibuja los pedidos de `inbox` hasta que se cierre, con un pintor que solo existe
 /// mientras hay trabajo.
-fn work<T>(inbox: &Latest<T>, mut each: impl FnMut(&mut Option<Painter>, T)) {
+fn work<T>(inbox: &Latest<T>, mut each: impl FnMut(&mut Option<Artist>, T)) {
     let Ok(_com) = crate::com::Mta::enter() else {
         return;
     };
@@ -128,11 +129,39 @@ fn work<T>(inbox: &Latest<T>, mut each: impl FnMut(&mut Option<Painter>, T)) {
     }
 }
 
-fn paint_with(painter: &mut Option<Painter>, shot: &Shot) -> Result<Image> {
-    if painter.is_none() {
-        *painter = Some(Painter::new()?);
+fn paint_with(painter: &mut Option<Artist>, shot: &Shot) -> Result<Image> {
+    let result = match painter {
+        Some(artist) => artist.paint(shot),
+        None => painter.insert(Artist::new()?).paint(shot),
+    };
+    // Un auxiliar que falló puede no volver a responder: el próximo pedido abre otro.
+    if result.is_err() {
+        *painter = None;
     }
-    painter.as_mut().ok_or("Sin video.")?.paint(shot)
+    result
+}
+
+/// Quien dibuja: este proceso en el Editor, uno auxiliar en la aplicación principal.
+enum Artist {
+    Here(Box<Painter>),
+    Helper(helper::Helper),
+}
+
+impl Artist {
+    fn new() -> Result<Self> {
+        Ok(if helper::enabled() {
+            Self::Helper(helper::Helper::start()?)
+        } else {
+            Self::Here(Box::new(Painter::new()?))
+        })
+    }
+
+    fn paint(&mut self, shot: &Shot) -> Result<Image> {
+        match self {
+            Self::Here(painter) => painter.paint(shot),
+            Self::Helper(helper) => helper.paint(shot),
+        }
+    }
 }
 
 /// Decodes one file and stays near the last position.
@@ -163,14 +192,14 @@ impl Source {
     }
 }
 
-struct Painter {
+pub(super) struct Painter {
     device: ID3D11Device,
     compositor: Compositor,
     source: Option<Source>,
 }
 
 impl Painter {
-    fn new() -> Result<Self> {
+    pub(super) fn new() -> Result<Self> {
         let device = video::device()?;
         Ok(Self {
             compositor: Compositor::new(&device)?,
@@ -179,7 +208,7 @@ impl Painter {
         })
     }
 
-    fn paint(&mut self, shot: &Shot) -> Result<Image> {
+    pub(super) fn paint(&mut self, shot: &Shot) -> Result<Image> {
         let result = self.draw(shot);
         if result.is_err() {
             self.source = None;

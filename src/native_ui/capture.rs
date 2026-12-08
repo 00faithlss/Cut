@@ -602,25 +602,37 @@ impl Studio {
                 .text_color(th.accent_text)
                 .child("ahora"),
         );
+        let wide = self.wide;
         card(th)
             .p(px(24.))
+            .when(wide, |d| d.flex_1().min_h(px(0.)))
             .child({
                 // Room for the tape; `Shell` draws it here on its own layer. A changed
                 // position asks for one full redraw so the layer follows.
                 let slot = self.tape_slot.clone();
-                div().relative().h(px(132.)).mx(px(-2.)).child(
-                    canvas(
-                        move |bounds, window, _| {
-                            if slot.get() != Some(bounds) {
-                                slot.set(Some(bounds));
-                                window.refresh();
-                            }
-                        },
-                        |_, _, _, _| {},
+                div()
+                    .relative()
+                    .map(|d| {
+                        if wide {
+                            d.flex_1().min_h(px(132.))
+                        } else {
+                            d.h(px(132.))
+                        }
+                    })
+                    .mx(px(-2.))
+                    .child(
+                        canvas(
+                            move |bounds, window, _| {
+                                if slot.get() != Some(bounds) {
+                                    slot.set(Some(bounds));
+                                    window.refresh();
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
                     )
-                    .absolute()
-                    .size_full(),
-                )
             })
             .child(ticks)
             .when(waiting, |d| d.child(self.waiting_footer(th, cx)))
@@ -730,9 +742,10 @@ impl Studio {
             )
             .child(mono_text(
                 format!(
-                    "{}p · {} FPS · H.264 {}",
+                    "{}p · {} FPS · {} {}",
                     p.height,
                     p.fps,
+                    p.codec.name(),
                     if self.state.software_encoding {
                         "CPU"
                     } else {
@@ -761,6 +774,7 @@ impl Studio {
             )
             .when(self.menu, |d| d.child(self.source_menu(th, cx)));
 
+        let wide = self.wide;
         let left = div()
             .flex()
             .flex_col()
@@ -779,7 +793,8 @@ impl Studio {
                     .child(widgets::backed(th, source_row).mt(px(6.))),
             )
             .child(self.mixer(th, cx))
-            .child(self.record_card(th, cx));
+            .child(self.record_card(th, cx))
+            .when(wide, |d| d.child(self.ptt_card(th, cx)));
 
         let right = div()
             .flex()
@@ -790,8 +805,8 @@ impl Studio {
             .min_w(px(340.))
             .justify_end()
             .gap(px(16.))
-            .pt(px(24.))
-            .child(self.ptt_card(th, cx))
+            .when(!wide, |d| d.pt(px(24.)).child(self.ptt_card(th, cx)))
+            .when(wide, |d| d.child(self.recent_clips(th, cx)))
             .child(self.replay_card(th, cx));
 
         vec![

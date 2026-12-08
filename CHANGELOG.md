@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.0
+
+- **Editor rediseñado.** Agrega lo que necesites desde la columna izquierda y edítalo en un panel que cambia según lo que selecciones.
+- **Texto y zoom.** Escribe sobre la imagen con la letra, el tamaño y el color que elijas, o acércala para destacar una jugada.
+- **Cámara lenta.** Ralentiza o acelera cualquier fragmento, de 0,25× a 2×, y elige si las voces mantienen su tono.
+- **Recortes más rápidos.** Q y W quitan lo que hay antes o después del cabezal, y al eliminar un fragmento el resto se junta con su audio.
+- **Códec HEVC y AV1.** Graba con el mismo detalle en clips más livianos si tu GPU lo admite; elígelo en Clips › Video y audio.
+- **Grabación manual.** Graba partidas completas con un botón o un atajo, sin detener el replay.
+- **Solo con juego.** Si activas Grabar solo con un juego abierto, Cut espera y empieza a capturar cuando abres uno.
+- **Clip corto.** Un segundo atajo opcional guarda solo los últimos segundos del replay.
+- **Favoritos y nombres.** Marca tus mejores clips como favoritos y cámbiales el nombre desde la Biblioteca.
+- **Copiar para Discord.** Prepara una copia de menos de 20 MB, lista para pegar en el chat sin Nitro; una tarjeta te muestra el avance y qué hacer al terminar.
+- **Límite de espacio.** Elige cuánto pueden ocupar tus clips: Cut envía los más antiguos a la papelera y conserva los favoritos.
+- **Pantalla completa aprovechada.** Al maximizar Cut, los textos crecen, Ajustes usa dos columnas, Captura muestra tus últimos clips y el reproductor se ve más grande.
+- **Menos memoria.** Cut acumula menos memoria al reiniciar la captura o cambiar las pistas de audio, y la libera al salir de la Biblioteca o del reproductor.
+
 ## 0.5.4
 
 - **Corrección de memoria.** Se arregló un problema por el que Cut acumulaba memoria con el tiempo y no la liberaba.

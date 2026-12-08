@@ -11,10 +11,7 @@ use std::{
 };
 
 use serde::Deserialize;
-use win_native_media::{
-    CaptureTarget, VideoConfig,
-    encoder::{EncodedSample, ParameterSets},
-};
+use win_native_media::{CaptureTarget, VideoConfig, encoder::EncodedSample};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
@@ -28,7 +25,14 @@ use windows::{
 };
 
 use crate::{
-    audio, capture_gpu::Capture, clip_name, cursor::Cursor, gpu::Encoder, mp4, scale::Scaler,
+    audio,
+    capture_gpu::Capture,
+    clip_name,
+    codec::{Codec, Parameters},
+    cursor::Cursor,
+    gpu::Encoder,
+    mp4,
+    scale::Scaler,
 };
 
 #[path = "replay_store.rs"]
@@ -56,6 +60,8 @@ pub struct Profile {
     pub seconds: u64,
     #[serde(default)]
     pub cursor: bool,
+    #[serde(default)]
+    pub codec: Codec,
 }
 
 impl Profile {
@@ -81,7 +87,7 @@ impl Profile {
 
 #[cfg(test)]
 mod profile_tests {
-    use super::Profile;
+    use super::{Codec, Profile};
 
     #[test]
     fn admite_diez_minutos_y_conserva_duraciones_anteriores() {
@@ -93,6 +99,7 @@ mod profile_tests {
             bitrate: 20,
             seconds: 600,
             cursor: true,
+            codec: Codec::H264,
         };
         for seconds in [15, 30, 60, 120, 300, 600] {
             profile.seconds = seconds;
@@ -162,6 +169,7 @@ impl Replay {
             let stop = Arc::clone(&stop);
             let clock = Arc::clone(&clock);
             let include_cursor = profile.cursor;
+            let codec = profile.codec;
             move || {
                 if let Err(error) = record(
                     RecordingRequest {
@@ -169,6 +177,7 @@ impl Replay {
                         config,
                         retain,
                         include_cursor,
+                        codec,
                         force_software,
                     },
                     &stop,
@@ -182,22 +191,24 @@ impl Replay {
                 stop.store(true, Ordering::Relaxed);
             }
         })?;
-        let (effective, software_encoding) = match ready_rx.recv_timeout(Duration::from_secs(15)) {
-            Ok(format) => format,
-            Err(_) => {
-                stop.store(true, Ordering::Relaxed);
-                return Err(data
-                    .lock()
-                    .unwrap()
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "El codificador no pudo iniciar a tiempo.".into())
-                    .into());
-            }
-        };
+        let (effective, codec, software_encoding) =
+            match ready_rx.recv_timeout(Duration::from_secs(15)) {
+                Ok(format) => format,
+                Err(_) => {
+                    stop.store(true, Ordering::Relaxed);
+                    return Err(data
+                        .lock()
+                        .unwrap()
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "El codificador no pudo iniciar a tiempo.".into())
+                        .into());
+                }
+            };
         profile.height = effective.height;
         profile.fps = effective.fps;
         profile.bitrate = effective.bitrate / 1_000_000;
+        profile.codec = codec;
         let audio_start = thread::Builder::new().name("cut-audio".into()).spawn({
             let stop = Arc::clone(&stop);
             let clock = Arc::clone(&clock);
@@ -272,7 +283,7 @@ impl Replay {
         if let Some(error) = &data.error {
             return Err(format!("La captura se interrumpió. {error}").into());
         }
-        if data.frames().take(2).count() < 2 || data.parameters.sps.is_empty() {
+        if data.frames().take(2).count() < 2 || !data.parameters.ready() {
             return Err("Todavía no hay suficientes fotogramas para guardar un clip.".into());
         }
         let (_, latest) = data.timestamps().ok_or("El replay está vacío.")?;
@@ -322,7 +333,7 @@ impl Replay {
         let (tx, frames) = mpsc::channel();
         let parameters = {
             let mut data = self.data.lock().unwrap();
-            if data.current_group().is_empty() || data.parameters.sps.is_empty() {
+            if data.current_group().is_empty() || !data.parameters.ready() {
                 return Ok(None);
             }
             for frame in data.current_group() {
@@ -453,6 +464,7 @@ struct RecordingRequest {
     config: VideoConfig,
     retain: Duration,
     include_cursor: bool,
+    codec: Codec,
     force_software: bool,
 }
 
@@ -461,11 +473,11 @@ fn record(
     stop: &AtomicBool,
     data: &Mutex<Buffer>,
     clock: &audio::Clock,
-    ready: mpsc::SyncSender<(VideoConfig, bool)>,
+    ready: mpsc::SyncSender<(VideoConfig, Codec, bool)>,
 ) -> Result<()> {
     // Una espera breve del historial no debe consumir el tiempo del siguiente fotograma.
     thread::scope(|scope| {
-        let (tx, rx) = mpsc::sync_channel::<(EncodedSample, Option<ParameterSets>)>(8);
+        let (tx, rx) = mpsc::sync_channel::<(EncodedSample, Option<Parameters>)>(8);
         let retain = request.retain;
         let history = thread::Builder::new()
             .name("cut-replay-history".into())
@@ -492,15 +504,16 @@ fn record(
 fn record_frames(
     request: RecordingRequest,
     stop: &AtomicBool,
-    tx: mpsc::SyncSender<(EncodedSample, Option<ParameterSets>)>,
+    tx: mpsc::SyncSender<(EncodedSample, Option<Parameters>)>,
     clock: &audio::Clock,
-    ready: mpsc::SyncSender<(VideoConfig, bool)>,
+    ready: mpsc::SyncSender<(VideoConfig, Codec, bool)>,
 ) -> Result<()> {
     let RecordingRequest {
         target,
         config,
         retain: _,
         include_cursor,
+        codec,
         force_software,
     } = request;
     // El hilo posee la sesión de captura, las texturas y el codificador.
@@ -513,7 +526,8 @@ fn record_frames(
         .map_err(|error| format!("Captura: {error}"))?;
     crate::priority::boost_gpu(capture.device());
     let (mut encoder, config, software) =
-        Encoder::select(capture.device(), config, force_software)?;
+        Encoder::select(capture.device(), config, codec, force_software)?;
+    let codec = encoder.parameters.codec;
     let source_size = capture.size();
     crate::log_info!(
         "Captura abierta: {} de {}x{} → {}x{} a {} FPS",
@@ -552,7 +566,7 @@ fn record_frames(
     };
     let timer = FrameTimer::new();
     ready
-        .send((config, software))
+        .send((config, codec, software))
         .map_err(|_| "Se canceló el inicio de la captura.")?;
     let mut packets = Vec::new();
     let interval = Duration::from_nanos(1_000_000_000 / u64::from(config.fps));
@@ -571,7 +585,7 @@ fn record_frames(
         stats.report();
         encoder
             .poll(&mut packets)
-            .map_err(|error| format!("Salida del codificador H.264: {error}"))?;
+            .map_err(|error| format!("Salida del codificador {}: {error}", codec.name()))?;
         for packet in packets.drain(..) {
             let parameters = packet.is_keyframe.then(|| encoder.parameters.clone());
             tx.send((packet, parameters))
@@ -579,7 +593,7 @@ fn record_frames(
             has_output = true;
         }
         if !has_output && initial.elapsed() > Duration::from_secs(8) {
-            return Err("El codificador no entregó fotogramas H.264.".into());
+            return Err(format!("El codificador no entregó fotogramas {}.", codec.name()).into());
         }
         while encoder.accepts_input() {
             let Some((frame, timestamp)) = prepared.pop_front() else {
@@ -587,7 +601,7 @@ fn record_frames(
             };
             encoder
                 .submit(&frame, timestamp)
-                .map_err(|error| format!("Entrada del codificador H.264: {error}"))?;
+                .map_err(|error| format!("Entrada del codificador {}: {error}", codec.name()))?;
         }
         let now = clock.now()?;
         if now >= next && prepared.len() < capacity {
@@ -736,7 +750,8 @@ impl Drop for FrameTimer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use win_native_media::encoder::{EncodedSample, ParameterSets};
+    use crate::codec::Parameters;
+    use win_native_media::encoder::EncodedSample;
     use windows_capture::window::Window;
 
     #[test]
@@ -756,9 +771,10 @@ mod tests {
             width: 1280,
             height: 720,
             fps: 30,
-            parameters: ParameterSets {
+            parameters: Parameters {
                 sps: vec![0x67, 0x64, 0, 0x1f],
                 pps: vec![0x68, 0xce, 0x3c, 0x80],
+                ..Default::default()
             },
         };
         let track = |name: &str| audio::History {
@@ -847,9 +863,10 @@ mod tests {
             width: 1280,
             height: 720,
             fps: 30,
-            parameters: ParameterSets {
+            parameters: Parameters {
                 sps: vec![0x67, 0x64, 0, 0x1f],
                 pps: vec![0x68, 0xce, 0x3c, 0x80],
+                ..Default::default()
             },
         };
         let path = std::env::temp_dir().join(format!(
@@ -904,9 +921,10 @@ mod tests {
             width: track.width() as u32,
             height: track.height() as u32,
             fps: track.frame_rate().round() as u32,
-            parameters: ParameterSets {
+            parameters: Parameters {
                 sps: track.sequence_parameter_set()?.to_vec(),
                 pps: track.picture_parameter_set()?.to_vec(),
+                ..Default::default()
             },
         };
         let to_time = |ticks: u64, scale: u32| {
@@ -1003,6 +1021,7 @@ mod tests {
                 bitrate: 40,
                 seconds: 120,
                 cursor: false,
+                codec: Codec::H264,
             },
             Default::default(),
         )?;
@@ -1033,6 +1052,7 @@ mod tests {
                 bitrate: 10,
                 seconds: 600,
                 cursor: false,
+                codec: Codec::H264,
             },
             Default::default(),
         )?;
@@ -1087,6 +1107,7 @@ mod tests {
                 bitrate: 80,
                 seconds: 15,
                 cursor: false,
+                codec: Codec::H264,
             },
             Default::default(),
             true,
@@ -1139,6 +1160,7 @@ mod tests {
                     bitrate: 10,
                     seconds: 15,
                     cursor: false,
+                    codec: Codec::H264,
                 },
                 Default::default(),
                 force_software,
@@ -1235,6 +1257,7 @@ mod tests {
                         bitrate: 10,
                         seconds: 15,
                         cursor,
+                        codec: Codec::H264,
                     };
                     let replay = Replay::start(profile, Default::default())?;
                     thread::sleep(Duration::from_millis(700));
@@ -1266,6 +1289,7 @@ mod tests {
             bitrate: 20,
             seconds: 120,
             cursor: false,
+            codec: Codec::H264,
         };
         let capture = Replay::start(profile.clone(), Default::default())?;
         espera_frames(&capture, 3)?;
@@ -1300,6 +1324,7 @@ mod tests {
                 bitrate: 10,
                 seconds: 15,
                 cursor: false,
+                codec: Codec::H264,
             },
             Default::default(),
         )?;

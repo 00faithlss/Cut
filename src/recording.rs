@@ -158,7 +158,7 @@ fn write(
             at,
             start(&frame).saturating_sub(at),
             previous.is_keyframe,
-            mp4::length_prefixed(previous.bytes())?,
+            video.parameters.sample(previous.bytes())?,
         )?;
         bytes += previous.bytes().len() as u64;
         previous = frame;
@@ -194,7 +194,7 @@ fn write(
         at,
         mp4::ticks(length, mp4::VIDEO_CLOCK).saturating_sub(at),
         previous.is_keyframe,
-        mp4::length_prefixed(previous.bytes())?,
+        video.parameters.sample(previous.bytes())?,
     )?;
     // El audio del último instante todavía pasa por la mezcla.
     thread::sleep(Duration::from_millis(400));
@@ -327,9 +327,10 @@ fn fill(mux: &mut mp4::Mux, track: &mut Track, until: u64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codec::Parameters;
     use crate::replay::storage::Writer;
     use std::collections::HashSet;
-    use win_native_media::encoder::{EncodedSample, ParameterSets};
+    use win_native_media::encoder::EncodedSample;
 
     const SPS: [u8; 27] = [
         0x67, 0x64, 0x00, 0x28, 0xac, 0xd9, 0x40, 0x78, 0x02, 0x27, 0xe5, 0xc0, 0x44, 0x00, 0x00,
@@ -341,9 +342,10 @@ mod tests {
             width: 1920,
             height: 1080,
             fps: 30,
-            parameters: ParameterSets {
+            parameters: Parameters {
                 sps: SPS.to_vec(),
                 pps: vec![0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0],
+                ..Default::default()
             },
         }
     }

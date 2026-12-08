@@ -1189,7 +1189,7 @@ pub fn run(
             // nivel al medidor sin gastar un codificador AAC propio.
             group
                 .mix
-                .set_encoding(preferences.clip_audio == ClipAudio::Separate)?;
+                .set_encoding(preferences.clip_audio == ClipAudio::Separate);
             group.mix.render(clock.now()?, &mut group.output)?;
             let mut all = history.lock().unwrap();
             let track = all

@@ -98,7 +98,7 @@ pub fn preferred_window<'a>(
 
 fn describe(profile: &Profile, label: Option<&str>) -> String {
     format!(
-        "{} «{}» · {}p · {} FPS · {} Mb/s · {} s · cursor {}",
+        "{} «{}» · {}p · {} FPS · {} Mb/s · {} · {} s · cursor {}",
         if profile.monitor {
             "pantalla"
         } else {
@@ -108,6 +108,7 @@ fn describe(profile: &Profile, label: Option<&str>) -> String {
         profile.height,
         profile.fps,
         profile.bitrate,
+        profile.codec.name(),
         profile.seconds,
         if profile.cursor { "sí" } else { "no" }
     )
@@ -305,6 +306,7 @@ impl Controller {
                 bitrate: 20,
                 seconds: 30,
                 cursor: false,
+                codec: Default::default(),
             },
             settings: MixerCache::load(&MixerCache::path())
                 .unwrap_or_default()
@@ -596,14 +598,16 @@ impl Controller {
                             });
                         } else {
                             let hz = display_hz(&profile);
+                            let wanted = profile.codec;
                             match Replay::start(profile, settings.clone()) {
                                 Ok(value) => {
                                     crate::log_info!(
-                                        "Replay iniciado: {}x{} a {} FPS, {} Mb/s, codificador {}{}",
+                                        "Replay iniciado: {}x{} a {} FPS, {} Mb/s, {} {}{}",
                                         value.profile.height * 16 / 9,
                                         value.profile.height,
                                         value.profile.fps,
                                         value.profile.bitrate,
+                                        value.profile.codec.name(),
                                         if value.software_encoding {
                                             "por CPU"
                                         } else {
@@ -614,6 +618,7 @@ impl Controller {
                                         ))
                                     );
                                     let fps = value.profile.fps;
+                                    let codec = value.profile.codec;
                                     self.change(|s| {
                                         s.profile = value.profile.clone();
                                         s.software_encoding = value.software_encoding;
@@ -624,6 +629,12 @@ impl Controller {
                                     let notice = if software {
                                         "H.264 por CPU: respaldo de Windows, máximo 1080p y 30 FPS."
                                             .to_string()
+                                    } else if codec != wanted {
+                                        format!(
+                                            "Tu GPU no pudo grabar en {}: Cut está grabando en {}.",
+                                            wanted.name(),
+                                            codec.name()
+                                        )
                                     } else if let Some(hz) = hz.filter(|hz| fps > hz + 1) {
                                         crate::log_warn!(
                                             "Se piden {fps} FPS, pero la pantalla funciona a {hz} Hz."
@@ -1582,6 +1593,7 @@ mod tests {
             bitrate: 20,
             seconds: 30,
             cursor: false,
+            codec: Default::default(),
         }
     }
 

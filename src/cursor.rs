@@ -1,3 +1,4 @@
+use crate::{capture_gpu::ScreenFrame, replay::Result};
 use windows::{
     Win32::Graphics::{
         Direct3D::{D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, Fxc::D3DCompile, ID3DBlob, ID3DInclude},
@@ -9,9 +10,6 @@ use windows::{
     },
     core::{PCSTR, s},
 };
-use windows_capture::dxgi_duplication_api::DxgiDuplicationFrame;
-
-use crate::replay::Result;
 
 struct Shape {
     view: ID3D11ShaderResourceView,
@@ -91,9 +89,9 @@ impl Cursor {
         }
     }
 
-    pub fn update(&mut self, frame: &DxgiDuplicationFrame<'_>) -> Result<()> {
-        let info = frame.frame_info();
-        self.source = (frame.width(), frame.height());
+    pub fn update(&mut self, frame: &ScreenFrame<'_>) -> Result<()> {
+        let info = &frame.info;
+        self.source = (frame.width, frame.height);
         if info.LastMouseUpdateTime != 0 {
             let state = info.PointerPosition;
             self.position = state
@@ -108,7 +106,7 @@ impl Cursor {
         let mut required = 0;
         let mut geometry = DXGI_OUTDUPL_POINTER_SHAPE_INFO::default();
         unsafe {
-            frame.duplication().GetFramePointerShape(
+            frame.duplication.GetFramePointerShape(
                 info.PointerShapeBufferSize,
                 self.buffer.as_mut_ptr().cast(),
                 &mut required,

@@ -49,7 +49,7 @@ Cut codifica por hardware con tu GPU. Si no lo consigue, usa el codificador de W
 
 ### Cuánta memoria usa
 
-El historial guarda el video ya comprimido, nunca imágenes sin comprimir. Lo que ocupa depende del bitrate y la duración:
+El historial guarda el video ya comprimido, nunca imágenes sin comprimir. Lo que ocupa depende del bitrate y la duración. Con HEVC o AV1 ocupa cerca de la mitad:
 
 | Duración | 20 Mb/s | 40 Mb/s | 80 Mb/s |
 | --- | --- | --- | --- |
@@ -107,6 +107,7 @@ Activa la opción en **Ajustes → Comportamiento** y el replay esperará apagad
 | Cut | Windows 10 1809 o posterior de 64 bits (incluidas LTSC 2019 y 2021) o Windows 11 (también LTSC 2024) |
 | Capturar pantalla completa | GPU compatible con Direct3D 11 |
 | Codificar por hardware | GPU con codificador H.264; si no, se usa la CPU hasta 1080p/30 FPS |
+| Grabar en HEVC o AV1 | GPU que codifique ese formato. HEVC se reproduce en Cut con la GPU; AV1 necesita que Windows pueda reproducirlo |
 | Capturar una ventana | Windows 11 |
 | Audio separado por aplicación | Depende de que WASAPI pueda abrir una captura por proceso en el equipo |
 
@@ -116,7 +117,7 @@ Las ediciones LTSB 2015/2016, las primeras versiones de Windows 10 y Windows de 
 
 - **Cerrar la ventana** deja Cut capturando en la bandeja. Desde su menú puedes abrir Cut, pausar o reanudar la captura, guardar un clip, iniciar una grabación o **Salir de Cut**. Si prefieres que la X minimice la ventana, activa **Ajustes → Comportamiento → Minimizar al cerrar**.
 - **Editor.** Abre **Editor** desde la barra lateral para recortar un MP4 en su propia ventana. Puedes agregar más videos y audio, escribir textos sobre la imagen, acercarla con zoom, poner un fragmento en cámara lenta o acelerarlo, revisar el montaje a pantalla completa y exportar mientras Cut sigue capturando. Pulsa `?` en el Editor para ver sus atajos.
-- **Actualizaciones.** Cut busca versiones nuevas al iniciar y cada seis horas; también puedes buscarlas en **Ajustes → Acerca de**. Cierra Cut Editor antes de instalar. Al aceptar, Cut descarga y verifica el instalador, espera a que terminen los clips pendientes, se actualiza y vuelve a abrirse. Después de cada actualización, **Novedades** te cuenta qué cambió.
+- **Actualizaciones.** Cut busca versiones nuevas al iniciar y cada seis horas; también puedes buscarlas en **Ajustes → Acerca de**. Cierra Cut Editor antes de instalar. Al aceptar, Cut descarga y verifica el instalador, espera a que terminen los clips pendientes, se actualiza y vuelve a abrirse. Después de cada actualización, una presentación te muestra lo más importante y cómo usarlo; puedes volver a abrirla en **Novedades**.
 - **Desinstalar.** Usa antes **Salir de Cut** en la bandeja. La desinstalación conserva tus clips y los ajustes del mezclador.
 
 En **Ajustes** también puedes iniciar Cut con Windows, capturar el cursor, apagar el sonido al guardar y elegir el tema oscuro, claro o el del sistema. Los tiburones del fondo se pueden pausar y se detienen solos al minimizar Cut.
@@ -147,8 +148,9 @@ Necesitas Rust estable con la toolchain MSVC y el SDK de Windows (Visual Studio 
 
 - **Interfaz:** nativa en Rust con [GPUI](https://www.gpui.rs/), sin navegador incrustado.
 - **Captura:** DXGI Desktop Duplication para el monitor y Windows Graphics Capture para ventanas.
-- **Video:** Direct3D 11 escala y convierte a NV12 BT.709 de rango limitado en la GPU. Media Foundation codifica a H.264 por hardware o, como respaldo, con el [codificador H.264 de Windows](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-encoder) por CPU. El rango, las primarias y la transferencia se declaran en el MP4.
+- **Video:** Direct3D 11 escala y convierte a NV12 BT.709 de rango limitado en la GPU. Media Foundation codifica a H.264, HEVC o AV1 por hardware o, como respaldo, con el [codificador H.264 de Windows](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-encoder) por CPU. El rango, las primarias y la transferencia se declaran en el MP4.
 - **Audio:** WASAPI, con [loopback por proceso](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) cuando se puede abrir y [loopback del sistema](https://learn.microsoft.com/en-us/windows/win32/coreaudio/loopback-recording) como respaldo.
-- **Replay:** H.264 y AAC comprimidos en RAM dentro de una ventana móvil. Solo se escribe al disco el MP4 al guardar.
+- **Replay:** video y AAC comprimidos en RAM dentro de una ventana móvil. Solo se escribe al disco el MP4 al guardar.
+- **Biblioteca:** las miniaturas, el reproductor y las exportaciones trabajan en un proceso auxiliar que se cierra al terminar, para que Cut no retenga esa memoria en segundo plano.
 
 Los límites de compatibilidad vienen de las APIs de Microsoft para [capturar ventanas](https://learn.microsoft.com/en-us/windows/win32/api/windows.graphics.capture.interop/nf-windows-graphics-capture-interop-igraphicscaptureiteminterop-createforwindow) y [controlar el cursor](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscapturesession.iscursorcaptureenabled). La interfaz necesita además DirectWrite de Windows 10 Creators Update o posterior.

@@ -3,6 +3,8 @@
 //! (`start..end`). The space between two fragments of a track is a gap of that track
 //! only: closing it slides the rest of THAT track left; the other tracks don't move.
 
+use crate::codec::Codec;
+
 pub const MIN_FRAGMENT: f64 = 0.5;
 const SPLIT_MARGIN: f64 = 0.2;
 pub(super) const EPS: f64 = 0.01;
@@ -866,7 +868,21 @@ impl Doc {
                 }]
             }
         };
-        self.change(|edit| *edit.segs_mut(lane) = segments);
+        self.change(|edit| {
+            // Los recortes del video también cortan su audio: vuelven juntos.
+            if lane == Lane::Video {
+                for track in &mut edit.tracks {
+                    let media = track.origin.as_ref().map(|origin| origin.media);
+                    if let Some(whole) = segments.iter().find(|segment| segment.media == media) {
+                        track.segs = vec![Seg {
+                            media: None,
+                            ..*whole
+                        }];
+                    }
+                }
+            }
+            *edit.segs_mut(lane) = segments;
+        });
         self.sel = Sel::Fragment(lane, 0);
     }
 
@@ -974,7 +990,7 @@ fn shift_after(segs: &mut [Seg], gap: Gap) {
 
 // ---------- aspect ratio ----------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub enum Fit {
     Crop,
     Whole,
@@ -982,7 +998,7 @@ pub enum Fit {
     Stretch,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub enum Bars {
     Black,
     Blur,
@@ -1031,7 +1047,7 @@ pub const RATIOS: [RatioInfo; 7] = [
 pub const CROP_ZOOMS: [f64; 4] = [1., 1.25, 1.5, 2.];
 
 /// How the picture is framed in the output.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Framing {
     pub ratio: usize,
     pub fit: Fit,
@@ -1120,7 +1136,7 @@ impl Framing {
 
 // ---------- export settings ----------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub enum Preset {
     Original,
     Light,
@@ -1128,7 +1144,7 @@ pub enum Preset {
     Custom,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub enum AudioOut {
     Mix,
     PerSource,
@@ -1146,15 +1162,26 @@ pub struct Recorded {
     pub h: u32,
     pub fps: u32,
     pub mbps: f64,
+    pub codec: Codec,
 }
 
 impl Recorded {
+    /// Lo que hace falta para conservar el detalle del clip al pasarlo a H.264, que es
+    /// como se exporta todo lo que se vuelve a codificar.
+    pub fn as_h264(self) -> Self {
+        Self {
+            mbps: (self.mbps * 100. / f64::from(self.codec.percent())).round(),
+            codec: Codec::H264,
+            ..self
+        }
+    }
+
     pub fn short(&self) -> u32 {
         self.w.min(self.h)
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Settings {
     pub preset: Preset,
     /// 0 is "Original" in the three.
@@ -1704,7 +1731,14 @@ mod tests {
             h: 1080,
             fps: 120,
             mbps: 40.,
+            codec: Codec::H264,
         };
+        let hevc = Recorded {
+            mbps: 24.,
+            codec: Codec::Hevc,
+            ..clip
+        };
+        assert_eq!(hevc.as_h264(), clip);
         let mut s = Settings::default();
         let mut f = Framing::default();
         assert!(!s.reencode(&f));

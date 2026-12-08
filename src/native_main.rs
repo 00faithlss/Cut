@@ -3,6 +3,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod aac;
+#[cfg(windows)]
 mod annex_b;
 #[cfg(windows)]
 mod audio;
@@ -14,6 +16,8 @@ mod clip_folder;
 mod clip_name;
 #[cfg(windows)]
 mod clip_space;
+#[cfg(windows)]
+mod codec;
 #[cfg(windows)]
 mod com;
 #[cfg(windows)]
@@ -80,6 +84,12 @@ fn main() {
         }
         return;
     }
+    if command.as_deref() == Some(std::ffi::OsStr::new(editor::helper::ARG)) {
+        if editor::helper::run().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     if command.as_deref() == Some(std::ffi::OsStr::new(export_folder::PICKER_ARG)) {
         let owner = args.next().and_then(|value| value.to_str()?.parse().ok());
         let Some((owner, path)) = owner.zip(args.next()) else {
@@ -96,6 +106,7 @@ fn main() {
         return;
     }
     logs::init("cut");
+    editor::helper::enable();
     if let Err(error) = native_ui::run() {
         log_error!("Cut terminó con un error: {error}");
         eprintln!("Cut: {error}");

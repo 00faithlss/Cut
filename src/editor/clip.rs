@@ -13,7 +13,10 @@ use windows::{
 };
 
 use super::model::Recorded;
-use crate::replay::Result;
+use crate::{
+    codec::{Codec, Parameters},
+    replay::Result,
+};
 
 pub const ALL: u32 = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
 pub const MIX: &str = "Mezcla";
@@ -81,12 +84,16 @@ pub struct Sample {
     pub key: bool,
 }
 
-/// What is needed to copy H.264 samples as they are.
+/// What is needed to copy the video samples as they are.
 #[derive(Clone, Debug)]
 pub struct Index {
-    pub sps: Vec<u8>,
-    pub pps: Vec<u8>,
+    pub parameters: Parameters,
     pub samples: Vec<Sample>,
+}
+
+/// The index of a file whose video can be read sample by sample.
+pub fn index(path: &Path) -> Result<Option<Index>> {
+    Ok(parse(path)?.index())
 }
 
 #[derive(Clone, Debug)]
@@ -193,8 +200,21 @@ impl Clip {
                 h: 0,
                 fps: 0,
                 mbps: 0.,
+                codec: Codec::H264,
             },
         })
+    }
+
+    /// Solo los datos que se muestran, sin la posición de cada fotograma y paquete: en un
+    /// clip de dos minutos ocupa cerca de un mega, y la Biblioteca los tiene todos.
+    pub fn summary(mut self) -> Self {
+        self.index = None;
+        for track in &mut self.tracks {
+            if let Source::Aac { samples, .. } = &mut track.source {
+                *samples = Arc::default();
+            }
+        }
+        self
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -256,6 +276,15 @@ impl Clip {
                 h,
                 fps: fps as u32,
                 mbps: (bits / 1e6).round().max(1.),
+                codec: unsafe { media.GetGUID(&MF_MT_SUBTYPE) }.map_or(Codec::H264, |kind| {
+                    if [MFVideoFormat_HEVC, MFVideoFormat_HEVC_ES].contains(&kind) {
+                        Codec::Hevc
+                    } else if kind == MFVideoFormat_AV1 {
+                        Codec::Av1
+                    } else {
+                        Codec::H264
+                    }
+                }),
             },
             tracks: lanes(tracks),
             index: parsed.ok().and_then(Parsed::index),
@@ -371,15 +400,13 @@ struct Parsed {
     audio: Vec<Found>,
     /// Every audio track is AAC that can be read from the file.
     audio_known: bool,
-    copyable: Option<(Vec<u8>, Vec<u8>)>,
+    copyable: Option<Parameters>,
 }
 
 impl Parsed {
     fn index(self) -> Option<Index> {
-        let (sps, pps) = self.copyable?;
         Some(Index {
-            sps,
-            pps,
+            parameters: self.copyable?,
             samples: self.samples,
         })
     }
@@ -415,18 +442,21 @@ fn parse(path: &Path) -> Result<Parsed> {
                 let edited = track.trak.edts.as_ref().and_then(|e| e.elst.as_ref());
                 let plain_edits =
                     edited.is_none_or(|e| e.entries.len() == 1 && e.entries[0].media_time == 0);
-                if let Some(avc) = &table.stsd.avc1
-                    && table.ctts.is_none()
+                if table.ctts.is_none()
                     && plain_edits
-                    && avc.avcc.length_size_minus_one & 3 == 3
-                    && avc.avcc.sequence_parameter_sets.len() == 1
-                    && avc.avcc.picture_parameter_sets.len() == 1
                     && result.samples.first().is_some_and(|s| s.key)
                 {
-                    result.copyable = Some((
-                        avc.avcc.sequence_parameter_sets[0].bytes.clone(),
-                        avc.avcc.picture_parameter_sets[0].bytes.clone(),
-                    ));
+                    result.copyable = match &table.stsd.avc1 {
+                        Some(avc) => (avc.avcc.length_size_minus_one & 3 == 3
+                            && avc.avcc.sequence_parameter_sets.len() == 1
+                            && avc.avcc.picture_parameter_sets.len() == 1)
+                            .then(|| Parameters {
+                                sps: avc.avcc.sequence_parameter_sets[0].bytes.clone(),
+                                pps: avc.avcc.picture_parameter_sets[0].bytes.clone(),
+                                ..Default::default()
+                            }),
+                        None => crate::mp4::parameters(path),
+                    };
                 }
             }
             _ => {}

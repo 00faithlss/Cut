@@ -214,7 +214,7 @@ impl Studio {
         };
         card(th)
             .p(px(28.))
-            .max_w(px(760.))
+            .when(!self.wide, |d| d.max_w(px(760.)))
             .child(self.section_title(th, "Atajos", Some("Funcionan con Cut en segundo plano o dentro del juego.")))
             .child(
                 div()
@@ -503,7 +503,7 @@ impl Studio {
 
         card(th)
             .p(px(28.))
-            .max_w(px(760.))
+            .when(!self.wide, |d| d.max_w(px(760.)))
             .child(self.section_title(
                 th,
                 "Micrófono global",
@@ -700,7 +700,7 @@ impl Studio {
             .px(px(28.))
             .pt(px(28.))
             .pb(px(10.))
-            .max_w(px(760.))
+            .when(!self.wide, |d| d.max_w(px(760.)))
             .child(h2("Comportamiento").mb(px(8.)))
             .child(
                 self.setting_row(
@@ -821,7 +821,7 @@ impl Studio {
         );
         card(th)
             .p(px(28.))
-            .max_w(px(760.))
+            .when(!self.wide, |d| d.max_w(px(760.)))
             .child(h2("Apariencia").mb(px(20.)))
             .child(
                 div()
@@ -965,7 +965,7 @@ impl Studio {
             .gap(px(10.))
             .child(
                 link("open-news", "spark", "Novedades")
-                    .on_click(cx.listener(|this, _, _, cx| this.open_news(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.open_tour(cx))),
             )
             .child(
                 link("open-logs", "folder", "Registros")
@@ -984,17 +984,37 @@ impl Studio {
             .gap(px(20.))
             .px(px(28.))
             .py(px(24.))
-            .max_w(px(760.))
+            .when(!self.wide, |d| d.max_w(px(760.)))
             .child(header)
             .child(div().h(px(1.)).w_full().bg(th.card_border))
             .child(links)
     }
 
     pub(super) fn scroll_to_section(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(item) = self.scroll.bounds_for_item(index) {
-            let to = self.scroll.bounds().top() - item.top() + px(22.);
-            self.scroll_to(f32::from(to), cx);
-        }
+        let Some(item) = self.sections.get(&index).map(|slot| slot.get()) else {
+            return;
+        };
+        // La tarjeta se midió ya desplazada.
+        let top = item.top() - self.scroll.offset().y;
+        let to = self.scroll.bounds().top() - top + px(22.);
+        self.scroll_to(f32::from(to), cx);
+    }
+
+    /// Envuelve una tarjeta para saber dónde queda.
+    fn section(&mut self, index: usize, card: Div) -> Div {
+        let slot = self.sections.entry(index).or_default().clone();
+        div()
+            .relative()
+            .flex_none()
+            .w_full()
+            .child(card.w_full())
+            .child(
+                canvas(move |bounds, _, _| slot.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
     }
 
     pub(super) fn settings(&mut self, th: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1024,21 +1044,48 @@ impl Studio {
                     })),
             );
         }
-        vec![
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .mb(px(4.))
+            .child(h1(th, "Ajustes"))
+            .child(backed(th, chips))
+            .into_any_element();
+        let mut cards = [
+            (1, self.shortcuts_card(th, cx)),
+            (2, self.microphone_card(th, cx)),
+            (3, self.behavior_card(th, cx)),
+            (super::space::SECTION, self.space_card(th, cx)),
+            (5, self.appearance_card(th, cx)),
+            (6, self.about_card(th, cx)),
+        ]
+        .map(|(index, card)| Some(self.section(index, card)));
+        if !self.wide {
+            let cards = cards
+                .into_iter()
+                .flatten()
+                .map(IntoElement::into_any_element);
+            return std::iter::once(header).chain(cards).collect();
+        }
+        // En una ventana ancha, dos columnas de alto parecido.
+        let mut column = |picked: [usize; 3]| {
             div()
+                .flex_1()
+                .min_w(px(0.))
+                .max_w(px(860.))
                 .flex()
                 .flex_col()
-                .gap(px(14.))
-                .mb(px(4.))
-                .child(h1(th, "Ajustes"))
-                .child(backed(th, chips))
-                .into_any_element(),
-            self.shortcuts_card(th, cx).into_any_element(),
-            self.microphone_card(th, cx).into_any_element(),
-            self.behavior_card(th, cx).into_any_element(),
-            self.space_card(th, cx).into_any_element(),
-            self.appearance_card(th, cx).into_any_element(),
-            self.about_card(th, cx).into_any_element(),
-        ]
+                .gap(px(24.))
+                .children(picked.map(|at| cards[at].take()).into_iter().flatten())
+        };
+        let columns = div()
+            .flex()
+            .flex_none()
+            .items_start()
+            .gap(px(24.))
+            .child(column([0, 3, 5]))
+            .child(column([1, 2, 4]));
+        vec![header, columns.into_any_element()]
     }
 }

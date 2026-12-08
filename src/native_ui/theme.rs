@@ -1,12 +1,29 @@
 //! Design tokens for Cut. Two grayscale tones plus one signal orange.
 //! Values mirror the approved redesign (dark and light).
 use gpui::{Hsla, rgb};
-use std::sync::OnceLock;
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicU32, Ordering},
+};
 
 pub const ACCENT: u32 = 0xFF5B14;
 
-/// Size of the whole interface relative to the design's CSS pixels.
-pub const SCALE: f32 = 0.9;
+/// Size of the whole interface relative to the design's CSS pixels, in a normal window.
+const BASE: f32 = 0.9;
+
+static SCALE: AtomicU32 = AtomicU32::new(BASE.to_bits());
+
+pub fn scale() -> f32 {
+    f32::from_bits(SCALE.load(Ordering::Relaxed))
+}
+
+/// Agranda la interfaz con la ventana, para que maximizada no quede medio vacía.
+pub fn fit(width: f32, height: f32) {
+    let room = (width / 1360.).min(height / 900.).clamp(1., 1.6);
+    // En pasos, para no volver a dibujar cada letra por un píxel.
+    let scale = BASE * (room * 20.).floor() / 20.;
+    SCALE.store(scale.to_bits(), Ordering::Relaxed);
+}
 
 /// Design pixels to screen pixels. Every UI module imports this instead of
 /// `gpui::px`. Hairlines (2px or less) keep their width so they do not fade out.
@@ -14,7 +31,7 @@ pub fn px(value: f32) -> gpui::Pixels {
     gpui::px(if value.abs() <= 2. {
         value
     } else {
-        value * SCALE
+        value * scale()
     })
 }
 

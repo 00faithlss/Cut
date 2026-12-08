@@ -1,4 +1,4 @@
-//! Overlays: the "Novedades" side sheet (shown once after an update) and the
+//! Overlays: the "Novedades" side sheet (every change of this version) and the
 //! shortcut-conflict dialog.
 use super::theme::px;
 use super::{
@@ -14,11 +14,73 @@ pub(super) const WEBSITE: &str = "https://cutreplay.pages.dev";
 const NEWS_PAGE: &str = "https://cutreplay.pages.dev/#novedades";
 pub(super) const REPOSITORY: &str = "https://github.com/00faithlss/Cut";
 
-const ITEMS: [(&str, &str, &str); 1] = [(
-    "check",
-    "Corrección de memoria",
-    "Se arregló un problema por el que Cut acumulaba memoria con el tiempo y no la liberaba.",
-)];
+const ITEMS: [(&str, &str, &str); 13] = [
+    (
+        "scissors",
+        "Editor rediseñado",
+        "Agrega lo que necesites desde la columna izquierda y edítalo en un panel que cambia según lo que selecciones.",
+    ),
+    (
+        "text",
+        "Texto y zoom",
+        "Escribe sobre la imagen con la letra, el tamaño y el color que elijas, o acércala para destacar una jugada.",
+    ),
+    (
+        "clock",
+        "Cámara lenta",
+        "Ralentiza o acelera cualquier fragmento, de 0,25× a 2×, y elige si las voces mantienen su tono.",
+    ),
+    (
+        "split",
+        "Recortes más rápidos",
+        "Q y W quitan lo que hay antes o después del cabezal, y al eliminar un fragmento el resto se junta con su audio.",
+    ),
+    (
+        "spark",
+        "Códec HEVC y AV1",
+        "Graba con el mismo detalle en clips más livianos si tu GPU lo admite; elígelo en Clips › Video y audio.",
+    ),
+    (
+        "film",
+        "Grabación manual",
+        "Graba partidas completas con un botón o un atajo, sin detener el replay.",
+    ),
+    (
+        "game",
+        "Solo con juego",
+        "Si activas Grabar solo con un juego abierto, Cut espera y empieza a capturar cuando abres uno.",
+    ),
+    (
+        "key",
+        "Clip corto",
+        "Un segundo atajo opcional guarda solo los últimos segundos del replay.",
+    ),
+    (
+        "star",
+        "Favoritos y nombres",
+        "Marca tus mejores clips como favoritos y cámbiales el nombre desde la Biblioteca.",
+    ),
+    (
+        "discord",
+        "Copiar para Discord",
+        "Prepara una copia de menos de 20 MB, lista para pegar en el chat sin Nitro; una tarjeta te muestra el avance y qué hacer al terminar.",
+    ),
+    (
+        "folder",
+        "Límite de espacio",
+        "Elige cuánto pueden ocupar tus clips: Cut envía los más antiguos a la papelera y conserva los favoritos.",
+    ),
+    (
+        "full_on",
+        "Pantalla completa aprovechada",
+        "Al maximizar Cut, los textos crecen, Ajustes usa dos columnas, Captura muestra tus últimos clips y el reproductor se ve más grande.",
+    ),
+    (
+        "refresh",
+        "Menos memoria",
+        "Cut acumula menos memoria al reiniciar la captura o cambiar las pistas de audio, y la libera al salir de la Biblioteca o del reproductor.",
+    ),
+];
 
 impl Studio {
     /// Decorative band: 3 × 32 tiles that echo the shark mosaic.

@@ -21,6 +21,7 @@ use super::{
     audio,
     clip::Clip,
     export::{self, Exported, Request},
+    helper,
     player::{Image, Shot},
     shell,
 };
@@ -230,7 +231,7 @@ pub fn export(
     let stop = cancel.clone();
     std::thread::spawn(move || {
         let mut last = Instant::now() - Duration::from_secs(1);
-        let result = export::render(&clip, &sources, &request, &directory, &mut |value| {
+        let result = helper::render(&clip, &sources, &request, &directory, &mut |value| {
             if last.elapsed() >= Duration::from_millis(90) {
                 let _ = tx.send(Event::Progress(value));
                 last = Instant::now();

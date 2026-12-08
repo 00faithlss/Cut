@@ -21,7 +21,11 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -29,7 +33,10 @@ use std::{
 const POSTER: (u32, u32) = (448, 252);
 /// Ancho mínimo de una tarjeta y separación de la cuadrícula, en píxeles del diseño.
 const CARD_MIN: f32 = 240.;
+const WIDE_CARD_MIN: f32 = 280.;
 const GAP: f32 = 20.;
+/// Miniaturas que se conservan antes de soltar las que no están a la vista.
+const MAX_POSTERS: usize = 72;
 /// Cuánto ofrece "Deshacer" antes de mandar los archivos a la papelera.
 const UNDO: Duration = Duration::from_secs(6);
 
@@ -80,6 +87,20 @@ struct Job {
     progress: f64,
     /// Tamaño de la copia y cuándo quedó lista.
     done: Option<(u64, Instant)>,
+    cancel: Arc<AtomicBool>,
+}
+
+/// La última copia pedida, para la tarjeta que la explica.
+struct Share {
+    clip: PathBuf,
+    state: Shared,
+}
+
+enum Shared {
+    Working,
+    /// El archivo copiado y su tamaño.
+    Ready(PathBuf, u64),
+    Failed(String),
 }
 
 impl Job {
@@ -170,6 +191,8 @@ pub(super) struct Gallery {
     posters: HashMap<PathBuf, Arc<RenderImage>>,
     /// Miniaturas que faltan en las filas dibujadas, de arriba abajo.
     wanted: Vec<Shot>,
+    /// Clips de las filas dibujadas: sus miniaturas no se sueltan.
+    drawn: HashSet<PathBuf>,
     /// Lo último que se pidió al hilo de miniaturas.
     asked: HashSet<PathBuf>,
     /// Posición en el contenido y alto de cada fila, por su primer clip. Una fila
@@ -194,6 +217,7 @@ pub(super) struct Gallery {
     favorites: HashSet<PathBuf>,
     only_favorites: bool,
     jobs: HashMap<PathBuf, Job>,
+    share: Option<Share>,
     steps_tx: mpsc::Sender<(PathBuf, Step)>,
     steps_rx: mpsc::Receiver<(PathBuf, Step)>,
     removed: HashSet<PathBuf>,
@@ -353,6 +377,7 @@ impl Gallery {
             }),
             posters: HashMap::new(),
             wanted: Vec::new(),
+            drawn: HashSet::new(),
             asked: HashSet::new(),
             rows: HashMap::new(),
             rows_layout: (0, false, 0),
@@ -373,6 +398,7 @@ impl Gallery {
             favorites: HashSet::new(),
             only_favorites: false,
             jobs: HashMap::new(),
+            share: None,
             steps_tx,
             steps_rx,
             removed: HashSet::new(),
@@ -512,8 +538,22 @@ impl Studio {
             g.asked = wanted.into_iter().cloned().collect();
             g.thumbs.want(g.wanted.clone());
         }
+        // Cada miniatura ocupa casi medio mega dos veces: en la ventana y en la GPU.
+        if g.posters.len() > MAX_POSTERS {
+            let far: Vec<_> = g
+                .posters
+                .keys()
+                .filter(|path| !g.drawn.contains(*path))
+                .cloned()
+                .collect();
+            for path in far {
+                g.asked.remove(&path);
+                g.trash.extend(g.posters.remove(&path));
+            }
+        }
+        let shown = self.gallery_shown();
         if visible
-            && self.tab == Tab::Library
+            && shown
             && !self.gallery.scanning
             && self.gallery.checked.elapsed() > Duration::from_millis(1500)
         {
@@ -829,13 +869,19 @@ impl Studio {
             return;
         };
         self.gallery.toast = None;
+        let cancel = Arc::new(AtomicBool::new(false));
         self.gallery.jobs.insert(
             path.clone(),
             Job {
                 progress: 0.,
                 done: None,
+                cancel: cancel.clone(),
             },
         );
+        self.gallery.share = Some(Share {
+            clip: path.clone(),
+            state: Shared::Working,
+        });
         let (tx, path, clip) = (
             self.gallery.steps_tx.clone(),
             path.clone(),
@@ -848,18 +894,18 @@ impl Studio {
                     last = Instant::now();
                     let _ = tx.send((path.clone(), Step::Progress(value)));
                 }
-                true
+                !cancel.load(Ordering::Relaxed)
             });
-            let _ = tx.send((
-                path.clone(),
-                Step::Done(result.map_err(|error| error.to_string())),
-            ));
+            if !cancel.load(Ordering::Relaxed) {
+                let result = result.map_err(|error| error.to_string());
+                let _ = tx.send((path, Step::Done(result)));
+            }
         });
         cx.notify();
     }
 
     /// Avance de "Copiar para Discord"; sigue aunque se cambie de pestaña.
-    pub(super) fn discord_poll(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn discord_poll(&mut self) -> bool {
         let before = self.gallery.jobs.len();
         self.gallery
             .jobs
@@ -874,39 +920,28 @@ impl Studio {
                     }
                 }
                 Step::Done(result) => {
+                    // Cancelada: ya no hay nadie esperando la copia.
+                    let Some(job) = self.gallery.jobs.get_mut(&path) else {
+                        continue;
+                    };
                     let result = result.and_then(|(file, bytes)| {
-                        library::copy(self.hwnd, &[file])
-                            .map(|()| bytes)
+                        library::copy(self.hwnd, std::slice::from_ref(&file))
+                            .map(|()| (file, bytes))
                             .map_err(|error| error.to_string())
                     });
-                    match result {
-                        Ok(bytes) => {
-                            if let Some(job) = self.gallery.jobs.get_mut(&path) {
-                                job.done = Some((bytes, Instant::now()));
-                            }
-                            let game = self
-                                .gallery
-                                .find(&path)
-                                .map_or_else(|| "Clip".into(), |e| e.game.clone());
-                            self.say(
-                                format!(
-                                    "{game} listo para Discord: {}. Pégalo con Ctrl V.",
-                                    small_size(bytes)
-                                ),
-                                false,
-                                cx,
-                            );
+                    let state = match result {
+                        Ok((file, bytes)) => {
+                            job.done = Some((bytes, Instant::now()));
+                            Shared::Ready(file, bytes)
                         }
                         Err(error) => {
                             crate::log_warn!("Copiar para Discord: {error}");
                             self.gallery.jobs.remove(&path);
-                            self.say(
-                                format!("No se pudo copiar para Discord. {error}"),
-                                false,
-                                cx,
-                            );
+                            Shared::Failed(error)
                         }
-                    }
+                    };
+                    // El portapapeles guarda la última que terminó.
+                    self.gallery.share = Some(Share { clip: path, state });
                 }
             }
         }
@@ -964,7 +999,10 @@ impl Studio {
     }
 
     fn viewer_event(&mut self, event: &ViewerEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.gallery.viewer = None;
+        if let Some(viewer) = self.gallery.viewer.take() {
+            let images = viewer.update(cx, |viewer, _| viewer.take_images());
+            self.gallery.trash.extend(images);
+        }
         window.focus(&self.focus);
         // Al cerrar el reproductor, la ventana vuelve a su tamaño.
         if window.is_fullscreen() {
@@ -1177,6 +1215,7 @@ impl Studio {
     /// Las miniaturas que faltan en una fila que se dibuja entera.
     fn want_posters(&mut self, entries: &[Arc<Entry>]) {
         for entry in entries {
+            self.gallery.drawn.insert(entry.path.clone());
             if !self.gallery.posters.contains_key(&entry.path) {
                 self.gallery.wanted.push(shot(entry, entry.dur() * 0.35));
             }
@@ -1185,6 +1224,7 @@ impl Studio {
 
     pub(super) fn library(&mut self, th: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         self.gallery.wanted.clear();
+        self.gallery.drawn.clear();
         let live: Vec<_> = self.gallery.live().cloned().collect();
         let total: u64 = live.iter().map(|e| e.bytes).sum();
         let summary = if live.is_empty() {
@@ -1288,9 +1328,10 @@ impl Studio {
         }
         let width = self.gallery.width.clone();
         let measured = width.get();
-        let scale = theme::SCALE;
+        let scale = theme::scale();
+        let card_min = if self.wide { WIDE_CARD_MIN } else { CARD_MIN };
         let columns = if measured > 0. {
-            (((measured + GAP * scale) / ((CARD_MIN + GAP) * scale)).floor() as usize).max(1)
+            (((measured + GAP * scale) / ((card_min + GAP) * scale)).floor() as usize).max(1)
         } else {
             4
         };
@@ -1455,7 +1496,7 @@ impl Studio {
             .pl(px(14.))
             .pr(px(8.))
             .rounded(px(14.))
-            .bg(th.field)
+            .bg(th.card)
             .border_1()
             .border_color(th.ghost_border)
             .when(self.gallery.search_focused, move |d| d.border_color(accent))
@@ -1647,6 +1688,8 @@ impl Studio {
                 cx.notify();
             }));
         let view = self.view_toggle(th, cx);
+        // Los controles son translúcidos: sin este fondo, el de la ventana tapa sus textos.
+        let solid = || div().flex_none().rounded(px(14.)).bg(th.card);
         div()
             .relative()
             .flex()
@@ -1655,12 +1698,12 @@ impl Studio {
             .gap(px(12.))
             .mb(px(36.))
             .child(search)
-            .child(div().w(px(300.)).flex_none().child(kinds))
-            .child(favorites)
-            .child(games)
+            .child(solid().w(px(300.)).child(kinds))
+            .child(solid().child(favorites))
+            .child(solid().child(games))
             .child(div().flex_1())
-            .child(sort)
-            .child(view)
+            .child(solid().child(sort))
+            .child(solid().child(view))
     }
 
     /// Cuadrícula o lista: dos iconos con el mismo indicador que los demás segmentos.
@@ -1996,7 +2039,7 @@ impl Studio {
             th.card_border
         };
         let thumb_h = if card_w > 0. {
-            gpui::px(((card_w - 2. * 10. * theme::SCALE - 2.) * 9. / 16.).max(40.))
+            gpui::px(((card_w - 2. * 10. * theme::scale() - 2.) * 9. / 16.).max(40.))
         } else {
             px(150.)
         };
@@ -2671,6 +2714,339 @@ impl Studio {
                         .child(widgets::mono_text(folder, 11., th.muted).truncate()),
                 ),
         )
+    }
+
+    // ---------- fuera de la Biblioteca ----------
+
+    /// La página actual muestra clips: la Biblioteca o Captura en una ventana ancha.
+    pub(super) fn gallery_shown(&self) -> bool {
+        self.tab == Tab::Library || (self.tab == Tab::Capture && self.wide)
+    }
+
+    /// Los últimos clips, en Captura cuando sobra ancho.
+    pub(super) fn recent_clips(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
+        const SHOWN: usize = 3;
+        self.gallery.wanted.clear();
+        self.gallery.drawn.clear();
+        let recent: Vec<_> = self.gallery.live().take(SHOWN).cloned().collect();
+        self.want_posters(&recent);
+        let more = th.text;
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(widgets::h2("Últimos clips"))
+            .child(
+                div()
+                    .id("recent-all")
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(12.))
+                    .text_color(th.muted)
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(more))
+                    .child("Ver la Biblioteca")
+                    .child(icon("chevr", 13., th.muted))
+                    .on_click(cx.listener(|this, _, _, cx| this.set_tab(Tab::Library, cx))),
+            );
+        let base = widgets::card(th).flex_none().p(px(24.)).gap(px(18.));
+        if recent.is_empty() {
+            let text = if self.gallery.loaded {
+                format!(
+                    "Todavía no hay ninguno. Pulsa {} después de una buena jugada y aparece aquí.",
+                    self.state.hotkey.label()
+                )
+            } else {
+                "Leyendo tus clips…".to_string()
+            };
+            return base.child(header).child(
+                div()
+                    .py(px(28.))
+                    .text_size(px(13.))
+                    .text_color(th.muted)
+                    .child(text),
+            );
+        }
+        let empty = SHOWN - recent.len();
+        let today = Local::now();
+        let cards = recent.into_iter().enumerate().map(|(i, entry)| {
+            let path = entry.path.clone();
+            let edge = th.ink(0.3);
+            let image = self.gallery.posters.get(&path).cloned();
+            div()
+                .id(("recent-clip", i))
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .cursor_pointer()
+                .child(
+                    // Alto de 16:9: el relleno es relativo al ancho.
+                    div()
+                        .relative()
+                        .w_full()
+                        .pb(relative(9. / 16.))
+                        .rounded(px(14.))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(th.card_border)
+                        .hover(move |s| s.border_color(edge))
+                        .bg(hex(0x050505))
+                        .child(frame(image, 14.))
+                        .child(
+                            div().absolute().right(px(10.)).bottom(px(10.)).child(
+                                chip(library::clock(entry.dur()), true)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .px(px(2.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(entry.game.clone()),
+                        )
+                        .child(
+                            widgets::mono_text(
+                                format!(
+                                    "{} · {}",
+                                    library::when_label(entry.when, today),
+                                    library::size(entry.bytes)
+                                ),
+                                11.,
+                                th.muted,
+                            )
+                            .truncate(),
+                        ),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_viewer(&path, Mode::Play, window, cx);
+                }))
+        });
+        let row = div()
+            .flex()
+            .gap(px(16.))
+            .children(cards)
+            .children((0..empty).map(|_| div().flex_1().min_w(px(0.))));
+        base.child(header).child(row)
+    }
+
+    /// Qué está pasando con "Copiar para Discord" y qué hacer al terminar. Se ve en todas
+    /// las pestañas y se queda hasta cerrarla.
+    pub(super) fn share_card(&mut self, th: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let share = self.gallery.share.as_ref()?;
+        let progress = self
+            .gallery
+            .jobs
+            .get(&share.clip)
+            .map_or(0., |job| job.progress);
+        let failed = matches!(share.state, Shared::Failed(_));
+        let (title, detail): (String, String) = match &share.state {
+            Shared::Working => (
+                "Preparando la copia para Discord".into(),
+                "Es una copia de menos de 20 MB; tu clip original no cambia. Puedes seguir usando Cut."
+                    .into(),
+            ),
+            Shared::Ready(_, _) => (
+                "Copia lista: pégala en Discord".into(),
+                "Ya está en el portapapeles. Abre el chat y pulsa:".into(),
+            ),
+            Shared::Failed(error) => ("No se pudo preparar la copia".into(), error.clone()),
+        };
+        let button = |id: &'static str, name: &'static str, text: &'static str| {
+            ghost(th, id)
+                .flex_1()
+                .justify_center()
+                .h(px(38.))
+                .rounded(px(12.))
+                .text_size(px(12.))
+                .child(icon(name, 14., th.secondary))
+                .child(text)
+        };
+        let body = match &share.state {
+            Shared::Working => Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .h(px(6.))
+                            .rounded_full()
+                            .overflow_hidden()
+                            .bg(th.ink(0.10))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative((progress as f32).clamp(0.03, 1.)))
+                                    .rounded_full()
+                                    .bg(th.accent),
+                            ),
+                    )
+                    .child(
+                        widgets::mono_text(format!("{:.0} %", progress * 100.), 12., th.text)
+                            .w(px(42.))
+                            .text_right(),
+                    )
+                    .child(
+                        div()
+                            .id("share-cancel")
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .text_color(th.secondary)
+                            .underline()
+                            .child("Cancelar")
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_share(cx))),
+                    ),
+            ),
+            Shared::Ready(file, bytes) => {
+                let (again, shown) = (file.clone(), file.clone());
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(14.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(widgets::kbd(th, "Ctrl", false))
+                                .child(div().text_color(th.muted).child("+"))
+                                .child(widgets::kbd(th, "V", false))
+                                .child(
+                                    widgets::mono_text(small_size(*bytes), 12., th.muted).ml_auto(),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(8.))
+                                .child(button("share-again", "copy", "Copiar otra vez").on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.copy_files(vec![again.clone()], cx);
+                                    }),
+                                ))
+                                .child(button("share-file", "folder", "Ver el archivo").on_click(
+                                    cx.listener(move |this, _, _, _| {
+                                        this.reveal_files(vec![shown.clone()]);
+                                    }),
+                                )),
+                        ),
+                )
+            }
+            Shared::Failed(_) => None,
+        };
+        let ready = matches!(share.state, Shared::Ready(..));
+        let tile = if ready { th.accent } else { th.ink(0.08) };
+        let sign = match (ready, failed) {
+            (true, _) => icon("check", 18., th.on_accent),
+            (_, true) => icon("alert", 18., th.danger()),
+            _ => icon("discord", 18., th.text),
+        };
+        Some(
+            div()
+                .id("share-card")
+                .occlude()
+                .absolute()
+                // A la derecha taparía Guardar clip.
+                .left(px(112.))
+                .bottom(px(24.))
+                .w(px(400.))
+                .p(px(18.))
+                .flex()
+                .flex_col()
+                .gap(px(16.))
+                .rounded(px(20.))
+                .bg(th.menu)
+                .border_1()
+                .border_color(if ready { th.accent } else { th.ghost_border })
+                .shadow_2xl()
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .size(px(36.))
+                                .rounded(px(11.))
+                                .bg(tile)
+                                .child(sign),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .text_size(px(14.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .line_height(relative(1.5))
+                                        .text_color(th.secondary)
+                                        .child(detail),
+                                ),
+                        )
+                        .when(ready || failed, |d| {
+                            let hover = th.ghost_hover;
+                            d.child(
+                                div()
+                                    .id("share-close")
+                                    .flex_none()
+                                    .p(px(5.))
+                                    .rounded(px(8.))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(hover))
+                                    .child(icon("x", 13., th.muted))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.gallery.share = None;
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
+                .children(body)
+                .with_animation(
+                    "share-in",
+                    Animation::new(Duration::from_millis(320)),
+                    |el, d| {
+                        let k = widgets::ease_out(d);
+                        el.opacity(k).mb(px(-14. * (1. - k)))
+                    },
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn cancel_share(&mut self, cx: &mut Context<Self>) {
+        if let Some(share) = self.gallery.share.take()
+            && let Some(job) = self.gallery.jobs.remove(&share.clip)
+        {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+        cx.notify();
     }
 
     // ---------- capas sobre la página ----------

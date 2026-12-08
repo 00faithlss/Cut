@@ -22,7 +22,7 @@ use super::{
 use crate::replay::Result;
 
 /// How to draw one picture, in fractions of the visible source and of the output.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct View {
     pub source: (f64, f64, f64, f64),
     pub place: (f64, f64, f64, f64),

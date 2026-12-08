@@ -1,7 +1,7 @@
 //! Background: top-down ASCII sharks.
 //! A hammerhead and two makos swim an elliptical circuit; each occupied cell of a
 //! character grid gets one glyph on a faint tile, so the bodies read as ASCII mosaics.
-use super::theme::{self, SCALE, Theme, hex, hexa, px};
+use super::theme::{self, Theme, hex, hexa, px};
 use super::widgets::Glyphs;
 use gpui::{prelude::*, *};
 
@@ -243,8 +243,8 @@ fn rasterize(
 
 fn paint_sea(bounds: Bounds<Pixels>, t: f64, inks: [u32; 7], window: &mut Window) {
     // Drawn in design pixels; `px` scales them back to the screen.
-    let w = f32::from(bounds.size.width) / SCALE;
-    let h = f32::from(bounds.size.height) / SCALE;
+    let w = f32::from(bounds.size.width) / theme::scale();
+    let h = f32::from(bounds.size.height) / theme::scale();
     if w < 8. || h < 8. {
         return;
     }
