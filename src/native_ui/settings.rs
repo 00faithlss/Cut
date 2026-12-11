@@ -175,7 +175,9 @@ impl Studio {
                         .text_color(th.secondary)
                         .child(label),
                 )
-                .child(div().flex_1().min_w(px(0.)).child(segments))
+                // Ancho mínimo para los seis valores: sin él, el selector se encogía al ancho
+                // del atajo de arriba y las duraciones se montaban unas sobre otras.
+                .child(div().flex_1().min_w(px(400.)).child(segments))
         };
         let texts = |title: &'static str, note: String| {
             div()
