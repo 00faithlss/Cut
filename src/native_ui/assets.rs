@@ -48,6 +48,7 @@ icons!(
     "key",
     "keyboard",
     "library",
+    "license",
     "list",
     "loop",
     "magnet",

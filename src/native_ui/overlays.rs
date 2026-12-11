@@ -13,6 +13,7 @@ use std::time::Duration;
 pub(super) const WEBSITE: &str = "https://cutreplay.pages.dev";
 const NEWS_PAGE: &str = "https://cutreplay.pages.dev/#novedades";
 pub(super) const REPOSITORY: &str = "https://github.com/00faithlss/Cut";
+pub(super) const LICENSE_PAGE: &str = "https://cutreplay.pages.dev/licencia/";
 
 const ITEMS: [(&str, &str, &str); 15] = [
     (
@@ -88,7 +89,7 @@ const ITEMS: [(&str, &str, &str); 15] = [
     (
         "info",
         "Licencia de Cut",
-        "El instalador muestra la licencia GPL-3.0 para que puedas leerla y aceptarla antes de instalar Cut.",
+        "Cut es software libre bajo la licencia GPL-3.0. El instalador la muestra antes de instalar y puedes volver a leerla desde Ajustes › Acerca de.",
     ),
 ];
 

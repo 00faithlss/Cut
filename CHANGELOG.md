@@ -16,7 +16,7 @@
 - **Indicador de grabación aparte.** El indicador sobre el juego se abre solo mientras grabas y no necesita la ventana de Cut abierta.
 - **Vista previa opcional.** Para recorrer un clip al pasar el mouse por su miniatura, activa la vista previa en Ajustes › Comportamiento.
 - **Protección de favoritos.** Al aplicar el límite de espacio, Cut vuelve a consultar los favoritos para tener en cuenta los que acabas de marcar.
-- **Licencia de Cut.** El instalador muestra la licencia GPL-3.0 para que puedas leerla y aceptarla antes de instalar Cut.
+- **Licencia de Cut.** Cut es software libre bajo la licencia GPL-3.0. El instalador la muestra antes de instalar y puedes volver a leerla desde Ajustes › Acerca de.
 
 ## 0.6.0
 

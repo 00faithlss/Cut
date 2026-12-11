@@ -995,6 +995,10 @@ impl Studio {
             .child(
                 link("open-repository", "github", "Repositorio")
                     .on_click(|_, _, cx| cx.open_url(super::overlays::REPOSITORY)),
+            )
+            .child(
+                link("open-license", "license", "Licencia")
+                    .on_click(|_, _, cx| cx.open_url(super::overlays::LICENSE_PAGE)),
             );
         card(th)
             .flex_col()
