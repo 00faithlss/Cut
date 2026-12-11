@@ -77,7 +77,7 @@ Activa la opción en **Ajustes → Comportamiento** y el replay esperará apagad
 
 ## Biblioteca
 
-La Biblioteca se abre en su propia ventana, desde la barra lateral o desde la bandeja, y no ocupa memoria mientras está cerrada.
+La Biblioteca se abre en su propia ventana, desde la barra lateral o desde la bandeja, y no ocupa memoria mientras está cerrada. Para recorrer un clip pasando el mouse por su miniatura, activa **Ajustes → Comportamiento → Vista previa al pasar el mouse**.
 
 - **Favoritos.** Marca la estrella de un clip o pulsa F. Puedes ver solo los favoritos.
 - **Renombrar.** Desde el menú del clip o con F2; también cambia el nombre del archivo.

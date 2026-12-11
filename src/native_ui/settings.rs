@@ -780,6 +780,21 @@ impl Studio {
             .child(
                 self.setting_row(
                     th,
+                    "set-hover-preview",
+                    "Vista previa al pasar el mouse",
+                    "En la Biblioteca, recorre el clip con el mouse sobre su miniatura. Mientras lo haces usa unos 200 MB más.",
+                    self.prefs.hover_preview,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.prefs.hover_preview = !this.prefs.hover_preview;
+                    this.persist();
+                    cx.notify();
+                })),
+            )
+            .child(
+                self.setting_row(
+                    th,
                     "set-auto-update",
                     "Actualización automática",
                     "Descarga cada versión nueva y la instala cuando dejas de usar el equipo unos minutos.",

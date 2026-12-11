@@ -1158,6 +1158,14 @@ impl Studio {
     }
 
     fn scrub_to(&mut self, path: &PathBuf, x: f32, cx: &mut Context<Self>) {
+        // Sin la vista previa, el mouse solo resalta la tarjeta: no se abre el video.
+        if !self.prefs.hover_preview {
+            if self.gallery.hover.as_ref() != Some(path) {
+                self.gallery.hover = Some(path.clone());
+                cx.notify();
+            }
+            return;
+        }
         let x = x.clamp(0., 1.);
         let moved = self.gallery.hover.as_ref() != Some(path) || (x - self.gallery.x).abs() > 0.004;
         if !moved {
@@ -2027,7 +2035,7 @@ impl Studio {
         let selecting = !self.gallery.sel.is_empty();
         let menu_open = self.gallery.menu == Some(Menu::Clip(path.clone()));
         let hover = self.gallery.hover.as_ref() == Some(&path) || menu_open;
-        let scrubbing = hover && !menu_open;
+        let scrubbing = hover && !menu_open && self.prefs.hover_preview;
         let x = if scrubbing { self.gallery.x } else { 0.35 };
         let image = self
             .gallery
@@ -2313,7 +2321,7 @@ impl Studio {
         let selecting = !self.gallery.sel.is_empty();
         let menu_open = self.gallery.menu == Some(Menu::Clip(path.clone()));
         let hover = self.gallery.hover.as_ref() == Some(&path) || menu_open;
-        let scrubbing = hover && !menu_open;
+        let scrubbing = hover && !menu_open && self.prefs.hover_preview;
         let x = if scrubbing { self.gallery.x } else { 0.35 };
         let image = self
             .gallery

@@ -7,6 +7,7 @@
 - **Historial automático.** Cut guarda el replay en memoria mientras es chico y en el disco cuando supera los 500 MB, con la misma calidad; también puedes fijar Memoria o Disco en Clips › Duración del replay.
 - **Inicio más liviano.** Al iniciar con Windows, Cut arranca directo en la bandeja sin abrir la ventana.
 - **Indicador de grabación aparte.** El indicador sobre el juego se abre solo mientras grabas y no necesita la ventana de Cut abierta.
+- **Vista previa opcional.** Recorrer un clip al pasar el mouse por su miniatura ahora viene apagado para ahorrar memoria; actívalo en Ajustes › Comportamiento.
 
 ## 0.6.0
 

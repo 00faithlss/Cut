@@ -248,8 +248,25 @@ impl Studio {
         cx.notify();
     }
 
+    /// Guarda las preferencias. La ventana principal y la Biblioteca son procesos
+    /// distintos con su propia copia: cada una escribe solo lo suyo sobre lo que hay en el
+    /// disco, para no deshacer lo que cambió la otra.
     fn persist(&self) {
-        if let Err(e) = self.prefs.save() {
+        let disk = preferences::Preferences::load();
+        let merged = if self.library {
+            preferences::Preferences {
+                library_seen: self.prefs.library_seen,
+                library_list: self.prefs.library_list,
+                ..disk
+            }
+        } else {
+            preferences::Preferences {
+                library_seen: disk.library_seen,
+                library_list: disk.library_list,
+                ..self.prefs.clone()
+            }
+        };
+        if let Err(e) = merged.save() {
             self.controller
                 .send(C::Error(format!("No se pudo guardar la apariencia: {e}")));
         }
@@ -1430,7 +1447,22 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                             }
                                         }
                                         this.frame = this.frame.wrapping_add(1);
-                                        if visible && this.prefs.system && this.frame % 13 == 0 {
+                                        // La Biblioteca sigue los Ajustes que se cambian en la
+                                        // ventana principal (tema, vista previa) sin reabrirse.
+                                        if this.library && this.frame % 13 == 0 {
+                                            let disk = preferences::Preferences::load();
+                                            redraw |=
+                                                disk.hover_preview != this.prefs.hover_preview;
+                                            this.prefs = preferences::Preferences {
+                                                library_seen: this.prefs.library_seen,
+                                                library_list: this.prefs.library_list,
+                                                ..disk
+                                            };
+                                        }
+                                        if visible
+                                            && (this.prefs.system || this.library)
+                                            && this.frame % 13 == 0
+                                        {
                                             let light = this.prefs.is_light();
                                             if light != this.light {
                                                 this.light = light;

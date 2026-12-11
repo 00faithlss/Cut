@@ -14,7 +14,7 @@ pub(super) const WEBSITE: &str = "https://cutreplay.pages.dev";
 const NEWS_PAGE: &str = "https://cutreplay.pages.dev/#novedades";
 pub(super) const REPOSITORY: &str = "https://github.com/00faithlss/Cut";
 
-const ITEMS: [(&str, &str, &str); 5] = [
+const ITEMS: [(&str, &str, &str); 6] = [
     (
         "library",
         "Biblioteca aparte",
@@ -39,6 +39,11 @@ const ITEMS: [(&str, &str, &str); 5] = [
         "film",
         "Indicador de grabación aparte",
         "El indicador sobre el juego se abre solo mientras grabas y no necesita la ventana de Cut abierta.",
+    ),
+    (
+        "pointer",
+        "Vista previa opcional",
+        "Recorrer un clip al pasar el mouse por su miniatura ahora viene apagado para ahorrar memoria; actívalo en Ajustes › Comportamiento.",
     ),
 ];
 

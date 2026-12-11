@@ -31,6 +31,9 @@ pub struct Preferences {
     pub record_last: Option<crate::hotkey::Binding>,
     /// Punto rojo y tiempo en una esquina mientras se graba a mano.
     pub record_overlay: bool,
+    /// En la Biblioteca, pasar el mouse por una miniatura recorre el clip. Abre el
+    /// proceso de video mientras se usa, así que viene apagado.
+    pub hover_preview: bool,
     /// El replay solo graba con un juego abierto.
     pub game_only: bool,
     /// Ejecutables añadidos a mano como juegos.
@@ -58,6 +61,7 @@ impl Default for Preferences {
             record_key: None,
             record_last: None,
             record_overlay: true,
+            hover_preview: false,
             game_only: false,
             games: Vec::new(),
             limit: false,
