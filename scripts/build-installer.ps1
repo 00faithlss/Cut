@@ -36,6 +36,7 @@ $version = ($metadata | ConvertFrom-Json).packages[0].version
 
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 $buildDirectory = Join-Path $TargetDirectory 'release'
+& (Join-Path $PSScriptRoot 'installer/build-images.ps1') -Directory $buildDirectory
 & $CompilerPath "/DAppVersion=$version" "/DBuildDirectory=$buildDirectory" `
     "/O$OutputDirectory" (Join-Path $PSScriptRoot 'installer/Cut.iss')
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup no pudo crear el instalador ($LASTEXITCODE)." }

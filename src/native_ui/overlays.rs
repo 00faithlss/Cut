@@ -14,7 +14,7 @@ pub(super) const WEBSITE: &str = "https://cutreplay.pages.dev";
 const NEWS_PAGE: &str = "https://cutreplay.pages.dev/#novedades";
 pub(super) const REPOSITORY: &str = "https://github.com/00faithlss/Cut";
 
-const ITEMS: [(&str, &str, &str); 14] = [
+const ITEMS: [(&str, &str, &str); 15] = [
     (
         "library",
         "Biblioteca aparte",
@@ -84,6 +84,11 @@ const ITEMS: [(&str, &str, &str); 14] = [
         "check",
         "Protección de favoritos",
         "Al aplicar el límite de espacio, Cut vuelve a consultar los favoritos para tener en cuenta los que acabas de marcar.",
+    ),
+    (
+        "info",
+        "Licencia de Cut",
+        "El instalador muestra la licencia GPL-3.0 para que puedas leerla y aceptarla antes de instalar Cut.",
     ),
 ];
 
