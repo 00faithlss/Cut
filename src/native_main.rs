@@ -41,6 +41,8 @@ mod instance;
 #[cfg(windows)]
 mod library;
 #[cfg(windows)]
+mod link;
+#[cfg(windows)]
 mod logs;
 #[cfg(windows)]
 mod mic_preview;
@@ -62,6 +64,8 @@ mod recording;
 mod replay;
 #[cfg(windows)]
 mod scale;
+#[cfg(windows)]
+mod service;
 #[cfg(windows)]
 mod updates;
 
@@ -105,9 +109,38 @@ fn main() {
         }
         return;
     }
+    if command.as_deref() == Some(std::ffi::OsStr::new(link::WINDOW)) {
+        logs::init("ventana");
+        editor::helper::enable();
+        let returning = args.next().is_some_and(|value| value == "1");
+        let has_tray = args.next().is_some_and(|value| value == "1");
+        if let Err(error) = native_ui::run(returning, has_tray, false) {
+            log_error!("La ventana de Cut terminó con un error: {error}");
+        }
+        logs::flush();
+        return;
+    }
+    if command.as_deref() == Some(std::ffi::OsStr::new(link::LIBRARY)) {
+        logs::init("biblioteca");
+        editor::helper::enable();
+        let returning = args.next().is_some_and(|value| value == "1");
+        let has_tray = args.next().is_some_and(|value| value == "1");
+        if let Err(error) = native_ui::run(returning, has_tray, true) {
+            log_error!("La Biblioteca terminó con un error: {error}");
+        }
+        logs::flush();
+        return;
+    }
+    if command.as_deref() == Some(std::ffi::OsStr::new(native_ui::recorder::INDICATOR)) {
+        let profile = args.next().unwrap_or_default();
+        if native_ui::recorder::run_indicator(&profile.to_string_lossy()).is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     logs::init("cut");
-    editor::helper::enable();
-    if let Err(error) = native_ui::run() {
+    let background = command.as_deref() == Some(std::ffi::OsStr::new(service::BACKGROUND));
+    if let Err(error) = service::run(background) {
         log_error!("Cut terminó con un error: {error}");
         eprintln!("Cut: {error}");
     }

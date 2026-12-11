@@ -158,9 +158,9 @@ fn write(
             at,
             start(&frame).saturating_sub(at),
             previous.is_keyframe,
-            video.parameters.sample(previous.bytes())?,
+            video.parameters.sample(&previous.bytes()?)?,
         )?;
-        bytes += previous.bytes().len() as u64;
+        bytes += previous.len() as u64;
         previous = frame;
         let elapsed = previous.timestamp.saturating_sub(origin);
         shared
@@ -194,7 +194,7 @@ fn write(
         at,
         mp4::ticks(length, mp4::VIDEO_CLOCK).saturating_sub(at),
         previous.is_keyframe,
-        video.parameters.sample(previous.bytes())?,
+        video.parameters.sample(&previous.bytes()?)?,
     )?;
     // El audio del último instante todavía pasa por la mezcla.
     thread::sleep(Duration::from_millis(400));

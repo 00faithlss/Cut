@@ -62,9 +62,40 @@ pub struct Profile {
     pub cursor: bool,
     #[serde(default)]
     pub codec: Codec,
+    /// Dónde se guarda el historial mientras se captura.
+    #[serde(default)]
+    pub storage: Storage,
 }
 
+/// Dónde vive el historial. La calidad es la misma: cambia la RAM que usa Cut y si
+/// escribe en el disco mientras captura.
+#[derive(Clone, Copy, Debug, Default, Deserialize, serde::Serialize, PartialEq, Eq)]
+pub enum Storage {
+    /// En memoria mientras el historial es chico; en el disco si pasaría de
+    /// [`AUTO_DISK_MB`].
+    #[default]
+    Auto,
+    Memory,
+    Disk,
+}
+
+/// Desde este tamaño de historial, el modo automático lo guarda en el disco.
+pub const AUTO_DISK_MB: f64 = 500.;
+
 impl Profile {
+    /// Lo que ocupa el historial lleno, en MB y sin contar el audio.
+    pub fn history_mb(&self) -> f64 {
+        f64::from(self.bitrate * self.codec.percent()) / 100. * self.seconds as f64 / 8.
+    }
+
+    pub fn on_disk(&self) -> bool {
+        match self.storage {
+            Storage::Auto => self.history_mb() >= AUTO_DISK_MB,
+            Storage::Memory => false,
+            Storage::Disk => true,
+        }
+    }
+
     pub fn dimensions(&self) -> Result<(u32, u32)> {
         if ![720, 1080, 1440, 2160].contains(&self.height)
             || ![30, 60, 90, 120].contains(&self.fps)
@@ -100,6 +131,7 @@ mod profile_tests {
             seconds: 600,
             cursor: true,
             codec: Codec::H264,
+            storage: super::Storage::Memory,
         };
         for seconds in [15, 30, 60, 120, 300, 600] {
             profile.seconds = seconds;
@@ -109,6 +141,42 @@ mod profile_tests {
             profile.seconds = seconds;
             assert!(profile.dimensions().is_err());
         }
+    }
+
+    #[test]
+    fn el_historial_automatico_pasa_al_disco_desde_500_mb() {
+        use super::Storage;
+        let mut profile = Profile {
+            id: "0".into(),
+            monitor: true,
+            height: 1080,
+            fps: 60,
+            bitrate: 20,
+            seconds: 120,
+            cursor: false,
+            codec: Codec::H264,
+            storage: Storage::default(),
+        };
+        assert_eq!(profile.storage, Storage::Auto);
+        // 2 min a 20 Mb/s: 300 MB, en memoria.
+        assert!(!profile.on_disk());
+        // 5 min: 750 MB, al disco.
+        profile.seconds = 300;
+        assert!(profile.on_disk());
+        // HEVC usa el 60 % del bitrate: 450 MB, en memoria.
+        profile.codec = Codec::Hevc;
+        assert!(!profile.on_disk());
+        profile.storage = Storage::Disk;
+        assert!(profile.on_disk());
+        profile.codec = Codec::H264;
+        profile.storage = Storage::Memory;
+        assert!(!profile.on_disk());
+        // Configuraciones guardadas antes de esta opción quedan en automático.
+        let old: Profile = serde_json::from_str(
+            r#"{"id":"0","monitor":true,"height":1080,"fps":60,"bitrate":20,"seconds":30}"#,
+        )
+        .unwrap();
+        assert_eq!(old.storage, Storage::Auto);
     }
 }
 
@@ -169,6 +237,7 @@ impl Replay {
             let stop = Arc::clone(&stop);
             let clock = Arc::clone(&clock);
             let include_cursor = profile.cursor;
+            let disk = profile.on_disk();
             let codec = profile.codec;
             move || {
                 if let Err(error) = record(
@@ -176,6 +245,7 @@ impl Replay {
                         target,
                         config,
                         retain,
+                        disk,
                         include_cursor,
                         codec,
                         force_software,
@@ -463,6 +533,8 @@ struct RecordingRequest {
     target: CaptureTarget,
     config: VideoConfig,
     retain: Duration,
+    /// El historial va a archivos temporales en lugar de la memoria.
+    disk: bool,
     include_cursor: bool,
     codec: Codec,
     force_software: bool,
@@ -478,11 +550,11 @@ fn record(
     // Una espera breve del historial no debe consumir el tiempo del siguiente fotograma.
     thread::scope(|scope| {
         let (tx, rx) = mpsc::sync_channel::<(EncodedSample, Option<Parameters>)>(8);
-        let retain = request.retain;
+        let (retain, disk) = (request.retain, request.disk);
         let history = thread::Builder::new()
             .name("cut-replay-history".into())
             .spawn_scoped(scope, move || -> std::io::Result<()> {
-                let mut writer = storage::Writer::default();
+                let mut writer = storage::Writer::new(disk);
                 for (packet, parameters) in rx {
                     let frame = writer.append(packet)?;
                     let mut history = data.lock().unwrap();
@@ -512,6 +584,7 @@ fn record_frames(
         target,
         config,
         retain: _,
+        disk: _,
         include_cursor,
         codec,
         force_software,
@@ -1022,6 +1095,7 @@ mod tests {
                 seconds: 120,
                 cursor: false,
                 codec: Codec::H264,
+                storage: Storage::Memory,
             },
             Default::default(),
         )?;
@@ -1053,6 +1127,7 @@ mod tests {
                 seconds: 600,
                 cursor: false,
                 codec: Codec::H264,
+                storage: Storage::Memory,
             },
             Default::default(),
         )?;
@@ -1108,6 +1183,7 @@ mod tests {
                 seconds: 15,
                 cursor: false,
                 codec: Codec::H264,
+                storage: Storage::Memory,
             },
             Default::default(),
             true,
@@ -1150,7 +1226,8 @@ mod tests {
     #[test]
     #[ignore = "Requiere escritorio Windows, GPU y unos 42 segundos; verifica ventana móvil real en GPU/CPU"]
     fn replay_ram_exporta_ultimos_quince_segundos_y_sigue_capturando() -> Result<()> {
-        for force_software in [false, true] {
+        // También con el historial en archivos temporales.
+        for (force_software, disk) in [(false, false), (true, false), (false, true)] {
             let capture = Replay::start_with_encoder(
                 Profile {
                     id: "0".into(),
@@ -1161,6 +1238,7 @@ mod tests {
                     seconds: 15,
                     cursor: false,
                     codec: Codec::H264,
+                    storage: if disk { Storage::Disk } else { Storage::Memory },
                 },
                 Default::default(),
                 force_software,
@@ -1258,6 +1336,7 @@ mod tests {
                         seconds: 15,
                         cursor,
                         codec: Codec::H264,
+                        storage: Storage::Memory,
                     };
                     let replay = Replay::start(profile, Default::default())?;
                     thread::sleep(Duration::from_millis(700));
@@ -1290,6 +1369,7 @@ mod tests {
             seconds: 120,
             cursor: false,
             codec: Codec::H264,
+            storage: Storage::Memory,
         };
         let capture = Replay::start(profile.clone(), Default::default())?;
         espera_frames(&capture, 3)?;
@@ -1325,6 +1405,7 @@ mod tests {
                 seconds: 15,
                 cursor: false,
                 codec: Codec::H264,
+                storage: Storage::Memory,
             },
             Default::default(),
         )?;

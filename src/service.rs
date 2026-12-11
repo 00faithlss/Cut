@@ -1,0 +1,371 @@
+//! El proceso de fondo de Cut: captura, atajos y bandeja, sin interfaz gráfica.
+//!
+//! La ventana (Captura, Clips y Ajustes) y la Biblioteca son otros dos procesos que se
+//! abren desde la bandeja y se cierran del todo al cerrarlos. Mientras no están
+//! abiertos, Cut no carga fuentes, texturas ni miniaturas: solo lo necesario para
+//! guardar clips.
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::windows::process::CommandExt,
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+
+use windows::Win32::{
+    System::Threading::CREATE_NO_WINDOW,
+    UI::WindowsAndMessaging::{
+        AllowSetForegroundWindow, DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE,
+        PeekMessageW, QS_ALLINPUT, TranslateMessage,
+    },
+};
+
+use crate::{
+    controller::{Command as C, Controller, State},
+    link::{self, Target, ToService, ToWindow},
+    native_ui::{preferences::Preferences, recorder, tray},
+};
+
+/// Argumento del inicio con Windows: Cut arranca en la bandeja sin abrir la ventana.
+pub const BACKGROUND: &str = "--segundo-plano";
+
+static WINDOW_OPEN: AtomicBool = AtomicBool::new(false);
+/// Una ventana pidió abrir la otra; lo atiende el bucle principal.
+static WANT_MAIN: AtomicBool = AtomicBool::new(false);
+static WANT_LIBRARY: AtomicBool = AtomicBool::new(false);
+
+/// La ventana de Cut está abierta (aunque esté minimizada).
+pub fn window_open() -> bool {
+    WINDOW_OPEN.load(Ordering::SeqCst)
+}
+
+pub fn run(background: bool) -> crate::replay::Result<()> {
+    // Cut 0.2.x dejó aquí su mezclador sin escribir `seen_version`: si el archivo
+    // existe antes de esta ejecución, es una actualización y no una instalación nueva.
+    let returning = crate::mixer_cache::MixerCache::path().exists();
+    let validation = std::env::var_os("CUT_NATIVE_VALIDATION").is_some();
+    let instance = if validation {
+        None
+    } else {
+        let Some(instance) = crate::instance::Instance::open(!background)? else {
+            return Ok(());
+        };
+        crate::controller::refresh_startup();
+        Some(instance)
+    };
+    let controller = Controller::new();
+    let mut tray = if validation {
+        None
+    } else {
+        match tray::create() {
+            Ok(icon) => Some(icon),
+            Err(error) => {
+                controller.send(C::Error(format!("No se pudo crear la bandeja: {error}")));
+                None
+            }
+        }
+    };
+    let mut window = Window::new(Target::Main, returning, tray.is_some());
+    let mut library = Window::new(Target::Library, returning, tray.is_some());
+    if background && tray.is_some() {
+        // Sin ventana no hace falta seguir los dispositivos ni los medidores.
+        controller.send(C::Visible(false));
+    } else {
+        window.open(&controller);
+    }
+    let mut indicator = Indicator::default();
+    let mut state = controller.snapshot();
+    let mut msg = MSG::default();
+    loop {
+        unsafe {
+            MsgWaitForMultipleObjects(None, false, 100, QS_ALLINPUT);
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        let asked = tray::poll(&controller);
+        if asked.window
+            || WANT_MAIN.swap(false, Ordering::SeqCst)
+            || instance
+                .as_ref()
+                .is_some_and(|instance| instance.take_open_request())
+        {
+            window.open(&controller);
+        }
+        if asked.library || WANT_LIBRARY.swap(false, Ordering::SeqCst) {
+            library.open(&controller);
+        }
+        library.check(&controller);
+        if controller.revision() != state.revision {
+            state = controller.snapshot();
+            if let Some(tray) = &mut tray {
+                tray.sync(&state);
+            }
+        }
+        if asked.editor {
+            let light = Preferences::load().is_light();
+            if let Err(error) = crate::native_ui::editor::launch(light, &state.directory) {
+                controller.send(C::Notice(error.to_string()));
+            }
+        }
+        // Sin bandeja, cerrar la ventana es salir de Cut.
+        if window.check(&controller) && tray.is_none() {
+            controller.send(C::Exit);
+        }
+        indicator.sync(&state);
+        if state.exit_ready {
+            indicator.stop();
+            window.close();
+            library.close();
+            crate::log_info!("Cut se cerró.");
+            crate::logs::flush();
+            break;
+        }
+    }
+    drop(tray);
+    drop(instance);
+    Ok(())
+}
+
+/// Una ventana de Cut en su propio proceso, mientras está abierta.
+struct Window {
+    target: Target,
+    child: Option<Child>,
+    tx: Option<mpsc::Sender<ToWindow>>,
+    returning: bool,
+    tray: bool,
+}
+
+impl Window {
+    fn new(target: Target, returning: bool, tray: bool) -> Self {
+        Self {
+            target,
+            child: None,
+            tx: None,
+            returning,
+            tray,
+        }
+    }
+
+    fn main(&self) -> bool {
+        self.target == Target::Main
+    }
+
+    fn open(&mut self, controller: &Controller) {
+        self.check(controller);
+        if let (Some(child), Some(tx)) = (&self.child, &self.tx) {
+            unsafe {
+                let _ = AllowSetForegroundWindow(child.id());
+            }
+            let _ = tx.send(ToWindow::Show);
+            return;
+        }
+        let spawned = std::env::current_exe().and_then(|exe| {
+            Command::new(exe)
+                .arg(match self.target {
+                    Target::Main => link::WINDOW,
+                    Target::Library => link::LIBRARY,
+                })
+                .arg(if self.returning { "1" } else { "0" })
+                .arg(if self.tray { "1" } else { "0" })
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+        });
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(error) => {
+                crate::log_error!("No se pudo abrir {:?}: {error}", self.target);
+                controller.send(C::Notice(format!("No se pudo abrir la ventana: {error}")));
+                return;
+            }
+        };
+        unsafe {
+            let _ = AllowSetForegroundWindow(child.id());
+        }
+        let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let writer = controller.clone();
+        let main = self.main();
+        std::thread::spawn(move || feed(input, rx, &writer, main));
+        let reader = controller.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(output).lines() {
+                let Ok(line) = line else { break };
+                match serde_json::from_str(&line) {
+                    Ok(ToService::Command(command)) => reader.send(command),
+                    Ok(ToService::TalkPreview(open)) => crate::hotkey::set_talk_preview(open),
+                    Ok(ToService::Games(games)) => crate::clip_folder::set_added(&games),
+                    Ok(ToService::Open(Target::Main)) => WANT_MAIN.store(true, Ordering::SeqCst),
+                    Ok(ToService::Open(Target::Library)) => {
+                        WANT_LIBRARY.store(true, Ordering::SeqCst)
+                    }
+                    Err(error) => crate::log_warn!("Mensaje inválido de la ventana: {error}"),
+                }
+            }
+        });
+        if self.main() {
+            // Mientras la ventana está abierta, el motor sigue dispositivos y medidores.
+            controller.send(C::Visible(true));
+            WINDOW_OPEN.store(true, Ordering::SeqCst);
+        }
+        self.child = Some(child);
+        self.tx = Some(tx);
+    }
+
+    /// Suelta la ventana si se cerró. Devuelve `true` en ese momento.
+    fn check(&mut self, controller: &Controller) -> bool {
+        let closed = self
+            .child
+            .as_mut()
+            .is_some_and(|child| !matches!(child.try_wait(), Ok(None)));
+        if closed {
+            self.child = None;
+            self.tx = None;
+        }
+        if closed && self.main() {
+            WINDOW_OPEN.store(false, Ordering::SeqCst);
+            // La ventana se cerró (o falló): nada queda a medio editar ni escuchando.
+            crate::hotkey::set_talk_preview(false);
+            controller.send(C::Editing(false));
+            controller.send(C::MicPreview(false));
+            controller.send(C::Visible(false));
+        }
+        closed
+    }
+
+    /// Pide a la ventana que guarde lo pendiente y salga; la cierra si no responde.
+    fn close(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(ToWindow::Quit);
+        }
+        let until = Instant::now() + Duration::from_secs(4);
+        while matches!(child.try_wait(), Ok(None)) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        if self.main() {
+            WINDOW_OPEN.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Envía a la ventana el estado cada vez que cambia y los mensajes pedidos. Solo la
+/// ventana principal cambia atajos: solo ella recibe la tecla elegida.
+fn feed(mut input: ChildStdin, rx: mpsc::Receiver<ToWindow>, controller: &Controller, main: bool) {
+    let mut sent: Option<(u64, bool)> = None;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(message) => {
+                if link::write(&mut input, &message).is_err() {
+                    return;
+                }
+                if matches!(message, ToWindow::Quit) {
+                    return;
+                }
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+        if let Some(binding) = main.then(crate::hotkey::take_captured).flatten()
+            && link::write(&mut input, &ToWindow::Captured(binding)).is_err()
+        {
+            return;
+        }
+        let now = (controller.revision(), crate::hotkey::talk_open());
+        if sent == Some(now) {
+            continue;
+        }
+        let mut state: State = controller.snapshot();
+        state.talk = now.1;
+        if link::write(&mut input, &ToWindow::State(Box::new(state))).is_err() {
+            return;
+        }
+        sent = Some(now);
+    }
+}
+
+/// El indicador de grabación sobre el juego: un proceso mínimo mientras se graba.
+#[derive(Default)]
+struct Indicator {
+    child: Option<(Child, ChildStdin)>,
+    /// Ya se decidió para esta grabación (abierto, desactivado o sin poder abrirse).
+    decided: bool,
+    shown: Option<u64>,
+}
+
+impl Indicator {
+    fn sync(&mut self, state: &State) {
+        let Some(recording) = state.recording else {
+            self.stop();
+            return;
+        };
+        if !self.decided {
+            self.decided = true;
+            if Preferences::load().record_overlay {
+                self.child = Self::spawn(&state.profile);
+            }
+        }
+        if let Some((_, input)) = &mut self.child
+            && self.shown != Some(recording.seconds)
+        {
+            self.shown = Some(recording.seconds);
+            if writeln!(input, "{}", recording.seconds)
+                .and_then(|()| input.flush())
+                .is_err()
+            {
+                self.stop_child();
+            }
+        }
+    }
+
+    fn spawn(profile: &crate::replay::Profile) -> Option<(Child, ChildStdin)> {
+        let profile = serde_json::to_string(profile).ok()?;
+        let mut child = Command::new(std::env::current_exe().ok()?)
+            .arg(recorder::INDICATOR)
+            .arg(profile)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .spawn()
+            .inspect_err(|error| {
+                crate::log_warn!("No se pudo mostrar el indicador de grabación: {error}")
+            })
+            .ok()?;
+        let input = child.stdin.take()?;
+        Some((child, input))
+    }
+
+    fn stop_child(&mut self) {
+        if let Some((mut child, input)) = self.child.take() {
+            // Sin entrada, el indicador se cierra solo; si no, se termina.
+            drop(input);
+            let until = Instant::now() + Duration::from_millis(500);
+            while matches!(child.try_wait(), Ok(None)) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    fn stop(&mut self) {
+        self.stop_child();
+        self.decided = false;
+        self.shown = None;
+    }
+}

@@ -60,6 +60,7 @@ begin
     Exit;
 
   if RegQueryStringValue(HKCU, StartupKey, 'Cut', StartupCommand) and
-    (CompareText(StartupCommand, '"' + ExpandConstant('{app}\Cut.exe') + '"') = 0) then
+    ((CompareText(StartupCommand, '"' + ExpandConstant('{app}\Cut.exe') + '"') = 0) or
+     (CompareText(StartupCommand, '"' + ExpandConstant('{app}\Cut.exe') + '" --segundo-plano') = 0)) then
     RegDeleteValue(HKCU, StartupKey, 'Cut');
 end;

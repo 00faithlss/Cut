@@ -5,7 +5,7 @@
 [**Descargar Cut para Windows x64**](https://github.com/00faithlss/Cut/releases/latest) · [Novedades](CHANGELOG.md) · [Reportar un problema](https://github.com/00faithlss/Cut/issues)
 
 - Guarda de **15 segundos a 10 minutos** hacia atrás.
-- El historial vive **comprimido en RAM**: no llena el disco de archivos temporales.
+- El historial va **comprimido en memoria** y pasa solo al disco cuando es grande, para no ocupar tu RAM.
 - **Grabación manual** para partidas completas, sin detener el replay.
 - **Mezclador de audio** con micrófono, aplicaciones y **pulsar para hablar**.
 - Atajos con **cualquier combinación** de teclas, también del teclado numérico.
@@ -59,6 +59,8 @@ El historial guarda el video ya comprimido, nunca imágenes sin comprimir. Lo qu
 
 Son cifras aproximadas del video; el audio y la propia app suman algo más. La parte que sale de la ventana del replay se libera en cuanto ningún guardado la necesita.
 
+En **Clips → Duración del replay → Guardar el historial en** eliges dónde vive. **Automático** (el valor por defecto) lo deja en memoria hasta unos 500 MB, que es lo más rápido, y lo pasa a archivos temporales en el disco por encima de eso. **Memoria** y **Disco** fijan uno de los dos. La calidad es la misma en los tres modos; los archivos temporales se borran solos.
+
 Al pulsar F9 se guarda lo que haya en esa ventana: con 2 minutos elegidos, aproximadamente los dos últimos minutos, aunque Cut lleve horas abierto. El inicio se ajusta a un fotograma clave, así que puede añadir un instante más. Si acabas de abrir Cut, guarda lo que haya disponible. La captura sigue mientras se escribe el MP4.
 
 ## Grabar una partida completa
@@ -74,6 +76,8 @@ Al pulsar F9 se guarda lo que haya en esa ventana: con 2 minutos elegidos, aprox
 Activa la opción en **Ajustes → Comportamiento** y el replay esperará apagado hasta que abras un juego. Al cerrarlo, se conserva dos minutos para que guardes lo último. Si Cut no reconoce un juego, agrégalo con **Añadir juego…**. Con la captura de una ventana se graba siempre.
 
 ## Biblioteca
+
+La Biblioteca se abre en su propia ventana, desde la barra lateral o desde la bandeja, y no ocupa memoria mientras está cerrada.
 
 - **Favoritos.** Marca la estrella de un clip o pulsa F. Puedes ver solo los favoritos.
 - **Renombrar.** Desde el menú del clip o con F2; también cambia el nombre del archivo.
@@ -115,7 +119,7 @@ Las ediciones LTSB 2015/2016, las primeras versiones de Windows 10 y Windows de 
 
 ## Bandeja, actualizaciones y desinstalación
 
-- **Cerrar la ventana** deja Cut capturando en la bandeja. Desde su menú puedes abrir Cut, pausar o reanudar la captura, guardar un clip, iniciar una grabación o **Salir de Cut**. Si prefieres que la X minimice la ventana, activa **Ajustes → Comportamiento → Minimizar al cerrar**.
+- **Cerrar la ventana** deja Cut capturando en la bandeja y libera la memoria de la interfaz. Desde su menú puedes abrir Cut o la **Biblioteca**, pausar o reanudar la captura, guardar un clip, iniciar una grabación o **Salir de Cut**. Al iniciar con Windows, Cut arranca directo en la bandeja. Si prefieres que la X minimice la ventana, activa **Ajustes → Comportamiento → Minimizar al cerrar**.
 - **Editor.** Abre **Editor** desde la barra lateral para recortar un MP4 en su propia ventana. Puedes agregar más videos y audio, escribir textos sobre la imagen, acercarla con zoom, poner un fragmento en cámara lenta o acelerarlo, revisar el montaje a pantalla completa y exportar mientras Cut sigue capturando. Pulsa `?` en el Editor para ver sus atajos.
 - **Actualizaciones.** Cut busca versiones nuevas al iniciar y cada seis horas; también puedes buscarlas en **Ajustes → Acerca de**. Cierra Cut Editor antes de instalar. Al aceptar, Cut descarga y verifica el instalador, espera a que terminen los clips pendientes, se actualiza y vuelve a abrirse. Después de cada actualización, una presentación te muestra lo más importante y cómo usarlo; puedes volver a abrirla en **Novedades**.
 - **Desinstalar.** Usa antes **Salir de Cut** en la bandeja. La desinstalación conserva tus clips y los ajustes del mezclador.
@@ -130,7 +134,7 @@ En **Ajustes** también puedes iniciar Cut con Windows, capturar el cursor, apag
 
 **¿Por qué un clip antiguo se ve lavado en VLC?** Desde 0.3.0, Cut indica en el MP4 cómo interpretar los colores para que los reproductores los muestren bien. Los clips guardados antes no cambian. El contenido HDR no está validado.
 
-**¿Cut gasta mucha memoria?** Depende de la duración y el bitrate que elijas (ver [Cuánta memoria usa](#cuánta-memoria-usa)). Si necesitas reducirla, baja uno de los dos.
+**¿Cut gasta mucha memoria?** Depende de la duración y el bitrate que elijas (ver [Cuánta memoria usa](#cuánta-memoria-usa)). Para reducirla, elige **Disco** en **Guardar el historial en**, o baja la duración o el bitrate.
 
 ## Compilar desde el código
 
@@ -150,7 +154,8 @@ Necesitas Rust estable con la toolchain MSVC y el SDK de Windows (Visual Studio 
 - **Captura:** DXGI Desktop Duplication para el monitor y Windows Graphics Capture para ventanas.
 - **Video:** Direct3D 11 escala y convierte a NV12 BT.709 de rango limitado en la GPU. Media Foundation codifica a H.264, HEVC o AV1 por hardware o, como respaldo, con el [codificador H.264 de Windows](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-encoder) por CPU. El rango, las primarias y la transferencia se declaran en el MP4.
 - **Audio:** WASAPI, con [loopback por proceso](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) cuando se puede abrir y [loopback del sistema](https://learn.microsoft.com/en-us/windows/win32/coreaudio/loopback-recording) como respaldo.
-- **Replay:** video y AAC comprimidos en RAM dentro de una ventana móvil. Solo se escribe al disco el MP4 al guardar.
-- **Biblioteca:** las miniaturas, el reproductor y las exportaciones trabajan en un proceso auxiliar que se cierra al terminar, para que Cut no retenga esa memoria en segundo plano.
+- **Procesos:** un proceso de fondo sin interfaz captura, escucha los atajos y vive en la bandeja. La ventana principal, la Biblioteca y el indicador de grabación son procesos aparte que solo existen mientras están abiertos.
+- **Replay:** video y AAC comprimidos dentro de una ventana móvil, en memoria o en archivos temporales en el disco según el ajuste.
+- **Biblioteca:** las miniaturas, el reproductor y las exportaciones trabajan en un proceso auxiliar que se cierra al terminar. Las miniaturas se guardan en disco para no volver a decodificarlas.
 
 Los límites de compatibilidad vienen de las APIs de Microsoft para [capturar ventanas](https://learn.microsoft.com/en-us/windows/win32/api/windows.graphics.capture.interop/nf-windows-graphics-capture-interop-igraphicscaptureiteminterop-createforwindow) y [controlar el cursor](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscapturesession.iscursorcaptureenabled). La interfaz necesita además DirectWrite de Windows 10 Creators Update o posterior.

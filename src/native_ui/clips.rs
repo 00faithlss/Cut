@@ -9,6 +9,7 @@ use crate::{
     audio::ClipAudio,
     codec::{Codec, Support},
     controller::Command as C,
+    replay::Storage,
 };
 use gpui::{prelude::*, *};
 
@@ -99,6 +100,11 @@ fn set_audio_mode(s: &mut Studio, i: usize) {
 pub(super) fn set_duration(s: &mut Studio, i: usize) {
     s.set_profile(|p| p.seconds = DURATIONS[i] as _);
 }
+fn set_storage(s: &mut Studio, i: usize) {
+    s.set_profile(|p| {
+        p.storage = [Storage::Auto, Storage::Memory, Storage::Disk][i];
+    });
+}
 
 impl Studio {
     fn source_card(
@@ -184,7 +190,8 @@ impl Studio {
         let monitor = p.monitor;
         let mbps = f64::from(p.bitrate * p.codec.percent()) / 100.;
         let mb = mbps * p.seconds as f64 / 8.;
-        let heavy = mb >= 2000.;
+        let disk = p.on_disk();
+        let heavy = mb >= 2000. && !disk;
         let est = if mb >= 1000. {
             format!("≈ {:.1} GB", mb / 1000.).replace('.', ",")
         } else {
@@ -531,6 +538,43 @@ impl Studio {
             ))
             .child(
                 div()
+                    .mt(px(24.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(div().text_size(px(13.)).text_color(th.secondary).child("Guardar el historial en"))
+                    .child(self.segmented(
+                        th,
+                        "seg-storage",
+                        vec!["Automático".into(), "Memoria".into(), "Disco".into()],
+                        match p.storage {
+                            Storage::Auto => 0,
+                            Storage::Memory => 1,
+                            Storage::Disk => 2,
+                        },
+                        false,
+                        34.,
+                        13.,
+                        false,
+                        set_storage,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(relative(1.5))
+                            .text_color(th.muted)
+                            .whitespace_normal()
+                            .child(match (p.storage, disk) {
+                                (Storage::Auto, false) => "Ahora en memoria: lo más rápido. Pasa al disco solo si el historial supera los 500 MB.".to_string(),
+                                (Storage::Auto, true) => "Ahora en el disco: este historial pasa de 500 MB, así Cut casi no usa RAM.".to_string(),
+                                (Storage::Memory, _) => "Lo más rápido, sin escribir en el disco. Usa tanta RAM como mide el historial.".to_string(),
+                                (Storage::Disk, _) => "Cut casi no usa RAM: el historial va a archivos temporales que se borran solos. Escribe en el disco mientras graba.".to_string(),
+                            }),
+                    ),
+            )
+            .child(
+                div()
                     .mt(px(28.))
                     .child(
                         div()
@@ -538,7 +582,11 @@ impl Studio {
                             .items_baseline()
                             .justify_between()
                             .gap(px(10.))
-                            .child(div().text_size(px(13.)).text_color(th.secondary).child("RAM del replay estimada"))
+                            .child(div().text_size(px(13.)).text_color(th.secondary).child(if disk {
+                                "Disco del replay estimado"
+                            } else {
+                                "RAM del replay estimada"
+                            }))
                             .child(
                                 div()
                                     .font_family(theme::mono())

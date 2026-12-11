@@ -440,6 +440,7 @@ impl Studio {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.prefs.games.retain(|game| *game != path);
                             crate::clip_folder::set_added(&this.prefs.games);
+                            this.controller.games(&this.prefs.games);
                             this.persist();
                             cx.notify();
                         })),
@@ -512,6 +513,7 @@ impl Studio {
                         {
                             this.prefs.games.push(path);
                             crate::clip_folder::set_added(&this.prefs.games);
+                            this.controller.games(&this.prefs.games);
                             this.persist();
                         }
                     }

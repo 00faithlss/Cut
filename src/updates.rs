@@ -12,7 +12,7 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const API: &str = "https://api.github.com/repos/00faithlss/Cut/releases/latest";
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Update {
     pub version: String,
     #[serde(skip)]
@@ -224,7 +224,11 @@ try {
   $args='/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="'+$folder+'" /LOG="'+$env:CUT_UPDATE_LOG+'"'
   $setup=Start-Process -FilePath $file -ArgumentList $args -WindowStyle Hidden -Wait -PassThru
   if($setup.ExitCode -ne 0){throw ('El instalador terminó con código '+$setup.ExitCode)}
-  Start-Process -FilePath $env:CUT_UPDATE_EXE -WorkingDirectory $folder -WindowStyle Normal
+  if($env:CUT_UPDATE_ARGS){
+    Start-Process -FilePath $env:CUT_UPDATE_EXE -ArgumentList $env:CUT_UPDATE_ARGS -WorkingDirectory $folder -WindowStyle Normal
+  } else {
+    Start-Process -FilePath $env:CUT_UPDATE_EXE -WorkingDirectory $folder -WindowStyle Normal
+  }
 } catch {
   $_ | Out-String | Add-Content -LiteralPath $env:CUT_UPDATE_LOG
   Add-Type -AssemblyName System.Windows.Forms
@@ -242,6 +246,15 @@ try {
         .env("CUT_UPDATE_EXE", exe)
         .env("CUT_UPDATE_PID", std::process::id().to_string())
         .env("CUT_UPDATE_LOG", log)
+        // Con la ventana cerrada, Cut vuelve a la bandeja sin abrirla.
+        .env(
+            "CUT_UPDATE_ARGS",
+            if crate::service::window_open() {
+                ""
+            } else {
+                crate::service::BACKGROUND
+            },
+        )
         .env_remove("PSModulePath")
         .stdin(Stdio::null())
         .stdout(Stdio::null())

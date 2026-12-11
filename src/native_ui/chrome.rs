@@ -215,6 +215,44 @@ impl Studio {
             .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx)))
     }
 
+    /// Botón de la barra que abre otra ventana: lleva la flecha y nunca queda marcado.
+    fn window_item(
+        &self,
+        th: &Theme,
+        id: &'static str,
+        ic: &'static str,
+        label: &'static str,
+    ) -> Stateful<Div> {
+        let (hover_bg, hover_fg, muted) = (th.hover, th.text, th.muted);
+        div()
+            .id(id)
+            .tab_stop(true)
+            .relative()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(7.))
+            .w(px(70.))
+            .h(px(68.))
+            .rounded(px(16.))
+            .cursor_pointer()
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(muted)
+            .bg(hexa(th.bg, 0.85))
+            .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(9.))
+                    .right(px(11.))
+                    .child(icon("external", 12., muted)),
+            )
+            .child(icon(ic, 22., muted))
+            .child(label)
+    }
+
     pub(super) fn rail(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
         let paused = self.prefs.paused;
         let light = th.light;
@@ -231,35 +269,13 @@ impl Studio {
             .py(px(22.))
             .child(self.nav_item(th, "nav-capture", Tab::Capture, "Captura", "wave", cx))
             .child(self.nav_item(th, "nav-clips", Tab::Clips, "Clips", "film", cx))
-            .child(self.nav_item(th, "nav-library", Tab::Library, "Biblioteca", "library", cx))
+            // La Biblioteca y el Editor se abren en su propia ventana.
             .child(
-                div()
-                    .id("nav-editor")
-                    .tab_stop(true)
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(7.))
-                    .w(px(70.))
-                    .h(px(68.))
-                    .rounded(px(16.))
-                    .cursor_pointer()
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(muted)
-                    .bg(hexa(th.bg, 0.85))
-                    .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(9.))
-                            .right(px(11.))
-                            .child(icon("external", 12., muted)),
-                    )
-                    .child(icon("scissors", 22., muted))
-                    .child("Editor")
+                self.window_item(th, "nav-library", "library", "Biblioteca")
+                    .on_click(cx.listener(|this, _, _, cx| this.set_tab(Tab::Library, cx))),
+            )
+            .child(
+                self.window_item(th, "nav-editor", "scissors", "Editor")
                     .on_click(cx.listener(move |this, _, _, _| {
                         if let Err(error) = super::editor::launch(light, &this.state.directory) {
                             this.controller.notice(error.to_string());

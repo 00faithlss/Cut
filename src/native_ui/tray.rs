@@ -136,6 +136,7 @@ fn menu(look: Look) -> crate::replay::Result<Menu> {
         &item("capture", pause, true),
         &PredefinedMenuItem::separator(),
         &item("show", "Abrir Cut", true),
+        &item("library", "Abrir Biblioteca", true),
         &item("editor", "Abrir Cut Editor", true),
         &item("exit", "Salir de Cut", true),
     ])?;
@@ -202,14 +203,23 @@ pub fn create() -> crate::replay::Result<Tray> {
         tooltip: "Cut".into(),
     })
 }
-/// Atiende el menú de la bandeja. Devuelve `true` si se pidió abrir Cut Editor.
-pub fn poll(hwnd: isize, controller: &crate::controller::Controller) -> bool {
-    let mut editor = false;
+/// Lo que pidió el menú de la bandeja además de las órdenes a la captura.
+#[derive(Default)]
+pub struct Asked {
+    pub window: bool,
+    pub library: bool,
+    pub editor: bool,
+}
+
+/// Atiende el menú de la bandeja.
+pub fn poll(controller: &crate::controller::Controller) -> Asked {
+    let mut asked = Asked::default();
     while let Ok(event) = MenuEvent::receiver().try_recv() {
         use crate::controller::Command as C;
         match event.id().as_ref() {
-            "show" => show(hwnd),
-            "editor" => editor = true,
+            "show" => asked.window = true,
+            "library" => asked.library = true,
+            "editor" => asked.editor = true,
             "capture" => controller.send(C::Toggle),
             "save" => controller.send(C::Save),
             "record" => controller.send(C::Record),
@@ -219,5 +229,5 @@ pub fn poll(hwnd: isize, controller: &crate::controller::Controller) -> bool {
             _ => {}
         }
     }
-    editor
+    asked
 }

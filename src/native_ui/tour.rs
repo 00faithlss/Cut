@@ -3,7 +3,7 @@
 //! en la hoja de Novedades.
 use super::{
     Studio, Tab,
-    theme::{self, Theme, hex, hexa, px},
+    theme::{self, Theme, px},
     widgets::{self, cta, ghost, icon, mark},
 };
 use gpui::{prelude::*, *};
@@ -16,190 +16,50 @@ pub(super) struct Tour {
     generation: usize,
 }
 
-#[derive(Clone, Copy)]
-enum Go {
-    Editor,
-    Tab(Tab),
-    /// Una tarjeta de Ajustes.
-    Section(usize),
-}
-
 struct Step {
     name: &'static str,
     title: &'static str,
     body: &'static str,
     action: &'static str,
-    go: Go,
+    /// La pestaña (o la ventana de la Biblioteca) que abre el botón.
+    go: Tab,
     art: fn(&Theme) -> Div,
 }
 
-const STEPS: [Step; 5] = [
+const STEPS: [Step; 3] = [
     Step {
-        name: "Editor",
-        title: "Un Editor nuevo, con texto, zoom y cámara lenta",
-        body: "Abre un clip, agrega lo que quieras desde la columna izquierda y mira el resultado al instante. Q y W recortan lo que sobra antes y después del cabezal.",
-        action: "Abrir el Editor",
-        go: Go::Editor,
-        art: editor_art,
+        name: "Biblioteca",
+        title: "La Biblioteca ahora tiene su propia ventana",
+        body: "Ábrela desde la barra de Cut o desde la bandeja con Abrir Biblioteca. Al cerrarla, sus miniaturas y su reproductor dejan de ocupar memoria.",
+        action: "Abrir la Biblioteca",
+        go: Tab::Library,
+        art: library_art,
     },
     Step {
-        name: "Grabación manual",
-        title: "Graba la partida completa, no solo el final",
-        body: "Un botón en Captura, o el atajo que elijas, graba hasta que lo detengas. El replay sigue funcionando al mismo tiempo.",
-        action: "Ir a Captura",
-        go: Go::Tab(Tab::Capture),
-        art: record_art,
-    },
-    Step {
-        name: "Solo con juego",
-        title: "Cut puede esperar a que abras un juego",
-        body: "Si lo activas, no graba el escritorio: empieza a capturar cuando abres un juego y se detiene cuando lo cierras.",
+        name: "Historial",
+        title: "Cut elige dónde guardar el replay",
+        body: "En modo automático el historial queda en memoria mientras es chico, que es lo más rápido, y pasa al disco cuando supera los 500 MB para no ocupar tu RAM. La calidad es la misma.",
         action: "Ver la opción",
-        go: Go::Section(3),
-        art: game_art,
+        go: Tab::Clips,
+        art: storage_art,
     },
     Step {
-        name: "Discord",
-        title: "Tus clips en Discord, sin Nitro",
-        body: "En los tres puntos de un clip elige Copiar para Discord. Cut prepara una copia de menos de 20 MB y la deja en el portapapeles: abre el chat y pégala con Ctrl V.",
-        action: "Ir a la Biblioteca",
-        go: Go::Tab(Tab::Library),
-        art: discord_art,
-    },
-    Step {
-        name: "HEVC y AV1",
-        title: "El mismo detalle en clips más livianos",
-        body: "Si tu GPU lo admite, HEVC ocupa cerca de 40 % menos que H.264 con la misma calidad. Se elige en Clips › Video y audio.",
-        action: "Elegir el códec",
-        go: Go::Tab(Tab::Clips),
-        art: codec_art,
+        name: "Bandeja",
+        title: "Un inicio más liviano",
+        body: "Al iniciar con Windows, Cut queda en la bandeja sin abrir la ventana. Al cerrarla sigue grabando y libera la memoria de la interfaz.",
+        action: "Ir a Captura",
+        go: Tab::Capture,
+        art: tray_art,
     },
 ];
-
-fn bar(width: f32, color: Hsla) -> Div {
-    div()
-        .flex_none()
-        .w(relative(width))
-        .h(px(26.))
-        .rounded(px(7.))
-        .bg(color)
-}
 
 fn label(text: &'static str, color: Hsla) -> Div {
     widgets::mono_text(text, 12., color).font_weight(FontWeight::MEDIUM)
 }
 
-/// Una vista previa con un texto encima y su línea de tiempo.
-fn editor_art(th: &Theme) -> Div {
-    let soft = th.ink(0.10);
-    let line = |parts: Vec<Div>| div().flex().gap(px(4.)).children(parts);
-    let gap = |width: f32| div().flex_none().w(relative(width));
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(14.))
-        .child(
-            div()
-                .relative()
-                .h(px(150.))
-                .rounded(px(14.))
-                .overflow_hidden()
-                .bg(linear_gradient(
-                    140.,
-                    linear_color_stop(hex(0x2A2A27), 0.),
-                    linear_color_stop(hex(0x1A1A18), 1.),
-                ))
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(22.))
-                        .left(relative(0.56))
-                        .w(relative(0.34))
-                        .h(px(74.))
-                        .rounded(px(8.))
-                        .border_2()
-                        .border_color(theme::hex(theme::ACCENT))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(label("2×", hex(0xF2F2EF)).text_size(px(20.))),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .bottom(px(20.))
-                        .left(px(26.))
-                        .text_size(px(28.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(hex(0xF2F2EF))
-                        .child("¡QUÉ JUGADA!"),
-                ),
-        )
-        .child(line(vec![
-            gap(0.1),
-            bar(0.36, hexa(theme::ACCENT, 0.85))
-                .flex()
-                .items_center()
-                .px(px(10.))
-                .child(label("Texto", hex(0x0A0A0B))),
-            gap(0.08),
-            bar(0.3, hexa(theme::ACCENT, 0.3))
-                .flex()
-                .items_center()
-                .px(px(10.))
-                .child(label("Zoom", th.text)),
-        ]))
-        .child(line(vec![
-            bar(0.3, soft),
-            bar(0.26, th.ink(0.22))
-                .flex()
-                .items_center()
-                .px(px(10.))
-                .child(label("0,5×", th.text)),
-            bar(0.4, soft),
-        ]))
-}
-
-fn record_art(th: &Theme) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(26.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(18.))
-                .child(div().size(px(20.)).rounded_full().bg(th.record()))
-                .child(
-                    div()
-                        .font_family(theme::mono())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(62.))
-                        .line_height(relative(1.))
-                        .child("42:17"),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .h(px(48.))
-                .px(px(20.))
-                .rounded(px(15.))
-                .bg(th.record())
-                .text_color(hex(0xFFFFFF))
-                .text_size(px(14.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(div().size(px(12.)).rounded(px(3.)).bg(hex(0xFFFFFF)))
-                .child("Detener y guardar"),
-        )
-}
-
-fn game_art(th: &Theme) -> Div {
-    let row = |name: &'static str, text: &'static str, note: &'static str, on: bool| {
+/// Filas con un icono, un nombre y su estado; las marcadas van en el color de Cut.
+fn rows(th: &Theme, items: &[(&'static str, &'static str, &'static str, bool)]) -> Div {
+    let row = |&(name, text, note, on): &(&'static str, &'static str, &'static str, bool)| {
         div()
             .flex()
             .items_center()
@@ -224,80 +84,45 @@ fn game_art(th: &Theme) -> Div {
         .flex()
         .flex_col()
         .gap(px(12.))
-        .child(row("monitor", "Escritorio", "En espera", false))
-        .child(row("game", "Tu juego", "Grabando", true))
-        .child(row("globe", "Navegador", "En espera", false))
+        .children(items.iter().map(row))
 }
 
-/// Dos barras con su nombre y su medida: cuánto ocupaba y cuánto ocupa.
-fn compare(
-    th: &Theme,
-    before: (&'static str, &'static str),
-    after: (&'static str, &'static str, f32),
-) -> Div {
-    let row = |name: &'static str, amount: &'static str, width: f32, on: bool| {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(
-                div()
-                    .flex()
-                    .items_end()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if on { th.text } else { th.secondary })
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .font_family(theme::mono())
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_size(px(if on { 30. } else { 18. }))
-                            .line_height(relative(1.))
-                            .text_color(if on { th.accent_text } else { th.muted })
-                            .child(amount),
-                    ),
-            )
-            .child(bar(width, if on { th.accent } else { th.ink(0.14) }))
-    };
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(30.))
-        .child(row(before.0, before.1, 1., false))
-        .child(row(after.0, after.1, after.2, true))
-}
-
-fn discord_art(th: &Theme) -> Div {
-    compare(
+fn library_art(th: &Theme) -> Div {
+    rows(
         th,
-        ("Tu clip", "360 MB"),
-        ("Copia para Discord", "19 MB", 0.08),
+        &[
+            ("wave", "Captura", "Siempre lista", true),
+            ("library", "Biblioteca", "Solo al abrirla", false),
+            ("scissors", "Editor", "Solo al abrirlo", false),
+        ],
+    )
+}
+
+fn storage_art(th: &Theme) -> Div {
+    rows(
+        th,
+        &[
+            ("clock", "Replay de 2 min", "En memoria", true),
+            ("folder", "Replay de 10 min", "En el disco", true),
+        ],
     )
     .child(
         div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(widgets::kbd(th, "Ctrl", false))
-            .child(div().text_color(th.muted).child("+"))
-            .child(widgets::kbd(th, "V", false))
-            .child(
-                div()
-                    .pl(px(6.))
-                    .text_size(px(13.))
-                    .text_color(th.secondary)
-                    .child("en el chat y listo"),
-            ),
+            .pt(px(6.))
+            .text_size(px(13.))
+            .text_color(th.secondary)
+            .child("Puedes fijar Memoria o Disco en Clips."),
     )
 }
 
-fn codec_art(th: &Theme) -> Div {
-    compare(th, ("H.264", "100 %"), ("HEVC", "≈ 60 %", 0.6))
+fn tray_art(th: &Theme) -> Div {
+    rows(
+        th,
+        &[
+            ("monitor", "Ventana de Cut", "Al pedirla", false),
+            ("wave", "Captura en la bandeja", "Grabando", true),
+        ],
+    )
 }
 
 impl Studio {
@@ -321,17 +146,9 @@ impl Studio {
         cx.notify();
     }
 
-    fn tour_go(&mut self, go: Go, cx: &mut Context<Self>) {
+    fn tour_go(&mut self, go: Tab, cx: &mut Context<Self>) {
         self.close_tour(cx);
-        match go {
-            Go::Editor => {
-                if let Err(error) = super::editor::launch(self.light, &self.state.directory) {
-                    self.controller.notice(error.to_string());
-                }
-            }
-            Go::Tab(tab) => self.set_tab(tab, cx),
-            Go::Section(index) => self.open_section(index, cx),
-        }
+        self.set_tab(go, cx);
     }
 
     pub(super) fn tour_dialog(&mut self, th: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {

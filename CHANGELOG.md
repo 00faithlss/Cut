@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.1
+
+- **Biblioteca aparte.** La Biblioteca se abre en su propia ventana, también desde la bandeja con Abrir Biblioteca, no ocupa memoria mientras está cerrada y, al volver a abrirla, sus miniaturas aparecen al instante.
+- **Mucho menos memoria.** Al cerrar la ventana, Cut sigue grabando en la bandeja y libera toda la memoria de la interfaz.
+- **Historial automático.** Cut guarda el replay en memoria mientras es chico y en el disco cuando supera los 500 MB, con la misma calidad; también puedes fijar Memoria o Disco en Clips › Duración del replay.
+- **Inicio más liviano.** Al iniciar con Windows, Cut arranca directo en la bandeja sin abrir la ventana.
+- **Indicador de grabación aparte.** El indicador sobre el juego se abre solo mientras grabas y no necesita la ventana de Cut abierta.
+
 ## 0.6.0
 
 - **Editor rediseñado.** Agrega lo que necesites desde la columna izquierda y edítalo en un panel que cambia según lo que selecciones.

@@ -60,7 +60,7 @@ fn physical_key(virtual_key: u32, scan: u32, extended: bool) -> u8 {
 }
 
 /// Atajos que guardan un clip.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 pub struct Keys {
     pub save: Binding,
     /// Guardar clip corto; `None` si está desactivado.

@@ -13,7 +13,7 @@ use std::{
 use windows_capture::{monitor::Monitor, window::Window};
 use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct Source {
     pub id: String,
     pub label: String,
@@ -98,7 +98,7 @@ pub fn preferred_window<'a>(
 
 fn describe(profile: &Profile, label: Option<&str>) -> String {
     format!(
-        "{} «{}» · {}p · {} FPS · {} Mb/s · {} · {} s · cursor {}",
+        "{} «{}» · {}p · {} FPS · {} Mb/s · {} · {} s · cursor {} · historial en {}",
         if profile.monitor {
             "pantalla"
         } else {
@@ -110,7 +110,13 @@ fn describe(profile: &Profile, label: Option<&str>) -> String {
         profile.bitrate,
         profile.codec.name(),
         profile.seconds,
-        if profile.cursor { "sí" } else { "no" }
+        if profile.cursor { "sí" } else { "no" },
+        match (profile.storage, profile.on_disk()) {
+            (crate::replay::Storage::Auto, true) => "disco (automático)",
+            (crate::replay::Storage::Auto, false) => "memoria (automático)",
+            (_, true) => "disco",
+            (_, false) => "memoria",
+        }
     )
 }
 
@@ -174,13 +180,13 @@ fn validate_shortcuts(
     Ok(())
 }
 /// Grabación manual en marcha.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct Recorded {
     pub seconds: u64,
     pub bytes: u64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub struct State {
     pub revision: u64,
     pub monitors: Vec<Source>,
@@ -223,7 +229,12 @@ pub struct State {
     pub last_window: Option<WindowIdentity>,
     /// Frecuencia de la pantalla que se captura: más FPS que esto sólo repite imágenes.
     pub display_hz: Option<u32>,
+    /// El micrófono está abierto por pulsar para hablar. Lo completa el proceso de
+    /// fondo al enviar el estado a la ventana; no cambia la revisión.
+    #[serde(default)]
+    pub talk: bool,
 }
+#[derive(serde::Deserialize, serde::Serialize)]
 pub enum Command {
     Profile(Profile),
     StartCurrent,
@@ -246,6 +257,7 @@ pub enum Command {
     /// Inicia la grabación manual o la detiene y la guarda.
     Record,
     RecordDiscard,
+    #[serde(skip)]
     Recorded(Result<Option<crate::recording::Finished>, String>),
     Sources,
     Hotkey(crate::hotkey::Binding),
@@ -255,6 +267,7 @@ pub enum Command {
     },
     Editing(bool),
     MicPreview(bool),
+    #[serde(skip)]
     MicPreviewSample(u64, crate::mic_preview::Event),
     Directory,
     ChooseDirectory(isize),
@@ -270,10 +283,13 @@ pub enum Command {
     Error(String),
     Update(Result<Option<crate::updates::Update>, String>),
     Progress(u64),
+    #[serde(skip)]
     Download(Result<crate::updates::Download, String>),
     Picked(Result<Option<PathBuf>, String>),
     /// Abre la carpeta de registros de diagnóstico.
     Logs,
+    /// Un aviso para la ventana, sin anotarlo en el registro.
+    Notice(String),
 }
 
 fn release_command(pending: &mut Option<Profile>) -> Option<Command> {
@@ -307,6 +323,7 @@ impl Controller {
                 seconds: 30,
                 cursor: false,
                 codec: Default::default(),
+                storage: Default::default(),
             },
             settings: MixerCache::load(&MixerCache::path())
                 .unwrap_or_default()
@@ -348,6 +365,7 @@ impl Controller {
                 .err(),
             last_window: None,
             display_hz: None,
+            talk: false,
         }));
         let controller = Self { tx, state };
         let worker = controller.clone();
@@ -432,7 +450,9 @@ impl Controller {
         let mut next_install_check = Instant::now();
         let mut checking = false;
         let mut choosing = false;
-        let mut next_retry = Instant::now();
+        // El perfil guardado se aplica con la primera orden de la cola: reintentar antes
+        // recuperaría la fuente con el perfil por defecto y lo sobrescribiría.
+        let mut next_retry = Instant::now() + Duration::from_secs(3);
         crate::logs::system_report();
         if !registered && std::env::var_os("CUT_NATIVE_VALIDATION").is_none() {
             crate::log_warn!("No se pudieron registrar los atajos globales de teclado y mouse.");
@@ -986,6 +1006,7 @@ impl Controller {
                         crate::log_warn!("{error}");
                         self.notice(error);
                     }
+                    Command::Notice(message) => self.notice(message),
                     Command::Logs => {
                         if let Err(e) = crate::export_folder::open(&crate::logs::directory()) {
                             self.notice(format!("No se pudo abrir la carpeta de registros: {e}"));
@@ -1549,14 +1570,41 @@ fn startup_value() -> bool {
         .is_ok()
 }
 
+/// Al iniciar Windows solo arranca la captura; la ventana se abre desde la bandeja.
+fn startup_command() -> std::io::Result<String> {
+    Ok(format!(
+        "\"{}\" {}",
+        std::env::current_exe()?.display(),
+        crate::service::BACKGROUND
+    ))
+}
+
+/// Las versiones anteriores abrían la ventana al iniciar Windows. Pasa ese inicio al
+/// modo en segundo plano sin cambiar si está activado.
+pub fn refresh_startup() {
+    let Ok((key, _)) = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
+    else {
+        return;
+    };
+    let (Ok(current), Ok(exe), Ok(wanted)) = (
+        key.get_value::<String, _>("Cut"),
+        std::env::current_exe(),
+        startup_command(),
+    ) else {
+        return;
+    };
+    let old = format!("\"{}\"", exe.display());
+    if current.eq_ignore_ascii_case(&old) {
+        let _ = key.set_value("Cut", &wanted);
+    }
+}
+
 fn set_startup(enabled: bool) -> std::io::Result<()> {
     let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
         .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")?;
     if enabled {
-        key.set_value(
-            "Cut",
-            &format!("\"{}\"", std::env::current_exe()?.display()),
-        )
+        key.set_value("Cut", &startup_command()?)
     } else {
         match key.delete_value("Cut") {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1594,6 +1642,7 @@ mod tests {
             seconds: 30,
             cursor: false,
             codec: Default::default(),
+            storage: Default::default(),
         }
     }
 

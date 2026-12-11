@@ -28,7 +28,8 @@ pub struct Instance {
 }
 
 impl Instance {
-    pub fn open() -> windows::core::Result<Option<Self>> {
+    /// `None` si Cut ya está abierto; con `show`, le pide que muestre su ventana.
+    pub fn open(show: bool) -> windows::core::Result<Option<Self>> {
         unsafe {
             let event = CreateEventW(None, false, false, w!("Local\\CutClipper.Abrir"))?;
             let mutex = match CreateMutexW(None, false, w!("Local\\CutClipper.Instancia")) {
@@ -41,7 +42,9 @@ impl Instance {
             let exists = GetLastError() == ERROR_ALREADY_EXISTS;
             let instance = Self { event, mutex };
             if exists {
-                SetEvent(instance.event)?;
+                if show {
+                    SetEvent(instance.event)?;
+                }
                 Ok(None)
             } else {
                 Ok(Some(instance))

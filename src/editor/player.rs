@@ -284,12 +284,31 @@ pub struct Thumbs(Arc<Latest<Vec<Shot>>>);
 
 impl Thumbs {
     pub fn new(ready: impl Fn(Shot, Result<Image>) + Send + 'static) -> Self {
+        Self::start(false, ready)
+    }
+
+    /// Como `new`, pero guarda lo dibujado en el disco y lo lee de ahí la próxima vez:
+    /// para las miniaturas de la Biblioteca, que se repiten cada vez que se abre.
+    pub fn cached(ready: impl Fn(Shot, Result<Image>) + Send + 'static) -> Self {
+        Self::start(true, ready)
+    }
+
+    fn start(keep: bool, ready: impl Fn(Shot, Result<Image>) + Send + 'static) -> Self {
         let latest = Latest::<Vec<Shot>>::new();
         let inbox = latest.clone();
         std::thread::spawn(move || {
             work(&inbox.clone(), |painter, shots| {
                 for shot in shots {
-                    let image = paint_with(painter, &shot);
+                    // Una miniatura ya dibujada se lee del disco: sin abrir el video ni
+                    // el proceso auxiliar.
+                    let image = match keep.then(|| cache::load(&shot)).flatten() {
+                        Some(image) => Ok(image),
+                        None => paint_with(painter, &shot).inspect(|image| {
+                            if keep {
+                                cache::store(&shot, image);
+                            }
+                        }),
+                    };
                     ready(shot, image);
                     if inbox.pending() {
                         break;
@@ -490,5 +509,102 @@ mod tests {
             latest.wait_for(Duration::from_millis(20)),
             Wait::Closed
         ));
+    }
+}
+
+/// Miniaturas sin textos guardadas en PNG, para no volver a decodificar el video cada vez
+/// que se abre la Biblioteca. La clave incluye el tamaño y la fecha del archivo: un clip
+/// recortado o reemplazado se vuelve a dibujar.
+mod cache {
+    use super::{Image, Shot};
+    use std::{fs, io::BufWriter, path::PathBuf, time::UNIX_EPOCH};
+
+    /// Cuántas miniaturas se conservan; las más antiguas se borran.
+    const KEEP: usize = 600;
+
+    fn directory() -> PathBuf {
+        crate::mixer_cache::MixerCache::path().with_file_name("miniaturas")
+    }
+
+    /// FNV-1a: estable entre versiones de Rust, a diferencia del hash de la biblioteca.
+    fn hash(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    fn file(shot: &Shot) -> Option<PathBuf> {
+        if !shot.texts.is_empty() {
+            return None;
+        }
+        let meta = fs::metadata(&shot.path).ok()?;
+        let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        let mut key = serde_json::to_vec(shot).ok()?;
+        key.extend_from_slice(&meta.len().to_le_bytes());
+        key.extend_from_slice(&modified.as_nanos().to_le_bytes());
+        Some(directory().join(format!("{:016x}.png", hash(&key))))
+    }
+
+    pub(super) fn load(shot: &Shot) -> Option<Image> {
+        let path = file(shot)?;
+        let mut reader = png::Decoder::new(std::io::BufReader::new(fs::File::open(path).ok()?))
+            .read_info()
+            .ok()?;
+        let mut data = vec![0; reader.output_buffer_size()?];
+        let info = reader.next_frame(&mut data).ok()?;
+        if info.color_type != png::ColorType::Rgba || (info.width, info.height) != shot.size {
+            return None;
+        }
+        data.truncate(info.buffer_size());
+        Some(Image {
+            width: info.width,
+            height: info.height,
+            data,
+            boxes: Vec::new(),
+        })
+    }
+
+    pub(super) fn store(shot: &Shot, image: &Image) {
+        let Some(path) = file(shot) else { return };
+        if image.data.len() != (image.width * image.height * 4) as usize
+            || fs::create_dir_all(directory()).is_err()
+        {
+            return;
+        }
+        let temporary = path.with_extension("tmp");
+        let written = fs::File::create(&temporary).ok().and_then(|out| {
+            let mut encoder = png::Encoder::new(BufWriter::new(out), image.width, image.height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_compression(png::Compression::Fast);
+            let mut writer = encoder.write_header().ok()?;
+            writer.write_image_data(&image.data).ok()?;
+            writer.finish().ok()
+        });
+        if written.is_some() && fs::rename(&temporary, &path).is_ok() {
+            prune();
+        } else {
+            let _ = fs::remove_file(&temporary);
+        }
+    }
+
+    /// Borra las miniaturas más antiguas cuando hay demasiadas.
+    fn prune() {
+        let Ok(entries) = fs::read_dir(directory()) else {
+            return;
+        };
+        let mut files: Vec<_> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let modified = entry.metadata().ok()?.modified().ok()?;
+                Some((modified, entry.path()))
+            })
+            .collect();
+        if files.len() <= KEEP {
+            return;
+        }
+        files.sort();
+        for (_, path) in &files[..files.len() - KEEP] {
+            let _ = fs::remove_file(path);
+        }
     }
 }

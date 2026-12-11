@@ -1,41 +1,170 @@
-use std::{collections::VecDeque, io, sync::Arc, time::Duration};
+use std::{
+    borrow::Cow,
+    collections::VecDeque,
+    fs::{File, OpenOptions},
+    io,
+    os::windows::fs::{FileExt, OpenOptionsExt},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use win_native_media::encoder::EncodedSample;
+use windows::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
 
 use crate::codec::Parameters;
 
+/// Tamaño de cada archivo del historial en disco. Un archivo se borra cuando ya no
+/// queda en él ningún fotograma del historial ni de un clip que se esté guardando.
+const CHUNK_BYTES: u64 = 16 * 1024 * 1024;
+static CHUNK_ID: AtomicU64 = AtomicU64::new(0);
+
 #[derive(Clone)]
-pub(crate) struct Frame {
+enum Data {
     // Arc<Vec> adopta la asignación del encoder sin copiar el payload H.264.
     // Los snapshots comparten estos bytes aunque el historial expulse el GOP.
-    data: Arc<Vec<u8>>,
+    Memory(Arc<Vec<u8>>),
+    /// En un archivo temporal: Windows decide cuánto queda en caché y lo libera
+    /// cuando otro programa necesita la memoria.
+    Disk {
+        file: Arc<File>,
+        offset: u64,
+        length: usize,
+    },
+}
+
+#[derive(Clone)]
+pub(crate) struct Frame {
+    data: Data,
     pub timestamp: Duration,
     pub is_keyframe: bool,
 }
 
 impl Frame {
-    pub fn bytes(&self) -> &[u8] {
-        self.data.as_slice()
+    pub fn bytes(&self) -> io::Result<Cow<'_, [u8]>> {
+        match &self.data {
+            Data::Memory(data) => Ok(Cow::Borrowed(data.as_slice())),
+            Data::Disk {
+                file,
+                offset,
+                length,
+            } => {
+                let mut data = vec![0; *length];
+                let mut read = 0;
+                while read < data.len() {
+                    let count = file.seek_read(&mut data[read..], offset + read as u64)?;
+                    if count == 0 {
+                        return Err(io::ErrorKind::UnexpectedEof.into());
+                    }
+                    read += count;
+                }
+                Ok(Cow::Owned(data))
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match &self.data {
+            Data::Memory(data) => data.len(),
+            Data::Disk { length, .. } => *length,
+        }
     }
 
     #[cfg(test)]
     pub fn read_into(&self, data: &mut Vec<u8>) -> io::Result<()> {
         data.clear();
-        data.extend_from_slice(&self.data);
+        data.extend_from_slice(&self.bytes()?);
         Ok(())
     }
 }
 
+/// Recibe lo que entrega el codificador. En memoria por defecto; en disco si se
+/// eligió así, y de vuelta en memoria si el disco falla.
 #[derive(Default)]
-pub(crate) struct Writer {}
+pub(crate) struct Writer {
+    disk: bool,
+    chunk: Option<Arc<File>>,
+    offset: u64,
+    #[cfg(test)]
+    created: Vec<std::path::PathBuf>,
+}
 
 impl Writer {
+    pub fn new(disk: bool) -> Self {
+        Self {
+            disk,
+            ..Self::default()
+        }
+    }
+
     pub fn append(&mut self, packet: EncodedSample) -> io::Result<Frame> {
+        let data = if self.disk {
+            match self.write(&packet.data) {
+                Ok(data) => data,
+                Err(error) => {
+                    crate::log_warn!(
+                        "No se pudo escribir el historial en el disco; sigue en memoria: {error}"
+                    );
+                    self.disk = false;
+                    self.chunk = None;
+                    Data::Memory(Arc::new(packet.data))
+                }
+            }
+        } else {
+            Data::Memory(Arc::new(packet.data))
+        };
         Ok(Frame {
-            data: Arc::new(packet.data),
+            data,
             timestamp: packet.timestamp,
             is_keyframe: packet.is_keyframe,
         })
+    }
+
+    fn write(&mut self, data: &[u8]) -> io::Result<Data> {
+        if self.chunk.is_none() || self.offset >= CHUNK_BYTES {
+            let (file, _path) = open_chunk()?;
+            #[cfg(test)]
+            self.created.push(_path);
+            self.chunk = Some(Arc::new(file));
+            self.offset = 0;
+        }
+        let file = self.chunk.as_ref().unwrap();
+        let mut written = 0;
+        while written < data.len() {
+            let count = file.seek_write(&data[written..], self.offset + written as u64)?;
+            if count == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            written += count;
+        }
+        let frame = Data::Disk {
+            file: Arc::clone(file),
+            offset: self.offset,
+            length: written,
+        };
+        self.offset += written as u64;
+        Ok(frame)
+    }
+}
+
+/// Un archivo temporal que Windows borra al cerrarlo, también si Cut se cierra mal.
+fn open_chunk() -> io::Result<(File, std::path::PathBuf)> {
+    let directory = std::env::temp_dir();
+    loop {
+        let id = CHUNK_ID.fetch_add(1, Ordering::Relaxed);
+        let path = directory.join(format!("cut-historial-{}-{id}.tmp", std::process::id()));
+        match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0)
+            .open(&path)
+        {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            result => return result.map(|file| (file, path)),
+        }
     }
 }
 
@@ -62,7 +191,7 @@ impl Buffer {
             self.groups.push_back(Vec::new());
         }
         if let Some(group) = self.groups.back_mut() {
-            self.bytes += frame.data.len();
+            self.bytes += frame.len();
             group.push(frame);
         }
         while self
@@ -72,7 +201,7 @@ impl Buffer {
         {
             // Conserva como máximo el GOP que contiene el inicio de la ventana.
             let expired = self.groups.pop_front().unwrap();
-            self.bytes -= expired.iter().map(|frame| frame.data.len()).sum::<usize>();
+            self.bytes -= expired.iter().map(|frame| frame.len()).sum::<usize>();
         }
     }
 
@@ -115,6 +244,45 @@ impl Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn memory(frame: &Frame) -> &Arc<Vec<u8>> {
+        match &frame.data {
+            Data::Memory(data) => data,
+            Data::Disk { .. } => panic!("El fotograma está en el disco"),
+        }
+    }
+
+    #[test]
+    fn el_historial_en_disco_lee_lo_escrito_y_borra_sus_archivos() -> io::Result<()> {
+        let mut writer = Writer::new(true);
+        let mut history = Buffer::default();
+        let mut paths = Vec::new();
+        // Más de un archivo: 40 fotogramas de 1 MB.
+        for index in 0..40u8 {
+            let frame = writer.append(EncodedSample {
+                data: vec![index; 1024 * 1024],
+                timestamp: Duration::from_secs(u64::from(index)),
+                is_keyframe: true,
+            })?;
+            assert!(matches!(frame.data, Data::Disk { .. }));
+            assert_eq!(&*frame.bytes()?, vec![index; 1024 * 1024].as_slice());
+            history.push(frame, Duration::from_secs(10));
+        }
+        let snapshot: Vec<_> = history.frames().cloned().collect();
+        assert_eq!(snapshot.first().unwrap().bytes()?[0], 29);
+        assert_eq!(history.bytes(), 11 * 1024 * 1024);
+        paths.extend(writer.created.iter().cloned());
+        assert!(paths.len() >= 3);
+        drop((writer, history, snapshot));
+        // Un archivo pendiente de borrar no se puede abrir: se busca en la carpeta.
+        let left: Vec<_> = std::fs::read_dir(std::env::temp_dir())?
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| paths.contains(path))
+            .collect();
+        assert!(left.is_empty(), "Quedaron archivos del historial: {left:?}");
+        Ok(())
+    }
 
     #[test]
     fn guarda_y_lee_sin_directorio_temporal_disponible() -> io::Result<()> {
@@ -286,9 +454,9 @@ mod tests {
             timestamp: Duration::from_millis(1234),
             is_keyframe: true,
         })?;
-        assert_eq!(frame.data.as_ptr(), original);
+        assert_eq!(memory(&frame).as_ptr(), original);
         let snapshot = frame.clone();
-        assert!(Arc::ptr_eq(&frame.data, &snapshot.data));
+        assert!(Arc::ptr_eq(memory(&frame), memory(&snapshot)));
         let mut bytes = vec![0xff; 4096];
         snapshot.read_into(&mut bytes)?;
         assert_eq!(bytes, [0, 0, 0, 1, 0x65, 0xab]);
@@ -306,7 +474,7 @@ mod tests {
             timestamp: Duration::ZERO,
             is_keyframe: true,
         })?;
-        let payload = Arc::downgrade(&frame.data);
+        let payload = Arc::downgrade(memory(&frame));
         history.push(frame, Duration::from_secs(2));
         let snapshot: Vec<_> = history.frames().cloned().collect();
         for second in [2, 4] {

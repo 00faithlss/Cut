@@ -8,7 +8,7 @@ pub(crate) mod fonts;
 mod gallery;
 mod overlays;
 pub(crate) mod preferences;
-mod recorder;
+pub(crate) mod recorder;
 mod sea;
 mod select;
 mod settings;
@@ -16,7 +16,7 @@ mod space;
 mod tape;
 mod theme;
 mod tour;
-mod tray;
+pub(crate) mod tray;
 mod viewer;
 mod widgets;
 
@@ -140,8 +140,10 @@ impl SmoothScroll {
 
 struct Studio {
     hwnd: isize,
-    tray: Option<tray::Tray>,
-    _instance: Option<crate::instance::Instance>,
+    /// Se pidió cerrar la ventana: guardar lo pendiente y salir de este proceso.
+    closing: Rc<std::cell::Cell<bool>>,
+    /// Este proceso es solo la Biblioteca; las demás pestañas abren la ventana principal.
+    library: bool,
     prefs: preferences::Preferences,
     light: bool,
     tab: Tab,
@@ -175,15 +177,14 @@ struct Studio {
     meters_live: bool,
     /// Estado de pulsar para hablar en el último tick.
     was_talking: bool,
-    controller: crate::controller::Controller,
+    /// El proceso de fondo que captura; la ventana solo le envía órdenes.
+    controller: crate::link::Remote,
     state: crate::controller::State,
     sea: Entity<sea::SeaView>,
     tape: Entity<tape::TapeView>,
     seg: HashMap<&'static str, SegMem>,
     /// Última opción disponible de un selector; las siguientes quedan apagadas.
     seg_last: HashMap<&'static str, usize>,
-    /// Indicador de grabación sobre el juego, mientras está abierto.
-    overlay: Option<recorder::Overlay>,
     /// Espacio de los clips y juegos que ya tienen carpeta.
     space: space::Space,
     sliders: HashMap<Slider, Rc<RefCell<Bounds<Pixels>>>>,
@@ -255,6 +256,15 @@ impl Studio {
     }
 
     fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        // La Biblioteca vive en su propio proceso: cada ventana abre la otra.
+        if self.library != (tab == Tab::Library) {
+            self.controller.open(if tab == Tab::Library {
+                crate::link::Target::Library
+            } else {
+                crate::link::Target::Main
+            });
+            return;
+        }
         if self.tab != tab {
             if self.tab == Tab::Settings {
                 self.controller.send(C::MicPreview(false));
@@ -348,7 +358,8 @@ impl Studio {
     fn begin_edit(&mut self, shortcut: Shortcut) {
         self.stop_talk_preview();
         self.controller.send(C::MicPreview(false));
-        crate::hotkey::set_editing(true);
+        // El proceso de fondo escucha el teclado y envía la tecla elegida.
+        self.controller.take_captured();
         self.editing = Some(shortcut);
         self.flash = "".into();
         self.controller.send(C::Editing(true));
@@ -356,16 +367,16 @@ impl Studio {
 
     fn cancel_edit(&mut self, message: &str) {
         if self.editing.take().is_some() {
-            crate::hotkey::set_editing(false);
-            crate::hotkey::take_captured();
             self.controller.send(C::Editing(false));
+            self.controller.take_captured();
         }
         self.flash = message.to_string().into();
     }
 
     fn stop_talk_preview(&mut self) {
-        self.test_talk = false;
-        crate::hotkey::set_talk_preview(false);
+        if std::mem::take(&mut self.test_talk) {
+            self.controller.talk_preview(false);
+        }
     }
 
     /// The key a shortcut uses now; `None` when it is turned off.
@@ -640,8 +651,7 @@ impl Studio {
         self.state.active
             && mic.include
             && mic.volume > 0
-            && (self.test_talk
-                || (self.state.settings.push_to_talk.is_some() && crate::hotkey::talk_open()))
+            && (self.test_talk || (self.state.settings.push_to_talk.is_some() && self.state.talk))
     }
 
     // ---------- sliders ----------
@@ -1125,7 +1135,8 @@ impl Render for Studio {
             .pt(px(22.))
             .pr(px(40.))
             .pb(px(56.))
-            .pl(px(14.))
+            // Sin la barra de pestañas, la Biblioteca deja el mismo margen a ambos lados.
+            .pl(px(if self.library { 40. } else { 14. }))
             // Hidden rather than scroll: the wheel is eased by `scroll_by` instead.
             .overflow_hidden()
             .track_scroll(&self.scroll)
@@ -1145,7 +1156,8 @@ impl Render for Studio {
                     el.opacity(k).mt(px(12. * (1. - k)))
                 },
             );
-        let rail = self.rail(&th, cx);
+        // La ventana de la Biblioteca es solo la Biblioteca: sin barra de pestañas.
+        let rail = (!self.library).then(|| self.rail(&th, cx));
         let news = self.news.then(|| self.news_sheet(&th, cx));
         let tour = self.tour_dialog(&th, cx);
         let share = self.share_card(&th, cx);
@@ -1223,7 +1235,7 @@ impl Render for Studio {
                     .flex_1()
                     .flex()
                     .min_h(px(0.))
-                    .child(rail)
+                    .children(rail)
                     .child(page),
             )
             .children(toast)
@@ -1237,18 +1249,14 @@ impl Render for Studio {
     }
 }
 
-pub fn run() -> crate::replay::Result<()> {
-    // Cut 0.2.x left its mixer settings here but never wrote `seen_version`: if the file
-    // exists before this run touches it, this is an update rather than a first install.
-    let returning = crate::mixer_cache::MixerCache::path().exists();
-    let instance = if std::env::var_os("CUT_NATIVE_VALIDATION").is_some() {
-        None
-    } else {
-        let Some(instance) = crate::instance::Instance::open()? else {
-            return Ok(());
-        };
-        Some(instance)
-    };
+/// La ventana de Cut, en su propio proceso. `returning` dice si Cut ya estaba
+/// instalado antes de esta sesión; `has_tray`, si cerrar la ventana deja a Cut en la
+/// bandeja o lo cierra del todo.
+///
+/// Con `library`, la ventana es solo la Biblioteca, en otro proceso que la ventana
+/// principal: sus miniaturas y su reproductor no ocupan memoria en ninguna otra parte.
+pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Result<()> {
+    let controller = crate::link::Remote::connect()?;
     Application::new()
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {
@@ -1271,7 +1279,7 @@ pub fn run() -> crate::replay::Result<()> {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(1000.), px(680.))),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Cut".into()),
+                        title: Some(if library { "Cut Biblioteca" } else { "Cut" }.into()),
                         appears_transparent: true,
                         ..Default::default()
                     }),
@@ -1282,32 +1290,24 @@ pub fn run() -> crate::replay::Result<()> {
                         raw_window_handle::RawWindowHandle::Win32(h) => h.hwnd.get(),
                         _ => 0,
                     };
-                    let controller = crate::controller::Controller::new();
-                    let tray_icon = if std::env::var_os("CUT_NATIVE_VALIDATION").is_some() {
-                        None
-                    } else {
-                        match tray::create() {
-                            Ok(icon) => Some(icon),
-                            Err(error) => {
-                                controller.send(C::Error(format!(
-                                    "No se pudo crear la bandeja: {error}"
-                                )));
-                                None
-                            }
-                        }
-                    };
-                    let has_tray = tray_icon.is_some();
                     let close_controller = controller.clone();
+                    let closing = Rc::new(std::cell::Cell::new(false));
+                    let close_flag = closing.clone();
                     window.on_window_should_close(cx, move |_, _| {
-                        crate::hotkey::set_editing(false);
-                        crate::hotkey::take_captured();
-                        close_controller.send(C::Editing(false));
+                        if !library {
+                            close_controller.send(C::Editing(false));
+                        }
                         if preferences::Preferences::load().minimize_on_close {
                             tray::minimize(hwnd);
-                        } else if has_tray {
-                            tray::hide(hwnd);
                         } else {
-                            close_controller.send(C::Exit);
+                            // Cerrar la ventana termina este proceso y devuelve su memoria;
+                            // la captura sigue en el proceso de fondo.
+                            tray::hide(hwnd);
+                            if has_tray || library {
+                                close_flag.set(true);
+                            } else {
+                                close_controller.send(C::Exit);
+                            }
                         }
                         false
                     });
@@ -1321,8 +1321,9 @@ pub fn run() -> crate::replay::Result<()> {
                         // En una instalación nueva no se interrumpe el primer inicio.
                         let current = env!("CARGO_PKG_VERSION");
                         let news_from = prefs.seen_version.clone();
-                        let updated = prefs.needs_news(returning, current);
-                        if !updated && prefs.seen_version != current {
+                        // Las novedades se presentan en la ventana principal.
+                        let updated = !library && prefs.needs_news(returning, current);
+                        if !library && !updated && prefs.seen_version != current {
                             prefs.seen_version = current.into();
                             let _ = prefs.save();
                         }
@@ -1332,12 +1333,15 @@ pub fn run() -> crate::replay::Result<()> {
                         let tape = cx.new(|_| tape::TapeView::new(paused, light));
                         // Biblioteca: miniaturas y el cuadro bajo el mouse llegan rápido
                         // sin acelerar el resto de la página.
+                        // Sin miniaturas a la vista, revisa solo cuatro veces por segundo.
                         cx.spawn(async move |this, cx| {
+                            let mut shown = true;
                             loop {
                                 cx.background_executor()
-                                    .timer(Duration::from_millis(33))
+                                    .timer(Duration::from_millis(if shown { 33 } else { 250 }))
                                     .await;
                                 let alive = this.update(cx, |this, cx| {
+                                    shown = this.gallery_shown() && this.visible;
                                     if this.gallery_shown() && this.gallery_poll(this.visible) {
                                         cx.notify();
                                     }
@@ -1355,23 +1359,31 @@ pub fn run() -> crate::replay::Result<()> {
                                     .await;
                                 if this
                                     .update(cx, |this, cx| {
-                                        if tray::poll(this.hwnd, &this.controller)
-                                            && let Err(error) =
-                                                editor::launch(this.light, &this.state.directory)
-                                        {
-                                            this.controller.notice(error.to_string());
-                                        }
-                                        if this
-                                            ._instance
-                                            .as_ref()
-                                            .is_some_and(|instance| instance.take_open_request())
-                                        {
+                                        // Al abrirse desde la bandeja, al frente y sin minimizar.
+                                        if this.controller.take_show() || this.frame == 0 {
+                                            this.closing.set(false);
                                             tray::show(this.hwnd);
+                                        }
+                                        if this.library && this.frame == 0 {
+                                            this.gallery_enter();
+                                        }
+                                        // Al cerrar, una copia para Discord en curso termina
+                                        // antes de que el proceso se vaya.
+                                        if this.controller.quit()
+                                            || (this.closing.get() && !this.gallery_busy())
+                                        {
+                                            this.gallery_flush_now();
+                                            if !this.library {
+                                                this.controller.send(C::Visible(false));
+                                            }
+                                            crate::logs::flush();
+                                            cx.quit();
+                                            return;
                                         }
                                         let visible = tray::visible(this.hwnd);
                                         if !tray::active(this.hwnd) {
                                             this.stop_talk_preview();
-                                            if this.state.mic_preview {
+                                            if this.state.mic_preview && !this.library {
                                                 this.controller.send(C::MicPreview(false));
                                             }
                                         }
@@ -1383,20 +1395,19 @@ pub fn run() -> crate::replay::Result<()> {
                                         }
                                         if this.visible != visible {
                                             this.visible = visible;
-                                            this.controller.send(C::Visible(visible));
+                                            // Los medidores y dispositivos son de la ventana
+                                            // principal; la Biblioteca no los necesita.
+                                            if !this.library {
+                                                this.controller.send(C::Visible(visible));
+                                            }
                                         }
                                         let mut redraw = this.sync_state();
                                         redraw |= this.discord_poll();
                                         this.space_poll(cx);
-                                        this.overlay_sync(cx);
-                                        if let Some(tray) = &mut this.tray {
-                                            tray.sync(&this.state);
-                                        }
                                         if let Some(target) = this.editing {
                                             redraw = true;
-                                            if let Some(binding) = crate::hotkey::take_captured() {
+                                            if let Some(binding) = this.controller.take_captured() {
                                                 this.editing = None;
-                                                crate::hotkey::set_editing(false);
                                                 this.controller.send(C::Editing(false));
                                                 if binding.is_escape() {
                                                     this.flash = "Edición cancelada.".into();
@@ -1454,13 +1465,6 @@ pub fn run() -> crate::replay::Result<()> {
                                                 .fold(0f64, f64::max);
                                             t.sample_level(level);
                                         });
-                                        if this.state.exit_ready {
-                                            // Lo enviado a la papelera ya no espera al "Deshacer".
-                                            this.gallery_flush_now();
-                                            crate::log_info!("Cut se cerró.");
-                                            crate::logs::flush();
-                                            cx.quit();
-                                        }
                                         // The page is rebuilt only when something on it changed.
                                         // The meters on Captura animate while there is sound,
                                         // plus one more tick to settle back to silence.
@@ -1486,11 +1490,11 @@ pub fn run() -> crate::replay::Result<()> {
                         .detach();
                         Studio {
                             hwnd,
-                            tray: tray_icon,
-                            _instance: instance,
+                            closing,
+                            library,
                             prefs,
                             light,
-                            tab: Tab::Capture,
+                            tab: if library { Tab::Library } else { Tab::Capture },
                             tab_gen: 0,
                             wide: false,
                             sections: HashMap::new(),
@@ -1520,7 +1524,6 @@ pub fn run() -> crate::replay::Result<()> {
                             tape,
                             seg: HashMap::new(),
                             seg_last: HashMap::new(),
-                            overlay: None,
                             space: space::Space::default(),
                             sliders: HashMap::new(),
                             track_ids: Vec::new(),

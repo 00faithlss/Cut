@@ -474,7 +474,7 @@ impl Studio {
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
                                 this.test_talk = true;
-                                crate::hotkey::set_talk_preview(true);
+                                this.controller.talk_preview(true);
                                 cx.notify();
                             }),
                         )

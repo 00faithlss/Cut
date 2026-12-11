@@ -1,0 +1,202 @@
+//! Canal entre el proceso de fondo de Cut y su ventana: un mensaje JSON por línea.
+//!
+//! El proceso de fondo captura, escucha los atajos y vive en la bandeja. La ventana
+//! (Captura, Clips, Biblioteca y Ajustes) es otro proceso que solo existe mientras
+//! está abierta: al cerrarla devuelve toda su memoria y su GPU.
+use std::{
+    fs::File,
+    io::{self, BufRead, BufReader, Write},
+    os::windows::io::FromRawHandle,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+};
+
+use serde::{Deserialize, Serialize};
+use windows::Win32::{
+    Foundation::{HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation},
+    System::Console::{GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle},
+};
+
+use crate::{
+    controller::{Command, State},
+    hotkey::Binding,
+};
+
+/// Argumento que abre la ventana de Cut conectada al proceso de fondo.
+pub const WINDOW: &str = "--ventana";
+/// Argumento que abre la Biblioteca en su propio proceso.
+pub const LIBRARY: &str = "--biblioteca";
+
+/// Las ventanas que abre el proceso de fondo, cada una en su proceso.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Target {
+    /// Captura, Clips y Ajustes.
+    Main,
+    Library,
+}
+
+/// Del proceso de fondo a la ventana.
+#[derive(Serialize, Deserialize)]
+pub enum ToWindow {
+    State(Box<State>),
+    /// Traer la ventana al frente: se pidió abrir Cut otra vez.
+    Show,
+    /// La tecla elegida al cambiar un atajo.
+    Captured(Binding),
+    /// Cut se cierra: guardar lo pendiente y salir.
+    Quit,
+}
+
+/// De la ventana al proceso de fondo.
+#[derive(Serialize, Deserialize)]
+pub enum ToService {
+    Command(Command),
+    /// Probar el micrófono como si se pulsara el atajo de voz.
+    TalkPreview(bool),
+    /// Juegos añadidos a mano, para reconocerlos al grabar.
+    Games(Vec<String>),
+    /// Abrir (o traer al frente) otra ventana de Cut.
+    Open(Target),
+}
+
+pub fn write<T: Serialize>(out: &mut impl Write, message: &T) -> io::Result<()> {
+    let mut line = serde_json::to_vec(message)?;
+    line.push(b'\n');
+    out.write_all(&line)?;
+    out.flush()
+}
+
+/// Lo que la ventana conoce del proceso de fondo.
+#[derive(Clone)]
+pub struct Remote(Arc<Shared>);
+
+struct Shared {
+    out: Mutex<File>,
+    state: Mutex<State>,
+    /// Cuenta los estados recibidos: también cambia si solo cambió `talk`.
+    revision: AtomicU64,
+    captured: Mutex<Option<Binding>>,
+    show: AtomicBool,
+    quit: AtomicBool,
+}
+
+impl Remote {
+    /// Toma la entrada y la salida estándar y espera el primer estado. Los procesos
+    /// que abra la ventana (Cut Editor, por ejemplo) no heredan el canal: si lo
+    /// hicieran, el proceso de fondo no se enteraría de que la ventana se cerró.
+    pub fn connect() -> crate::replay::Result<Self> {
+        let (input, output) = unsafe {
+            let input = GetStdHandle(STD_INPUT_HANDLE)?;
+            let output = GetStdHandle(STD_OUTPUT_HANDLE)?;
+            if input.is_invalid() || output.is_invalid() || input.0.is_null() || output.0.is_null()
+            {
+                return Err("La ventana de Cut se abre desde Cut.".into());
+            }
+            for handle in [input, output] {
+                let _ = SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0));
+            }
+            let _ = SetStdHandle(STD_INPUT_HANDLE, HANDLE::default());
+            let _ = SetStdHandle(STD_OUTPUT_HANDLE, HANDLE::default());
+            (
+                File::from_raw_handle(input.0 as _),
+                File::from_raw_handle(output.0 as _),
+            )
+        };
+        let mut input = BufReader::new(input);
+        let mut line = String::new();
+        let state = loop {
+            line.clear();
+            if input.read_line(&mut line)? == 0 {
+                return Err("Cut se cerró antes de abrir la ventana.".into());
+            }
+            if let ToWindow::State(state) = serde_json::from_str(&line)? {
+                break *state;
+            }
+        };
+        let shared = Arc::new(Shared {
+            out: Mutex::new(output),
+            state: Mutex::new(state),
+            revision: AtomicU64::new(1),
+            captured: Mutex::new(None),
+            show: AtomicBool::new(false),
+            quit: AtomicBool::new(false),
+        });
+        let reader = shared.clone();
+        std::thread::spawn(move || {
+            loop {
+                line.clear();
+                match input.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                match serde_json::from_str(&line) {
+                    Ok(ToWindow::State(state)) => {
+                        *reader.state.lock().unwrap() = *state;
+                        reader.revision.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Ok(ToWindow::Show) => reader.show.store(true, Ordering::SeqCst),
+                    Ok(ToWindow::Captured(binding)) => {
+                        *reader.captured.lock().unwrap() = Some(binding);
+                    }
+                    Ok(ToWindow::Quit) => break,
+                    Err(error) => {
+                        crate::log_warn!("Mensaje inválido del proceso de fondo: {error}")
+                    }
+                }
+            }
+            reader.quit.store(true, Ordering::SeqCst);
+        });
+        Ok(Self(shared))
+    }
+
+    fn post(&self, message: ToService) {
+        let _ = write(&mut *self.0.out.lock().unwrap(), &message);
+    }
+
+    pub fn send(&self, command: Command) {
+        self.post(ToService::Command(command));
+    }
+
+    pub fn notice(&self, message: impl Into<String>) {
+        self.send(Command::Notice(message.into()));
+    }
+
+    /// Cambia cada vez que llega un estado nuevo; leerlo no copia nada.
+    pub fn revision(&self) -> u64 {
+        self.0.revision.load(Ordering::SeqCst)
+    }
+
+    pub fn snapshot(&self) -> State {
+        let mut state = self.0.state.lock().unwrap().clone();
+        state.revision = self.revision();
+        state
+    }
+
+    pub fn take_captured(&self) -> Option<Binding> {
+        self.0.captured.lock().unwrap().take()
+    }
+
+    pub fn talk_preview(&self, open: bool) {
+        self.post(ToService::TalkPreview(open));
+    }
+
+    pub fn games(&self, games: &[String]) {
+        self.post(ToService::Games(games.to_vec()));
+    }
+
+    pub fn open(&self, target: Target) {
+        self.post(ToService::Open(target));
+    }
+
+    /// Se pidió traer la ventana al frente.
+    pub fn take_show(&self) -> bool {
+        self.0.show.swap(false, Ordering::SeqCst)
+    }
+
+    /// El proceso de fondo pidió cerrar la ventana o ya no está.
+    pub fn quit(&self) -> bool {
+        self.0.quit.load(Ordering::SeqCst)
+    }
+}

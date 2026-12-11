@@ -214,36 +214,72 @@ impl Studio {
                 )
             })
     }
+}
 
-    /// Abre, actualiza o cierra el indicador según la grabación y el ajuste.
-    pub(super) fn overlay_sync(&mut self, cx: &mut Context<Self>) {
-        let seconds = self
-            .state
-            .recording
-            .filter(|_| self.prefs.record_overlay)
-            .map(|now| now.seconds);
-        match (seconds, &self.overlay) {
-            (Some(seconds), None) => {
-                let opened = Overlay::open(seconds, &self.state.profile, cx);
-                if opened.window.is_none() {
-                    crate::log_warn!("No se pudo mostrar el indicador de grabación.");
-                }
-                self.overlay = Some(opened);
+/// Argumento del proceso del indicador de grabación.
+pub const INDICATOR: &str = "--indicador";
+
+/// El indicador como proceso propio: el proceso de fondo lo abre al empezar una
+/// grabación manual, le envía los segundos (uno por línea) y lo cierra al terminar.
+/// Así Cut no necesita la interfaz gráfica cargada solo para este rótulo.
+pub fn run_indicator(profile: &str) -> crate::replay::Result<()> {
+    use std::{
+        io::BufRead,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicU64, Ordering},
+        },
+    };
+    let profile: crate::replay::Profile = serde_json::from_str(profile)?;
+    let seconds = Arc::new(AtomicU64::new(0));
+    let open = Arc::new(AtomicBool::new(true));
+    let (reading, alive) = (seconds.clone(), open.clone());
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if let Ok(value) = line.trim().parse() {
+                reading.store(value, Ordering::Relaxed);
             }
-            (Some(seconds), Some(overlay)) => overlay.seconds.set(seconds),
-            (None, Some(_)) => {
-                if let Some(window) = self.overlay.take().and_then(|overlay| overlay.window) {
-                    let _ = window.update(cx, |_, window, _| window.remove_window());
-                }
-            }
-            (None, None) => {}
         }
-    }
+        alive.store(false, Ordering::Relaxed);
+    });
+    Application::new()
+        .with_assets(super::assets::Assets)
+        .run(move |cx: &mut App| {
+            super::fonts::register(cx);
+            let overlay = Overlay::open(seconds.load(Ordering::Relaxed), &profile, cx);
+            if overlay.window.is_none() {
+                crate::log_warn!("No se pudo mostrar el indicador de grabación.");
+                cx.quit();
+                return;
+            }
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let shown = overlay.seconds.clone();
+            cx.spawn(async move |cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(200))
+                        .await;
+                    if !open.load(Ordering::Relaxed) {
+                        let _ = cx.update(|cx| cx.quit());
+                        break;
+                    }
+                    shown.set(seconds.load(Ordering::Relaxed));
+                }
+            })
+            .detach();
+        });
+    Ok(())
 }
 
 /// Ventana pequeña sobre el juego. No recibe el mouse ni el foco y Windows la deja
 /// fuera de las capturas. Sin ventana si Windows no permite ocultarla del video.
-pub(super) struct Overlay {
+struct Overlay {
     window: Option<WindowHandle<Badge>>,
     seconds: Rc<Cell<u64>>,
 }

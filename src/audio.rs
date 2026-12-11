@@ -150,7 +150,7 @@ pub struct Application {
     pids: Vec<u32>,
 }
 
-#[derive(Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Catalog {
     pub devices: Vec<Source>,
     pub default_microphone: Option<String>,

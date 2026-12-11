@@ -369,7 +369,7 @@ impl Gallery {
             found_tx,
             found_rx,
             rx,
-            thumbs: Thumbs::new(move |shot, image| {
+            thumbs: Thumbs::cached(move |shot, image| {
                 let _ = poster.send(Msg::Poster(shot.path, image.ok()));
             }),
             scrub: Screen::new(move |shot, image| {
@@ -674,6 +674,11 @@ impl Studio {
                 controller.notice(format!("No se pudieron eliminar los clips. {error}"));
             }
         });
+    }
+
+    /// Una copia para Discord sigue en marcha: la ventana no se cierra hasta terminarla.
+    pub(super) fn gallery_busy(&self) -> bool {
+        self.gallery.jobs.values().any(|job| job.done.is_none())
     }
 
     /// Al salir de Cut: sin esperar al hilo, para que nada quede a medias.

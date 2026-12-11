@@ -352,7 +352,7 @@ pub fn write(
         let duration = ticks(next.saturating_sub(origin), VIDEO_CLOCK)
             .saturating_sub(start)
             .max(1);
-        let packet = video.parameters.sample(frame.bytes())?;
+        let packet = video.parameters.sample(&frame.bytes()?)?;
         mux.video(start, duration, frame.is_keyframe, packet)?;
     }
     while block < blocks {
