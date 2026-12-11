@@ -161,3 +161,9 @@ Necesitas Rust estable con la toolchain MSVC y el SDK de Windows (Visual Studio 
 - **Biblioteca:** el reproductor decodifica el video en la ventana donde lo abres. Cut guarda las miniaturas en disco y usa procesos auxiliares para generar las que faltan, mostrar vistas previas al pasar el mouse y exportar recortes.
 
 Los límites de compatibilidad vienen de las APIs de Microsoft para [capturar ventanas](https://learn.microsoft.com/en-us/windows/win32/api/windows.graphics.capture.interop/nf-windows-graphics-capture-interop-igraphicscaptureiteminterop-createforwindow) y [controlar el cursor](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscapturesession.iscursorcaptureenabled). La interfaz necesita además DirectWrite de Windows 10 Creators Update o posterior.
+
+## Licencia
+
+Cut se distribuye bajo la [Licencia Pública General de GNU, versión 3](LICENSE) (`GPL-3.0-only`).
+
+Las fuentes y los iconos de terceros conservan sus [licencias originales](assets/licenses/).
