@@ -2,12 +2,20 @@
 
 ## 0.6.1
 
-- **Biblioteca aparte.** La Biblioteca se abre en su propia ventana, también desde la bandeja con Abrir Biblioteca, no ocupa memoria mientras está cerrada y, al volver a abrirla, sus miniaturas aparecen al instante.
-- **Mucho menos memoria.** Al cerrar la ventana, Cut sigue grabando en la bandeja y libera toda la memoria de la interfaz.
-- **Historial automático.** Cut guarda el replay en memoria mientras es chico y en el disco cuando supera los 500 MB, con la misma calidad; también puedes fijar Memoria o Disco en Clips › Duración del replay.
+- **Biblioteca aparte.** Abre la Biblioteca en su propia ventana desde la barra lateral o desde la bandeja con «Abrir Biblioteca».
+- **Ajustes compartidos.** La Biblioteca y la ventana principal conservan sus cambios aunque guardes preferencias en ambas a la vez.
+- **Accesos de la Biblioteca.** «Ir a Captura» y el indicador de almacenamiento abren la ventana principal en Captura y Ajustes › Espacio, respectivamente.
+- **Recortes en curso.** Al cerrar la ventana de la Biblioteca, Cut espera a que termine de guardarse el recorte.
+- **Reproducción más fluida.** El reproductor y el Editor aprovechan las pantallas de alta frecuencia al mostrar clips de 90 y 120 FPS.
+- **Fotogramas de captura.** En Clips › Video y audio puedes ver cuántas imágenes nuevas recibe Cut por segundo, sin contar las que repite.
+- **Clips recientes.** Captura carga solo los tres últimos clips y la Biblioteca reutiliza las miniaturas al volver a abrirla.
+- **Menos consumo en segundo plano.** Al cerrar la ventana, Cut libera memoria y evita calcular los niveles de audio que ya no ves si grabas en una sola pista.
+- **Historial automático.** Cut elige el disco si estima que el replay ocupará 500 MB o más, y puedes fijar Memoria o Disco en Clips › Duración del replay.
+- **Grabaciones largas.** La grabación manual y los clips cortos procesan menos audio al guardar con un historial largo.
 - **Inicio más liviano.** Al iniciar con Windows, Cut arranca directo en la bandeja sin abrir la ventana.
 - **Indicador de grabación aparte.** El indicador sobre el juego se abre solo mientras grabas y no necesita la ventana de Cut abierta.
-- **Vista previa opcional.** Recorrer un clip al pasar el mouse por su miniatura ahora viene apagado para ahorrar memoria; actívalo en Ajustes › Comportamiento.
+- **Vista previa opcional.** Para recorrer un clip al pasar el mouse por su miniatura, activa la vista previa en Ajustes › Comportamiento.
+- **Protección de favoritos.** Al aplicar el límite de espacio, Cut vuelve a consultar los favoritos para tener en cuenta los que acabas de marcar.
 
 ## 0.6.0
 

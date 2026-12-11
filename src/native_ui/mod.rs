@@ -20,12 +20,39 @@ pub(crate) mod tray;
 mod viewer;
 mod widgets;
 
-use crate::{audio, controller::Command as C, hotkey::Binding};
+use crate::{audio, controller::Command as C, hotkey::Binding, link::Page};
 use gpui::{prelude::*, *};
 use raw_window_handle::HasWindowHandle;
 use select::Select;
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 use theme::{Theme, px};
+
+/// Durante la reproducción, avanzar con el refresco de la pantalla. Una espera
+/// fija de 15 ms limitaba incluso los clips de 90 y 120 FPS a menos de 67 FPS.
+/// En pausa o sin refresco (ventana minimizada) aún hay que atender los trabajos.
+fn playback_events<T: 'static>(
+    cx: &mut Context<T>,
+    last: fn(&T) -> std::time::Instant,
+    tick: fn(&mut T, &mut Context<T>),
+) {
+    cx.spawn(async move |this, cx| {
+        let poll = Duration::from_millis(33);
+        loop {
+            cx.background_executor().timer(poll).await;
+            if this
+                .update(cx, |this, cx| {
+                    if last(this).elapsed() >= poll {
+                        tick(this, cx);
+                    }
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+    .detach();
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -252,21 +279,7 @@ impl Studio {
     /// distintos con su propia copia: cada una escribe solo lo suyo sobre lo que hay en el
     /// disco, para no deshacer lo que cambió la otra.
     fn persist(&self) {
-        let disk = preferences::Preferences::load();
-        let merged = if self.library {
-            preferences::Preferences {
-                library_seen: self.prefs.library_seen,
-                library_list: self.prefs.library_list,
-                ..disk
-            }
-        } else {
-            preferences::Preferences {
-                library_seen: disk.library_seen,
-                library_list: disk.library_list,
-                ..self.prefs.clone()
-            }
-        };
-        if let Err(e) = merged.save() {
+        if let Err(e) = self.prefs.save(self.library) {
             self.controller
                 .send(C::Error(format!("No se pudo guardar la apariencia: {e}")));
         }
@@ -274,12 +287,17 @@ impl Studio {
 
     fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         // La Biblioteca vive en su propio proceso: cada ventana abre la otra.
-        if self.library != (tab == Tab::Library) {
-            self.controller.open(if tab == Tab::Library {
-                crate::link::Target::Library
-            } else {
-                crate::link::Target::Main
-            });
+        if !self.library && tab == Tab::Library {
+            self.cancel_edit("");
+            self.stop_talk_preview();
+            self.controller.open_library();
+            cx.notify();
+            return;
+        }
+        if self.library {
+            if tab == Tab::Capture {
+                self.controller.open_main(Page::Capture);
+            }
             return;
         }
         if self.tab != tab {
@@ -288,12 +306,6 @@ impl Studio {
             }
             self.cancel_edit("");
             self.stop_talk_preview();
-            if self.tab == Tab::Library {
-                self.gallery_leave();
-            }
-            if tab == Tab::Library {
-                self.gallery_enter();
-            }
             self.tab = tab;
             self.tab_gen += 1;
             self.menu = false;
@@ -619,6 +631,27 @@ impl Studio {
         keep(&mut self.pending_profile, &mut fresh.profile);
         keep(&mut self.pending_settings, &mut fresh.settings);
         let old = &self.state;
+        if self.library {
+            // La cinta vacía actualiza su propio dibujo. Cambiar el contador
+            // del replay no requiere reconstruir la cuadrícula de clips.
+            let changed = old.directory != fresh.directory
+                || old.active != fresh.active
+                || old.paused != fresh.paused
+                || old.waiting != fresh.waiting
+                || old.game != fresh.game
+                || old.recording.map(|r| r.seconds) != fresh.recording.map(|r| r.seconds)
+                || old.profile.monitor != fresh.profile.monitor
+                || old.profile.id != fresh.profile.id
+                || old.monitors != fresh.monitors
+                || old.windows != fresh.windows
+                || old.hotkey != fresh.hotkey
+                || old.notice != fresh.notice
+                || old.update != fresh.update
+                || old.progress != fresh.progress
+                || old.update_ready != fresh.update_ready;
+            self.state = fresh;
+            return changed;
+        }
         // Everything drawn outside the live meters.
         let changed = old.profile != fresh.profile
             || old.settings != fresh.settings
@@ -644,6 +677,9 @@ impl Studio {
             || old.directory != fresh.directory;
         let changed = changed
             || old.seconds != fresh.seconds
+            || (self.tab == Tab::Clips && old.fresh_fps != fresh.fresh_fps)
+            || old.display_hz != fresh.display_hz
+            || old.update_ready != fresh.update_ready
             || old.notices != fresh.notices
             || old.software_encoding != fresh.software_encoding;
         self.state = fresh;
@@ -1194,7 +1230,7 @@ impl Render for Studio {
                     cx.notify();
                     return;
                 }
-                if s.state.mic_preview {
+                if !s.library && s.state.mic_preview {
                     s.controller.send(C::MicPreview(false));
                 }
                 if s.select.take().is_some()
@@ -1342,7 +1378,7 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                         let updated = !library && prefs.needs_news(returning, current);
                         if !library && !updated && prefs.seen_version != current {
                             prefs.seen_version = current.into();
-                            let _ = prefs.save();
+                            let _ = prefs.save(false);
                         }
                         let paused = prefs.paused;
                         let gallery = gallery::Gallery::new(light, cx);
@@ -1377,17 +1413,28 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                 if this
                                     .update(cx, |this, cx| {
                                         // Al abrirse desde la bandeja, al frente y sin minimizar.
-                                        if this.controller.take_show() || this.frame == 0 {
+                                        let page = this.controller.take_show();
+                                        if page.is_some()
+                                            || (this.frame == 0 && !this.closing.get())
+                                        {
                                             this.closing.set(false);
                                             tray::show(this.hwnd);
+                                            match page {
+                                                Some(Page::Capture) => {
+                                                    this.set_tab(Tab::Capture, cx)
+                                                }
+                                                Some(Page::Space) => {
+                                                    this.open_section(space::SECTION, cx)
+                                                }
+                                                _ => {}
+                                            }
                                         }
                                         if this.library && this.frame == 0 {
                                             this.gallery_enter();
                                         }
-                                        // Al cerrar, una copia para Discord en curso termina
-                                        // antes de que el proceso se vaya.
+                                        // Al cerrar la ventana, esperar los trabajos pendientes.
                                         if this.controller.quit()
-                                            || (this.closing.get() && !this.gallery_busy())
+                                            || (this.closing.get() && !this.gallery_busy(cx))
                                         {
                                             this.gallery_flush_now();
                                             if !this.library {
@@ -1410,15 +1457,21 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                             this.stop_talk_preview();
                                             this.drag = None;
                                         }
+                                        let restored = visible && !this.visible;
                                         if this.visible != visible {
                                             this.visible = visible;
+                                            if this.closing.get()
+                                                && let Some(viewer) = &this.gallery.viewer
+                                            {
+                                                viewer.update(cx, |v, cx| v.pause(cx));
+                                            }
                                             // Los medidores y dispositivos son de la ventana
                                             // principal; la Biblioteca no los necesita.
                                             if !this.library {
                                                 this.controller.send(C::Visible(visible));
                                             }
                                         }
-                                        let mut redraw = this.sync_state();
+                                        let mut redraw = this.sync_state() || restored;
                                         redraw |= this.discord_poll();
                                         this.space_poll(cx);
                                         if let Some(target) = this.editing {
@@ -1449,20 +1502,21 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                         this.frame = this.frame.wrapping_add(1);
                                         // La Biblioteca sigue los Ajustes que se cambian en la
                                         // ventana principal (tema, vista previa) sin reabrirse.
-                                        if this.library && this.frame % 13 == 0 {
+                                        let refresh_prefs =
+                                            visible && (restored || this.frame % 13 == 0);
+                                        if refresh_prefs && this.library {
                                             let disk = preferences::Preferences::load();
-                                            redraw |=
-                                                disk.hover_preview != this.prefs.hover_preview;
+                                            redraw |= disk.hover_preview
+                                                != this.prefs.hover_preview
+                                                || disk.limit != this.prefs.limit
+                                                || disk.limit_gb != this.prefs.limit_gb;
                                             this.prefs = preferences::Preferences {
                                                 library_seen: this.prefs.library_seen,
                                                 library_list: this.prefs.library_list,
                                                 ..disk
                                             };
                                         }
-                                        if visible
-                                            && (this.prefs.system || this.library)
-                                            && this.frame % 13 == 0
-                                        {
+                                        if refresh_prefs && (this.prefs.system || this.library) {
                                             let light = this.prefs.is_light();
                                             if light != this.light {
                                                 this.light = light;

@@ -1,8 +1,7 @@
 //! Canal entre el proceso de fondo de Cut y su ventana: un mensaje JSON por línea.
 //!
-//! El proceso de fondo captura, escucha los atajos y vive en la bandeja. La ventana
-//! (Captura, Clips, Biblioteca y Ajustes) es otro proceso que solo existe mientras
-//! está abierta: al cerrarla devuelve toda su memoria y su GPU.
+//! El proceso de fondo captura, escucha los atajos y vive en la bandeja.
+//! La ventana principal y la Biblioteca tienen cada una su propio canal.
 use std::{
     fs::File,
     io::{self, BufRead, BufReader, Write},
@@ -29,12 +28,13 @@ pub const WINDOW: &str = "--ventana";
 /// Argumento que abre la Biblioteca en su propio proceso.
 pub const LIBRARY: &str = "--biblioteca";
 
-/// Las ventanas que abre el proceso de fondo, cada una en su proceso.
+/// Abrir desde la bandeja conserva la página. Los enlaces de la Biblioteca
+/// llevan al lugar indicado, incluso si Cut ya estaba abierto en otra pestaña.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Target {
-    /// Captura, Clips y Ajustes.
-    Main,
-    Library,
+pub enum Page {
+    Current,
+    Capture,
+    Space,
 }
 
 /// Del proceso de fondo a la ventana.
@@ -42,7 +42,7 @@ pub enum Target {
 pub enum ToWindow {
     State(Box<State>),
     /// Traer la ventana al frente: se pidió abrir Cut otra vez.
-    Show,
+    Show(Page),
     /// La tecla elegida al cambiar un atajo.
     Captured(Binding),
     /// Cut se cierra: guardar lo pendiente y salir.
@@ -58,7 +58,8 @@ pub enum ToService {
     /// Juegos añadidos a mano, para reconocerlos al grabar.
     Games(Vec<String>),
     /// Abrir (o traer al frente) otra ventana de Cut.
-    Open(Target),
+    OpenMain(Page),
+    OpenLibrary,
 }
 
 pub fn write<T: Serialize>(out: &mut impl Write, message: &T) -> io::Result<()> {
@@ -78,7 +79,7 @@ struct Shared {
     /// Cuenta los estados recibidos: también cambia si solo cambió `talk`.
     revision: AtomicU64,
     captured: Mutex<Option<Binding>>,
-    show: AtomicBool,
+    show: Mutex<Option<Page>>,
     quit: AtomicBool,
 }
 
@@ -120,7 +121,7 @@ impl Remote {
             state: Mutex::new(state),
             revision: AtomicU64::new(1),
             captured: Mutex::new(None),
-            show: AtomicBool::new(false),
+            show: Mutex::new(None),
             quit: AtomicBool::new(false),
         });
         let reader = shared.clone();
@@ -136,7 +137,7 @@ impl Remote {
                         *reader.state.lock().unwrap() = *state;
                         reader.revision.fetch_add(1, Ordering::SeqCst);
                     }
-                    Ok(ToWindow::Show) => reader.show.store(true, Ordering::SeqCst),
+                    Ok(ToWindow::Show(page)) => *reader.show.lock().unwrap() = Some(page),
                     Ok(ToWindow::Captured(binding)) => {
                         *reader.captured.lock().unwrap() = Some(binding);
                     }
@@ -169,7 +170,8 @@ impl Remote {
     }
 
     pub fn snapshot(&self) -> State {
-        let mut state = self.0.state.lock().unwrap().clone();
+        let shared = self.0.state.lock().unwrap();
+        let mut state = shared.clone();
         state.revision = self.revision();
         state
     }
@@ -186,13 +188,17 @@ impl Remote {
         self.post(ToService::Games(games.to_vec()));
     }
 
-    pub fn open(&self, target: Target) {
-        self.post(ToService::Open(target));
+    pub fn open_main(&self, page: Page) {
+        self.post(ToService::OpenMain(page));
+    }
+
+    pub fn open_library(&self) {
+        self.post(ToService::OpenLibrary);
     }
 
     /// Se pidió traer la ventana al frente.
-    pub fn take_show(&self) -> bool {
-        self.0.show.swap(false, Ordering::SeqCst)
+    pub fn take_show(&self) -> Option<Page> {
+        self.0.show.lock().unwrap().take()
     }
 
     /// El proceso de fondo pidió cerrar la ventana o ya no está.

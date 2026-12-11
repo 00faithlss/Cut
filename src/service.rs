@@ -9,6 +9,7 @@ use std::{
     os::windows::process::CommandExt,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
+        Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -25,7 +26,7 @@ use windows::Win32::{
 
 use crate::{
     controller::{Command as C, Controller, State},
-    link::{self, Target, ToService, ToWindow},
+    link::{self, Page, ToService, ToWindow},
     native_ui::{preferences::Preferences, recorder, tray},
 };
 
@@ -34,8 +35,13 @@ pub const BACKGROUND: &str = "--segundo-plano";
 
 static WINDOW_OPEN: AtomicBool = AtomicBool::new(false);
 /// Una ventana pidió abrir la otra; lo atiende el bucle principal.
-static WANT_MAIN: AtomicBool = AtomicBool::new(false);
+static WANT_MAIN: Mutex<Option<Page>> = Mutex::new(None);
 static WANT_LIBRARY: AtomicBool = AtomicBool::new(false);
+static LIBRARY_OPEN: AtomicBool = AtomicBool::new(false);
+
+pub fn library_open() -> bool {
+    LIBRARY_OPEN.load(Ordering::SeqCst)
+}
 
 /// La ventana de Cut está abierta (aunque esté minimizada).
 pub fn window_open() -> bool {
@@ -74,7 +80,7 @@ pub fn run(background: bool) -> crate::replay::Result<()> {
         // Sin ventana no hace falta seguir los dispositivos ni los medidores.
         controller.send(C::Visible(false));
     } else {
-        window.open(&controller);
+        window.open(&controller, Page::Current);
     }
     let mut indicator = Indicator::default();
     let mut state = controller.snapshot();
@@ -88,19 +94,20 @@ pub fn run(background: bool) -> crate::replay::Result<()> {
             }
         }
         let asked = tray::poll(&controller);
+        let page = WANT_MAIN.lock().unwrap().take();
         if asked.window
-            || WANT_MAIN.swap(false, Ordering::SeqCst)
+            || page.is_some()
             || instance
                 .as_ref()
                 .is_some_and(|instance| instance.take_open_request())
         {
-            window.open(&controller);
+            window.open(&controller, page.unwrap_or(Page::Current));
         }
         if asked.library || WANT_LIBRARY.swap(false, Ordering::SeqCst) {
-            library.open(&controller);
+            library.open(&controller, Page::Current);
         }
         library.check(&controller);
-        if controller.revision() != state.revision {
+        if controller.revision(false) != state.shared_revision {
             state = controller.snapshot();
             if let Some(tray) = &mut tray {
                 tray.sync(&state);
@@ -131,6 +138,12 @@ pub fn run(background: bool) -> crate::replay::Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Main,
+    Library,
+}
+
 /// Una ventana de Cut en su propio proceso, mientras está abierta.
 struct Window {
     target: Target,
@@ -155,13 +168,13 @@ impl Window {
         self.target == Target::Main
     }
 
-    fn open(&mut self, controller: &Controller) {
+    fn open(&mut self, controller: &Controller, page: Page) {
         self.check(controller);
         if let (Some(child), Some(tx)) = (&self.child, &self.tx) {
             unsafe {
                 let _ = AllowSetForegroundWindow(child.id());
             }
-            let _ = tx.send(ToWindow::Show);
+            let _ = tx.send(ToWindow::Show(page));
             return;
         }
         let spawned = std::env::current_exe().and_then(|exe| {
@@ -204,10 +217,8 @@ impl Window {
                     Ok(ToService::Command(command)) => reader.send(command),
                     Ok(ToService::TalkPreview(open)) => crate::hotkey::set_talk_preview(open),
                     Ok(ToService::Games(games)) => crate::clip_folder::set_added(&games),
-                    Ok(ToService::Open(Target::Main)) => WANT_MAIN.store(true, Ordering::SeqCst),
-                    Ok(ToService::Open(Target::Library)) => {
-                        WANT_LIBRARY.store(true, Ordering::SeqCst)
-                    }
+                    Ok(ToService::OpenMain(page)) => *WANT_MAIN.lock().unwrap() = Some(page),
+                    Ok(ToService::OpenLibrary) => WANT_LIBRARY.store(true, Ordering::SeqCst),
                     Err(error) => crate::log_warn!("Mensaje inválido de la ventana: {error}"),
                 }
             }
@@ -216,6 +227,11 @@ impl Window {
             // Mientras la ventana está abierta, el motor sigue dispositivos y medidores.
             controller.send(C::Visible(true));
             WINDOW_OPEN.store(true, Ordering::SeqCst);
+            if page != Page::Current {
+                let _ = tx.send(ToWindow::Show(page));
+            }
+        } else {
+            LIBRARY_OPEN.store(true, Ordering::SeqCst);
         }
         self.child = Some(child);
         self.tx = Some(tx);
@@ -238,6 +254,8 @@ impl Window {
             controller.send(C::Editing(false));
             controller.send(C::MicPreview(false));
             controller.send(C::Visible(false));
+        } else if closed {
+            LIBRARY_OPEN.store(false, Ordering::SeqCst);
         }
         closed
     }
@@ -258,6 +276,8 @@ impl Window {
         let _ = child.wait();
         if self.main() {
             WINDOW_OPEN.store(false, Ordering::SeqCst);
+        } else {
+            LIBRARY_OPEN.store(false, Ordering::SeqCst);
         }
     }
 }
@@ -265,7 +285,21 @@ impl Window {
 /// Envía a la ventana el estado cada vez que cambia y los mensajes pedidos. Solo la
 /// ventana principal cambia atajos: solo ella recibe la tecla elegida.
 fn feed(mut input: ChildStdin, rx: mpsc::Receiver<ToWindow>, controller: &Controller, main: bool) {
-    let mut sent: Option<(u64, bool)> = None;
+    // Remote::connect espera el estado antes de atender los enlaces de la
+    // Biblioteca. No perder un destino que llegó durante el arranque.
+    let mut initial = controller.snapshot();
+    initial.talk = main && crate::hotkey::talk_open();
+    let mut sent = (
+        if main {
+            initial.revision
+        } else {
+            initial.shared_revision
+        },
+        initial.talk,
+    );
+    if link::write(&mut input, &ToWindow::State(Box::new(initial))).is_err() {
+        return;
+    }
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(message) => {
@@ -285,8 +319,11 @@ fn feed(mut input: ChildStdin, rx: mpsc::Receiver<ToWindow>, controller: &Contro
         {
             return;
         }
-        let now = (controller.revision(), crate::hotkey::talk_open());
-        if sent == Some(now) {
+        let now = (
+            controller.revision(main),
+            main && crate::hotkey::talk_open(),
+        );
+        if sent == now {
             continue;
         }
         let mut state: State = controller.snapshot();
@@ -294,7 +331,7 @@ fn feed(mut input: ChildStdin, rx: mpsc::Receiver<ToWindow>, controller: &Contro
         if link::write(&mut input, &ToWindow::State(Box::new(state))).is_err() {
             return;
         }
-        sent = Some(now);
+        sent = now;
     }
 }
 

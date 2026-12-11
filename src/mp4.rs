@@ -20,7 +20,7 @@ pub const AUDIO_CLOCK: u32 = 48_000;
 pub const AAC_BLOCK: u32 = 1024;
 // Múltiplo común de los relojes de video y audio. La librería convierte cada
 // muestra a este reloj por división entera: 1000 acumula segundos de error.
-const MOVIE_CLOCK: u32 = 720_000;
+pub(crate) const MOVIE_CLOCK: u32 = 720_000;
 // AAC-LC silencioso a 48 kHz, sin cabecera ADTS.
 const SILENCE_MONO: &[u8] = &[0x00, 0x00, 0x20, 0x07];
 const SILENCE_STEREO: &[u8] = &[0x21, 0x10, 0x00, 0x00, 0x00, 0x1c];
@@ -352,7 +352,7 @@ pub fn write(
         let duration = ticks(next.saturating_sub(origin), VIDEO_CLOCK)
             .saturating_sub(start)
             .max(1);
-        let packet = video.parameters.sample(&frame.bytes()?)?;
+        let packet = frame.sample(&video.parameters)?;
         mux.video(start, duration, frame.is_keyframe, packet)?;
     }
     while block < blocks {

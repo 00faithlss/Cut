@@ -82,19 +82,44 @@ impl Preferences {
     fn path() -> std::path::PathBuf {
         crate::mixer_cache::MixerCache::path().with_file_name("apariencia.json")
     }
-    pub fn load() -> Self {
-        std::fs::read(Self::path())
-            .ok()
-            .and_then(|v| serde_json::from_slice(&v).ok())
-            .unwrap_or_default()
+    fn read() -> std::io::Result<Self> {
+        match std::fs::read(Self::path()) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e),
+        }
     }
-    pub fn save(&self) -> std::io::Result<()> {
+
+    pub fn load() -> Self {
+        Self::read().unwrap_or_default()
+    }
+
+    /// El bloqueo cubre lectura, combinación y reemplazo. Debe vivir en otro
+    /// archivo porque el cambio de nombre sustituye apariencia.json.
+    pub fn save(&self, library: bool) -> std::io::Result<()> {
         let path = Self::path();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let lock = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path.with_extension("lock"))?;
+        lock.lock()?;
+        let disk = Self::read()?;
+        let (main, gallery) = if library {
+            (&disk, self)
+        } else {
+            (self, &disk)
+        };
+        let merged = Self {
+            library_seen: gallery.library_seen,
+            library_list: gallery.library_list,
+            ..main.clone()
+        };
         let temp = path.with_extension("tmp");
-        std::fs::write(&temp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::write(&temp, serde_json::to_vec_pretty(&merged)?)?;
         std::fs::rename(temp, path)
     }
     /// Whether the interface should use the light theme right now.

@@ -49,16 +49,21 @@ impl Studio {
         if !self.visible
             || !wanted
             || self.space.loading
-            || self
-                .space
-                .read
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(4))
+            || self.space.read.is_some_and(|at| {
+                at.elapsed() < Duration::from_secs(if self.library { 30 } else { 4 })
+            })
         {
             return;
         }
         self.space.loading = true;
+        // Si cambian los archivos mientras se lee, space_stale deja pendiente otra pasada.
+        self.space.read = Some(Instant::now());
         let directory = self.state.directory.clone();
+        let library = self.library;
         let work = cx.background_spawn(async move {
+            if library {
+                return (clip_space::usage(&directory), Vec::new());
+            }
             let mut games: Vec<String> = std::fs::read_dir(&directory)
                 .into_iter()
                 .flatten()
@@ -74,7 +79,6 @@ impl Studio {
             let (usage, games) = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.space.loading = false;
-                this.space.read = Some(Instant::now());
                 if this.space.usage.as_ref() != Some(&usage) || this.space.games != games {
                     this.space.usage = Some(usage);
                     this.space.games = games;
@@ -156,12 +160,12 @@ impl Studio {
                         .bg(th.ink(0.06))
                         .child(self.space_bar(th, usage, 2., 1.)),
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.open_space(cx))),
+                .on_click(
+                    cx.listener(|this, _, _, _| {
+                        this.controller.open_main(crate::link::Page::Space)
+                    }),
+                ),
         )
-    }
-
-    fn open_space(&mut self, cx: &mut Context<Self>) {
-        self.open_section(SECTION, cx);
     }
 
     /// Abre Ajustes y baja hasta una tarjeta cuando la página ya está medida.

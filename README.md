@@ -47,6 +47,8 @@ En **Clips** eliges:
 
 Cut codifica por hardware con tu GPU. Si no lo consigue, usa el codificador de Windows por CPU, limitado a 1080p, 30 FPS y 20 Mb/s. La interfaz y el MP4 muestran siempre el perfil real.
 
+En **Clips → Video y audio → Fotogramas** puedes ver cuántas imágenes nuevas recibe Cut por segundo durante la captura. Si eliges 90 FPS y la fuente entrega 60 imágenes nuevas por segundo, el archivo puede marcar 90 FPS porque Cut repite fotogramas.
+
 ### Cuánta memoria usa
 
 El historial guarda el video ya comprimido, nunca imágenes sin comprimir. Lo que ocupa depende del bitrate y la duración. Con HEVC o AV1 ocupa cerca de la mitad:
@@ -156,6 +158,6 @@ Necesitas Rust estable con la toolchain MSVC y el SDK de Windows (Visual Studio 
 - **Audio:** WASAPI, con [loopback por proceso](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) cuando se puede abrir y [loopback del sistema](https://learn.microsoft.com/en-us/windows/win32/coreaudio/loopback-recording) como respaldo.
 - **Procesos:** un proceso de fondo sin interfaz captura, escucha los atajos y vive en la bandeja. La ventana principal, la Biblioteca y el indicador de grabación son procesos aparte que solo existen mientras están abiertos.
 - **Replay:** video y AAC comprimidos dentro de una ventana móvil, en memoria o en archivos temporales en el disco según el ajuste.
-- **Biblioteca:** las miniaturas, el reproductor y las exportaciones trabajan en un proceso auxiliar que se cierra al terminar. Las miniaturas se guardan en disco para no volver a decodificarlas.
+- **Biblioteca:** el reproductor decodifica el video en la ventana donde lo abres. Cut guarda las miniaturas en disco y usa procesos auxiliares para generar las que faltan, mostrar vistas previas al pasar el mouse y exportar recortes.
 
 Los límites de compatibilidad vienen de las APIs de Microsoft para [capturar ventanas](https://learn.microsoft.com/en-us/windows/win32/api/windows.graphics.capture.interop/nf-windows-graphics-capture-interop-igraphicscaptureiteminterop-createforwindow) y [controlar el cursor](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscapturesession.iscursorcaptureenabled). La interfaz necesita además DirectWrite de Windows 10 Creators Update o posterior.

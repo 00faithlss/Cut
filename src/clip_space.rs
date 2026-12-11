@@ -84,7 +84,7 @@ impl Marks {
     }
 
     fn favorite(&self, path: &Path) -> bool {
-        self.favorites.contains(&key(path))
+        !self.favorites.is_empty() && self.favorites.contains(&key(path))
     }
 
     /// Solo los clips de Cut cuentan para el límite: en la carpeta puede haber otros
@@ -102,7 +102,11 @@ impl Marks {
 
     fn cut(&self, path: &Path) -> bool {
         let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        library::describe(&stem).1 || self.cuts.contains(&key(path))
+        library::describe(&stem).1 || self.renamed_cut(path)
+    }
+
+    fn renamed_cut(&self, path: &Path) -> bool {
+        !self.cuts.is_empty() && self.cuts.contains(&key(path))
     }
 
     fn rename(&mut self, from: &Path, to: &Path) {
@@ -146,9 +150,10 @@ pub fn favorites<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> HashSet<PathBu
     paths.filter(|path| marks.favorite(path)).cloned().collect()
 }
 
-/// Si el clip es un recorte, aunque se haya renombrado.
-pub fn is_cut(path: &Path) -> bool {
-    marks().unwrap_or_default().cut(path)
+/// Una sola lectura de las marcas para todo el listado.
+pub fn renamed_cuts() -> impl Fn(&Path) -> bool {
+    let marks = marks().unwrap_or_default();
+    move |path| marks.renamed_cut(path)
 }
 
 pub fn set_favorite(path: &Path, on: bool) -> std::io::Result<()> {
@@ -233,7 +238,7 @@ impl Usage {
 }
 
 pub fn usage(directory: &Path) -> Usage {
-    let marks = marks().unwrap_or_default();
+    let marks = Marks::load().unwrap_or_default();
     let mut usage = Usage {
         free: free_space(directory),
         ..Usage::default()
@@ -301,7 +306,9 @@ fn excess(mut files: Vec<ClipFile>, marks: &Marks, limit: u64, keep: &Path) -> V
 /// Aplica el límite después de guardar un clip. Devuelve cuántos fueron a la papelera.
 pub fn enforce(directory: &Path, limit_gb: u32, saved: &Path) -> crate::replay::Result<usize> {
     // Sin poder leer los favoritos no se borra nada.
-    let marks = marks()?;
+    // Los favoritos se editan en el proceso de la Biblioteca. La copia en
+    // memoria de la bandeja puede ser anterior al último cambio.
+    let marks = Marks::load()?;
     let paths = excess(
         library::clip_files(directory),
         &marks,

@@ -5,15 +5,24 @@ use std::{
     collections::HashMap,
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
-    sync::{Arc, mpsc::Sender},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    sync::{
+        Arc,
+        mpsc::{self, Sender},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use windows::{
     Win32::{
-        Foundation::{FILETIME, HWND, SYSTEMTIME},
+        Foundation::{FILETIME, HANDLE, HWND, SYSTEMTIME, WAIT_TIMEOUT},
+        Storage::FileSystem::{
+            FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
+            FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FindCloseChangeNotification,
+            FindFirstChangeNotificationW, FindNextChangeNotification,
+        },
         System::{
             SystemInformation::GetLocalTime,
+            Threading::WaitForSingleObject,
             Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
         },
         UI::Shell::{
@@ -161,74 +170,154 @@ pub fn describe(stem: &str) -> (String, bool) {
     (if game.is_empty() { "Clip".into() } else { game }, cut)
 }
 
-/// Lo que ya se leyó en una pasada anterior, para no abrir otra vez los mismos MP4.
-pub type Known = HashMap<PathBuf, Arc<Entry>>;
+pub const RECENT: usize = 3;
 
-/// Lee la carpeta en otro hilo. Envía la lista parcial cada pocos clips nuevos y la
-/// completa al final (marcada con `true`), de más reciente a más antiguo.
-pub fn scan(directory: PathBuf, known: Known, tx: Sender<(Vec<Arc<Entry>>, bool)>) {
+pub enum Scan {
+    Unchanged,
+    Preview(Vec<Arc<Entry>>),
+    Complete(Vec<Arc<Entry>>),
+}
+
+struct Watch(HANDLE);
+
+impl Watch {
+    fn new(directory: &Path) -> Option<Self> {
+        let flags = FILE_NOTIFY_CHANGE_FILE_NAME
+            | FILE_NOTIFY_CHANGE_DIR_NAME
+            | FILE_NOTIFY_CHANGE_LAST_WRITE
+            | FILE_NOTIFY_CHANGE_SIZE;
+        unsafe { FindFirstChangeNotificationW(&HSTRING::from(directory.as_os_str()), true, flags) }
+            .ok()
+            .map(Self)
+    }
+
+    fn quiet(&self) -> bool {
+        unsafe { WaitForSingleObject(self.0, 0) == WAIT_TIMEOUT }
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = FindCloseChangeNotification(self.0);
+        }
+    }
+}
+
+/// Solo recibe consultas mientras se muestran clips. Windows avisa de cambios
+/// en las subcarpetas y se hace una pasada de respaldo por si se perdió un aviso.
+pub fn scanner(recent: bool, tx: Sender<Scan>) -> Sender<(PathBuf, bool)> {
+    let (ask, requests) = mpsc::channel::<(PathBuf, bool)>();
     std::thread::spawn(move || {
-        let Ok(_com) = crate::com::Mta::enter() else {
-            return;
-        };
-        let mut files = clip_files(&directory);
-        files.sort_by(|a, b| {
-            b.modified
-                .cmp(&a.modified)
-                .then_with(|| a.path.cmp(&b.path))
-        });
-        let mut list = Vec::with_capacity(files.len());
-        let mut fresh = 0;
-        for file in files {
-            if let Some(entry) = known
-                .get(&file.path)
-                .filter(|e| e.modified == file.modified && e.bytes == file.bytes)
-            {
-                list.push(entry.clone());
+        let _com = crate::com::Mta::enter();
+        let mut root = PathBuf::new();
+        let mut watch = None;
+        let mut signature = None;
+        let mut checked = Instant::now();
+        let mut settling = false;
+        let mut known = HashMap::<PathBuf, Arc<Entry>>::new();
+        for (directory, force) in requests {
+            if root != directory || checked.elapsed() >= Duration::from_secs(30) {
+                if root != directory {
+                    root.clone_from(&directory);
+                    signature = None;
+                    known.clear();
+                }
+                watch = Watch::new(&directory);
+            } else if let Some(w) = &watch {
+                if w.quiet() {
+                    if !force && !settling {
+                        if tx.send(Scan::Unchanged).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                } else if unsafe { FindNextChangeNotification(w.0) }.is_err() {
+                    watch = None;
+                }
+            } else {
+                watch = Watch::new(&directory);
+            }
+            checked = Instant::now();
+            let mut files = clip_files(&directory);
+            let count = files.len();
+            files.retain(|file| !file.settling());
+            settling = files.len() != count;
+            files.sort_unstable_by(|a, b| {
+                b.modified
+                    .cmp(&a.modified)
+                    .then_with(|| a.path.cmp(&b.path))
+            });
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            files.hash(&mut hash);
+            let next = hash.finish();
+            if !force && signature == Some(next) {
+                if tx.send(Scan::Unchanged).is_err() {
+                    return;
+                }
                 continue;
             }
-            // Un clip que todavía se está escribiendo se lee en la próxima pasada.
-            if file.settling() {
-                continue;
+            let first = signature.replace(next).is_none();
+            let limit = if recent { RECENT } else { files.len() };
+            let mut list = Vec::with_capacity(limit);
+            let renamed_cut = crate::clip_space::renamed_cuts();
+            for file in files {
+                if list.len() == limit {
+                    break;
+                }
+                if let Some(entry) = known
+                    .remove(&file.path)
+                    .filter(|e| e.modified == file.modified && e.bytes == file.bytes)
+                {
+                    list.push(entry);
+                    continue;
+                }
+                let ClipFile {
+                    path,
+                    modified,
+                    bytes,
+                } = file;
+                let Ok(clip) = std::path::absolute(&path)
+                    .map_err(Into::into)
+                    .and_then(|absolute| Clip::for_library(&absolute))
+                else {
+                    continue;
+                };
+                let stem = clip.stem();
+                let (named, cut) = describe(&stem);
+                let cut = cut || renamed_cut(&path);
+                let game = folder_game(&directory, &path).unwrap_or(named);
+                let file = clip.file_name();
+                list.push(Arc::new(Entry {
+                    search: format!("{game} {file}").to_lowercase(),
+                    file,
+                    path,
+                    game,
+                    cut,
+                    modified,
+                    when: Local::of(modified),
+                    bytes,
+                    clip: Arc::new(clip),
+                }));
+                // Una primera pantalla rápida. Reenviar todo cada ocho archivos
+                // multiplicaba el trabajo en las bibliotecas grandes.
+                if first && list.len() == 8 && tx.send(Scan::Preview(list.clone())).is_err() {
+                    return;
+                }
             }
-            let ClipFile {
-                path,
-                modified,
-                bytes,
-            } = file;
-            let Ok(clip) = std::path::absolute(&path)
-                .map_err(Into::into)
-                .and_then(|absolute| Clip::open(&absolute))
-                .map(Clip::summary)
-            else {
-                continue;
-            };
-            let stem = clip.stem();
-            let (named, _) = describe(&stem);
-            let cut = crate::clip_space::is_cut(&path);
-            let game = folder_game(&directory, &path).unwrap_or(named);
-            let file = clip.file_name();
-            list.push(Arc::new(Entry {
-                search: format!("{game} {file}").to_lowercase(),
-                file,
-                path,
-                game,
-                cut,
-                modified,
-                when: Local::of(modified),
-                bytes,
-                clip: Arc::new(clip),
-            }));
-            fresh += 1;
-            if fresh % 8 == 0 && tx.send((list.clone(), false)).is_err() {
+            known.clear();
+            known.extend(list.iter().map(|e| (e.path.clone(), e.clone())));
+            if tx.send(Scan::Complete(list)).is_err() {
                 return;
             }
         }
-        let _ = tx.send((list, true));
     });
+    ask
 }
 
 /// Un MP4 de la carpeta de clips, con la fecha y el tamaño que da el directorio.
+#[derive(Hash)]
 pub struct ClipFile {
     pub path: PathBuf,
     pub modified: SystemTime,
@@ -290,23 +379,6 @@ fn folder_game(root: &Path, path: &Path) -> Option<String> {
     }
     let name = parent.file_name()?.to_str()?.trim();
     (!name.is_empty()).then(|| name.to_owned())
-}
-
-/// Firma barata de la carpeta: cambia cuando aparece, desaparece o cambia un clip.
-/// Deja fuera los clips que todavía se escriben, igual que `scan`: si no, la firma
-/// del clip nuevo quedaría guardada antes de poder leerlo y la Biblioteca no lo
-/// mostraría hasta otro cambio en la carpeta.
-pub fn signature(directory: &Path) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    let mut names: Vec<_> = clip_files(directory)
-        .into_iter()
-        .filter(|file| !file.settling())
-        .map(|file| (file.path, file.modified, file.bytes))
-        .collect();
-    names.sort();
-    names.hash(&mut hasher);
-    hasher.finish()
 }
 
 fn wide_list(paths: &[PathBuf]) -> Vec<u16> {

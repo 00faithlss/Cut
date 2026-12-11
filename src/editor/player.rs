@@ -129,10 +129,10 @@ fn work<T>(inbox: &Latest<T>, mut each: impl FnMut(&mut Option<Artist>, T)) {
     }
 }
 
-fn paint_with(painter: &mut Option<Artist>, shot: &Shot) -> Result<Image> {
+fn paint_with(painter: &mut Option<Artist>, shot: &Shot, helper: bool) -> Result<Image> {
     let result = match painter {
         Some(artist) => artist.paint(shot),
-        None => painter.insert(Artist::new()?).paint(shot),
+        None => painter.insert(Artist::new(helper)?).paint(shot),
     };
     // Un auxiliar que falló puede no volver a responder: el próximo pedido abre otro.
     if result.is_err() {
@@ -141,15 +141,16 @@ fn paint_with(painter: &mut Option<Artist>, shot: &Shot) -> Result<Image> {
     result
 }
 
-/// Quien dibuja: este proceso en el Editor, uno auxiliar en la aplicación principal.
+/// El reproductor y el Editor dibujan aquí. Para miniaturas y vistas
+/// al pasar el mouse se puede liberar todo el proceso auxiliar en reposo.
 enum Artist {
     Here(Box<Painter>),
     Helper(helper::Helper),
 }
 
 impl Artist {
-    fn new() -> Result<Self> {
-        Ok(if helper::enabled() {
+    fn new(helper: bool) -> Result<Self> {
+        Ok(if helper {
             Self::Helper(helper::Helper::start()?)
         } else {
             Self::Here(Box::new(Painter::new()?))
@@ -255,11 +256,21 @@ pub struct Screen(Arc<Latest<Shot>>);
 
 impl Screen {
     pub fn new(ready: impl Fn(Shot, Result<Image>) + Send + 'static) -> Self {
+        Self::start(helper::enabled(), ready)
+    }
+
+    /// El reproductor ya vive en un proceso de ventana. Mantener aquí su
+    /// decodificador evita pasar 8 MB por la tubería por cada imagen a 1080p.
+    pub fn playback(ready: impl Fn(Shot, Result<Image>) + Send + 'static) -> Self {
+        Self::start(false, ready)
+    }
+
+    fn start(helper: bool, ready: impl Fn(Shot, Result<Image>) + Send + 'static) -> Self {
         let latest = Latest::<Shot>::new();
         let inbox = latest.clone();
         std::thread::spawn(move || {
             work(&inbox, |painter, shot| {
-                let image = paint_with(painter, &shot);
+                let image = paint_with(painter, &shot, helper);
                 ready(shot, image);
             });
         });
@@ -303,7 +314,7 @@ impl Thumbs {
                     // el proceso auxiliar.
                     let image = match keep.then(|| cache::load(&shot)).flatten() {
                         Some(image) => Ok(image),
-                        None => paint_with(painter, &shot).inspect(|image| {
+                        None => paint_with(painter, &shot, helper::enabled()).inspect(|image| {
                             if keep {
                                 cache::store(&shot, image);
                             }
@@ -550,6 +561,13 @@ mod cache {
         let mut reader = png::Decoder::new(std::io::BufReader::new(fs::File::open(path).ok()?))
             .read_info()
             .ok()?;
+        let info = reader.info();
+        if (info.width, info.height) != shot.size
+            || info.color_type != png::ColorType::Rgba
+            || info.bit_depth != png::BitDepth::Eight
+        {
+            return None;
+        }
         let mut data = vec![0; reader.output_buffer_size()?];
         let info = reader.next_frame(&mut data).ok()?;
         if info.color_type != png::ColorType::Rgba || (info.width, info.height) != shot.size {
@@ -571,7 +589,7 @@ mod cache {
         {
             return;
         }
-        let temporary = path.with_extension("tmp");
+        let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
         let written = fs::File::create(&temporary).ok().and_then(|out| {
             let mut encoder = png::Encoder::new(BufWriter::new(out), image.width, image.height);
             encoder.set_color(png::ColorType::Rgba);
@@ -581,7 +599,12 @@ mod cache {
             writer.finish().ok()
         });
         if written.is_some() && fs::rename(&temporary, &path).is_ok() {
-            prune();
+            // Amortizar el recorrido de la caché cuando llegan muchas imágenes juntas.
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static WRITES: AtomicUsize = AtomicUsize::new(0);
+            if WRITES.fetch_add(1, Ordering::Relaxed).is_multiple_of(32) {
+                prune();
+            }
         } else {
             let _ = fs::remove_file(&temporary);
         }
@@ -594,6 +617,7 @@ mod cache {
         };
         let mut files: Vec<_> = entries
             .flatten()
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "png"))
             .filter_map(|entry| {
                 let modified = entry.metadata().ok()?.modified().ok()?;
                 Some((modified, entry.path()))

@@ -189,6 +189,7 @@ pub struct Replay {
     clock: Arc<audio::Clock>,
     data: Arc<Mutex<Buffer>>,
     audio: audio::Tracks,
+    meters: Arc<AtomicBool>,
     notices: audio::Notices,
     settings: audio::SharedSettings,
     worker: Option<JoinHandle<()>>,
@@ -279,15 +280,18 @@ impl Replay {
         profile.fps = effective.fps;
         profile.bitrate = effective.bitrate / 1_000_000;
         profile.codec = codec;
+        let meters = Arc::new(AtomicBool::new(false));
         let audio_start = thread::Builder::new().name("cut-audio".into()).spawn({
+            let meters = Arc::clone(&meters);
             let stop = Arc::clone(&stop);
             let clock = Arc::clone(&clock);
             let history = Arc::clone(&history);
             let notices = Arc::clone(&notices);
             let settings = Arc::clone(&settings);
             move || {
-                if let Err(error) = audio::run(&stop, &clock, retain, &settings, &history, &notices)
-                {
+                if let Err(error) = audio::run(
+                    &stop, &meters, &clock, retain, &settings, &history, &notices,
+                ) {
                     notices
                         .lock()
                         .unwrap()
@@ -311,6 +315,7 @@ impl Replay {
             clock,
             data,
             audio: history,
+            meters,
             notices,
             settings,
             worker: Some(worker),
@@ -322,6 +327,10 @@ impl Replay {
         self.notices.lock().unwrap().clone()
     }
 
+    pub fn set_meters(&self, visible: bool) {
+        self.meters.store(visible, Ordering::Relaxed);
+    }
+
     pub fn levels(&self) -> std::collections::HashMap<String, f64> {
         self.audio
             .lock()
@@ -331,8 +340,9 @@ impl Replay {
             .collect()
     }
 
-    pub fn buffer_bytes(&self) -> usize {
-        self.data.lock().unwrap().bytes()
+    pub fn metrics(&self) -> (usize, Option<u32>) {
+        let data = self.data.lock().unwrap();
+        (data.bytes(), data.fresh_fps)
     }
 
     pub fn status(&self) -> (u64, Option<String>) {
@@ -359,7 +369,8 @@ impl Replay {
         let (_, latest) = data.timestamps().ok_or("El replay está vacío.")?;
         check_freshness(latest, self.clock.now()?)?;
         let parameters = data.parameters.clone();
-        let samples = data.last_frames(last).cloned().collect();
+        let samples: Vec<_> = data.last_frames(last).cloned().collect();
+        let origin = samples[0].timestamp;
         drop(data);
         Ok(Snapshot {
             folder: folder.clone(),
@@ -375,12 +386,14 @@ impl Replay {
                 let settings = self.settings.lock().unwrap();
                 let history = self.audio.lock().unwrap();
                 match settings.clip_audio {
-                    audio::ClipAudio::Mixed => mp4::Audio::Mixed(history.get("mix").cloned()),
+                    audio::ClipAudio::Mixed => {
+                        mp4::Audio::Mixed(history.get("mix").map(|t| t.since(origin)))
+                    }
                     audio::ClipAudio::Separate => mp4::Audio::Separate(
                         history
                             .iter()
                             .filter(|(id, _)| settings.gain(id).include)
-                            .map(|(id, track)| (id.clone(), track.clone()))
+                            .map(|(id, track)| (id.clone(), track.since(origin)))
                             .collect(),
                     ),
                 }
@@ -490,14 +503,16 @@ impl Snapshot {
                 .saturating_duration_since(std::time::Instant::now()),
         );
         let live = self.audio_history.lock().unwrap();
+        let origin = self.samples[0].timestamp;
+        let end = self.samples.last().unwrap().timestamp
+            + Duration::from_nanos(1_000_000_000 / u64::from(self.video.fps));
         let extend = |id: &str, track: &mut audio::History| {
             if let Some(current) = live.get(id) {
                 let last = track.packets.back().map(|packet| packet.timestamp);
                 track.packets.extend(
                     current
-                        .packets
-                        .iter()
-                        .filter(|packet| last.is_none_or(|last| packet.timestamp > last))
+                        .pending(origin, last)
+                        .take_while(|packet| packet.timestamp < end)
                         .cloned(),
                 );
             }
@@ -507,7 +522,7 @@ impl Snapshot {
                 if let Some(track) = mix {
                     extend("mix", track);
                 } else {
-                    *mix = live.get("mix").cloned();
+                    *mix = live.get("mix").map(|t| t.since(origin));
                 }
             }
             mp4::Audio::Separate(tracks) => {
@@ -565,7 +580,7 @@ fn record(
                 }
                 Ok(())
             })?;
-        let result = record_frames(request, stop, tx, clock, ready);
+        let result = record_frames(request, stop, tx, clock, ready, data);
         history
             .join()
             .map_err(|_| "Se interrumpió el historial de video.")??;
@@ -579,6 +594,7 @@ fn record_frames(
     tx: mpsc::SyncSender<(EncodedSample, Option<Parameters>)>,
     clock: &audio::Clock,
     ready: mpsc::SyncSender<(VideoConfig, Codec, bool)>,
+    data: &Mutex<Buffer>,
 ) -> Result<()> {
     let RecordingRequest {
         target,
@@ -655,7 +671,7 @@ fn record_frames(
     let capacity = if software { 1 } else { 8 };
     let mut stats = CaptureStats::new(config.fps);
     while !stop.load(Ordering::Relaxed) {
-        stats.report();
+        stats.report(data);
         encoder
             .poll(&mut packets)
             .map_err(|error| format!("Salida del codificador {}: {error}", codec.name()))?;
@@ -685,7 +701,7 @@ fn record_frames(
                 timer.wait(Duration::from_millis(1));
                 continue;
             };
-            let source = match &mut cursor {
+            let mut grab = || match &mut cursor {
                 Some((bgra, target, cursor)) => {
                     // Conserva el cursor como capa independiente durante la captura del monitor.
                     capture.with_frame(clock, Some(cursor), |frame, cursor| {
@@ -702,20 +718,36 @@ fn record_frames(
                             nv12.stretch(frame, &input.texture, input.index)?;
                         }
                         Ok(())
-                    })?
+                    })
                 }
                 None => capture.with_frame(clock, None, |frame, _| {
                     Ok(nv12.stretch(frame, &input.texture, input.index)?)
-                })?,
+                }),
             };
+            let mut source = grab()?;
+            // A 90/120 FPS el juego puede presentar justo después de nuestra consulta.
+            // Dale una segunda oportunidad solo si queda margen, sin mover el reloj
+            // del clip ni sondear continuamente mientras la pantalla está quieta.
+            if !source
+                && config.fps > 60
+                && last_frame.is_some()
+                && clock.now()? < next + interval / 4
+            {
+                timer.wait(interval / 6);
+                source = grab()?;
+            }
             if source || last_frame.is_some() {
                 if let Some(previous) = last_frame.as_ref().filter(|_| !source) {
                     encoder.repeat(previous, &input);
                 }
                 let behind = now.saturating_sub(next);
-                if behind >= interval {
-                    stats.late += (behind.as_nanos() / interval.as_nanos()) as u64;
+                if next.is_zero() {
+                    // No contar el arranque del dispositivo como fotogramas perdidos.
                     next = now;
+                } else if behind >= interval {
+                    let missed = behind.as_nanos() / interval.as_nanos();
+                    stats.late += missed as u64;
+                    next += Duration::from_nanos((missed * interval.as_nanos()) as u64);
                 }
                 // Retiene la muestra para que el pool no recicle la imagen que se repite.
                 if source {
@@ -724,13 +756,21 @@ fn record_frames(
                 } else {
                     stats.repeated += 1;
                 }
-                prepared.push_back((input, next));
+                if prepared.is_empty() && encoder.accepts_input() {
+                    encoder.submit(&input, next).map_err(|error| {
+                        format!("Entrada del codificador {}: {error}", codec.name())
+                    })?;
+                } else {
+                    prepared.push_back((input, next));
+                }
                 next += interval;
             }
         }
         let until_frame = next.saturating_sub(clock.now()?);
-        timer.wait(if until_frame.is_zero() || !prepared.is_empty() {
+        timer.wait(if until_frame.is_zero() {
             Duration::from_millis(1)
+        } else if !prepared.is_empty() {
+            until_frame.min(Duration::from_millis(1))
         } else {
             until_frame
         });
@@ -745,6 +785,8 @@ fn record_frames(
 struct CaptureStats {
     fps: u32,
     since: std::time::Instant,
+    sampled: std::time::Instant,
+    previous: u64,
     fresh: u64,
     repeated: u64,
     late: u64,
@@ -758,6 +800,8 @@ impl CaptureStats {
         Self {
             fps,
             since: std::time::Instant::now(),
+            sampled: std::time::Instant::now(),
+            previous: 0,
             fresh: 0,
             repeated: 0,
             late: 0,
@@ -765,7 +809,17 @@ impl CaptureStats {
         }
     }
 
-    fn report(&mut self) {
+    fn report(&mut self, data: &Mutex<Buffer>) {
+        let sample = self.sampled.elapsed();
+        if sample >= Duration::from_secs(2) {
+            let rate = (self.fresh - self.previous) as f64 / sample.as_secs_f64();
+            // La lectura de la interfaz nunca debe detener la captura.
+            if let Ok(mut buffer) = data.try_lock() {
+                buffer.fresh_fps = Some((rate.round() as u32).min(self.fps));
+                self.sampled = std::time::Instant::now();
+                self.previous = self.fresh;
+            }
+        }
         let elapsed = self.since.elapsed();
         if elapsed < Self::PERIOD {
             return;
@@ -1198,7 +1252,7 @@ mod tests {
             (1080, 30, 20)
         );
         espera_frames(&capture, 4)?;
-        assert!(capture.buffer_bytes() > 0);
+        assert!(capture.metrics().0 > 0);
         let snapshot = capture.snapshot(None)?;
         assert_eq!(
             (
@@ -1303,7 +1357,7 @@ mod tests {
                 reader.duration(),
                 end,
                 start,
-                capture.buffer_bytes()
+                capture.metrics().0
             );
         }
         Ok(())

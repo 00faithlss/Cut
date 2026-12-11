@@ -116,7 +116,7 @@ impl Default for Settings {
 
 impl Settings {
     pub fn gain(&self, id: &str) -> Gain {
-        self.tracks.get(id).copied().unwrap_or(Gain {
+        self.tracks.get(id).copied().unwrap_or_else(|| Gain {
             // El loopback del sistema no puede respetar exclusiones por aplicación.
             // Exige elegir esta pista antes de volver a incluir esas aplicaciones.
             include: !id.starts_with(OUTPUT_AUDIO_PREFIX)
@@ -558,6 +558,30 @@ pub struct History {
     pub level: f64,
 }
 
+impl History {
+    /// El mezclador entrega bloques AAC en orden de tiempo. Busca el primer
+    /// bloque pendiente sin recorrer los minutos anteriores bajo el candado.
+    pub fn pending(
+        &self,
+        origin: Duration,
+        last: Option<Duration>,
+    ) -> impl Iterator<Item = &Arc<EncodedAudio>> {
+        let start = self.packets.partition_point(|packet| {
+            packet.timestamp < origin || last.is_some_and(|t| packet.timestamp <= t)
+        });
+        self.packets.range(start..)
+    }
+
+    pub fn since(&self, origin: Duration) -> Self {
+        Self {
+            name: self.name.clone(),
+            channels: self.channels,
+            level: self.level,
+            packets: self.pending(origin, None).cloned().collect(),
+        }
+    }
+}
+
 pub type Tracks = Arc<Mutex<HashMap<String, History>>>;
 pub type Notices = Arc<Mutex<HashMap<String, String>>>;
 
@@ -789,7 +813,8 @@ impl Input {
             );
             self.pcm.clear();
             // Keep closed-gate voice out of the noise suppressor's delayed samples too.
-            if gate && self.microphone.is_some() && !crate::hotkey::talk_open() {
+            let muted = gate && self.microphone.is_some() && !crate::hotkey::talk_open();
+            if muted {
                 self.staging[..frames as usize * input_width].fill(0);
             }
             let input = &self.staging[..frames as usize * input_width];
@@ -799,7 +824,8 @@ impl Input {
                     self.input_channels,
                     packet_time,
                     gain,
-                    suppress,
+                    // Con la tecla suelta se conserva el reloj, sin filtrar silencio.
+                    suppress && !muted,
                     &mut self.pcm,
                 ) else {
                     continue;
@@ -818,7 +844,7 @@ impl Input {
                 }
                 packet_time
             };
-            if gate && self.microphone.is_some() && !crate::hotkey::talk_open() {
+            if muted || (gate && self.microphone.is_some() && !crate::hotkey::talk_open()) {
                 self.pcm.fill(0);
             }
             output(start, &self.pcm, self.channels);
@@ -881,6 +907,7 @@ impl Group {
 
 pub fn run(
     stop: &AtomicBool,
+    meters: &AtomicBool,
     clock: &Clock,
     retain: Duration,
     settings: &SharedSettings,
@@ -912,11 +939,13 @@ pub fn run(
             history.lock().unwrap().remove("mic");
             notices.lock().unwrap().remove("mic");
         }
-        let exclusions_changed = preferences
-            .tracks
-            .keys()
-            .chain(previous.tracks.keys())
-            .any(|id| preferences.gain(id).include != previous.gain(id).include);
+        let changed = !Arc::ptr_eq(&preferences, &previous);
+        let exclusions_changed = changed
+            && preferences
+                .tracks
+                .keys()
+                .chain(previous.tracks.keys())
+                .any(|id| preferences.gain(id).include != previous.gain(id).include);
         let discovery = Instant::now() >= discover_at || exclusions_changed;
         let mut newly_blocked = HashSet::new();
         if discovery {
@@ -982,7 +1011,7 @@ pub fn run(
         }
         let default_covered = mode == AudioMode::System
             && default_output_covered(output_device.as_deref(), &sources, &preferences);
-        let reconcile = discovery || !Arc::ptr_eq(&preferences, &previous);
+        let reconcile = discovery || changed;
         if reconcile {
             pending.retain(|pid, _| {
                 sources
@@ -1027,6 +1056,8 @@ pub fn run(
             mix = Mix::combined()?;
             history.lock().unwrap().remove("mix");
         }
+        let separate = preferences.clip_audio == ClipAudio::Separate;
+        let per_track = separate || meters.load(Ordering::Relaxed);
         for app in &sources {
             let Source { id, label } = &app.source;
             let gain = preferences.gain(id);
@@ -1158,7 +1189,9 @@ pub fn run(
                     gain.volume,
                     preferences.noise_suppression,
                     |time, data, channels| {
-                        group.mix.add(time, data, channels);
+                        if per_track {
+                            group.mix.add(time, data, channels);
+                        }
                         mix.add(time, data, channels);
                         if !mixed_sources.contains(id) {
                             mixed_sources.insert(id.clone());
@@ -1187,9 +1220,12 @@ pub fn run(
             }
             // Con "Mezcla" solo se guarda la pista combinada: cada fuente aporta su
             // nivel al medidor sin gastar un codificador AAC propio.
-            group
-                .mix
-                .set_encoding(preferences.clip_audio == ClipAudio::Separate);
+            group.mix.set_encoding(separate);
+            if !per_track {
+                group.mix.discard_pending();
+                group.output.level = 0.;
+                continue;
+            }
             group.mix.render(clock.now()?, &mut group.output)?;
             let mut all = history.lock().unwrap();
             let track = all

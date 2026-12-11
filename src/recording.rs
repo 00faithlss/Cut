@@ -158,7 +158,7 @@ fn write(
             at,
             start(&frame).saturating_sub(at),
             previous.is_keyframe,
-            video.parameters.sample(&previous.bytes()?)?,
+            previous.sample(&video.parameters)?,
         )?;
         bytes += previous.len() as u64;
         previous = frame;
@@ -194,7 +194,7 @@ fn write(
         at,
         mp4::ticks(length, mp4::VIDEO_CLOCK).saturating_sub(at),
         previous.is_keyframe,
-        video.parameters.sample(&previous.bytes()?)?,
+        previous.sample(&video.parameters)?,
     )?;
     // El audio del último instante todavía pasa por la mezcla.
     thread::sleep(Duration::from_millis(400));
@@ -271,12 +271,7 @@ impl Sound {
                     .iter()
                     .find(|t| t.id == *id && t.channels == track.channels)
                     .and_then(|t| t.last);
-                let packets: Vec<_> = track
-                    .packets
-                    .iter()
-                    .filter(|p| p.timestamp >= self.origin && last.is_none_or(|l| p.timestamp > l))
-                    .cloned()
-                    .collect();
+                let packets: Vec<_> = track.pending(self.origin, last).cloned().collect();
                 if !packets.is_empty() {
                     batches.push((id.clone(), track.name.clone(), track.channels, packets));
                 }

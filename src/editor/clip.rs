@@ -159,6 +159,18 @@ pub fn visible_size(media: &IMFMediaType) -> Option<(u32, u32)> {
 }
 
 impl Clip {
+    /// Inicio de la muestra visible. Sin un índice en orden de presentación
+    /// se deja la selección de la imagen al decodificador.
+    pub fn frame_time(&self, time: f64) -> f64 {
+        let Some(index) = &self.index else {
+            return time;
+        };
+        let end = index
+            .samples
+            .partition_point(|frame| frame.time <= time + 1e-4);
+        index.samples[..end].last().map_or(time, |frame| frame.time)
+    }
+
     pub fn open_audio(path: &Path) -> Result<Self> {
         let reader = open_reader(path, None)?;
         let found = match parse(path) {
@@ -205,16 +217,20 @@ impl Clip {
         })
     }
 
-    /// Solo los datos que se muestran, sin la posición de cada fotograma y paquete: en un
-    /// clip de dos minutos ocupa cerca de un mega, y la Biblioteca los tiene todos.
-    pub fn summary(mut self) -> Self {
-        self.index = None;
-        for track in &mut self.tracks {
+    /// Para listar clips de Cut basta la cabecera. El reproductor y el Editor
+    /// abren el índice completo solo después de elegir un clip.
+    pub fn for_library(path: &Path) -> Result<Self> {
+        if let Some(clip) = cut_summary(path) {
+            return Ok(clip);
+        }
+        let mut clip = Self::open(path)?;
+        clip.index = None;
+        for track in &mut clip.tracks {
             if let Source::Aac { samples, .. } = &mut track.source {
                 *samples = Arc::default();
             }
         }
-        self
+        Ok(clip)
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -257,11 +273,6 @@ impl Clip {
         if !(dur.is_finite() && dur > 0.) {
             return Err("No se pudo leer la duración del video.".into());
         }
-        // 119.97 measured frames per second were recorded at 120.
-        let fps = [24., 25., 30., 50., 60., 90., 120., 144., 240.]
-            .into_iter()
-            .find(|known: &f64| (known - fps).abs() / known < 0.02)
-            .unwrap_or_else(|| fps.round().max(1.));
         let tracks = match &parsed {
             // Media Foundation lists the streams in another order, so the names only
             // match when the packets come from the same table they do.
@@ -274,7 +285,7 @@ impl Clip {
             recorded: Recorded {
                 w,
                 h,
-                fps: fps as u32,
+                fps: nominal_fps(fps),
                 mbps: (bits / 1e6).round().max(1.),
                 codec: unsafe { media.GetGUID(&MF_MT_SUBTYPE) }.map_or(Codec::H264, |kind| {
                     if [MFVideoFormat_HEVC, MFVideoFormat_HEVC_ES].contains(&kind) {
@@ -395,6 +406,80 @@ fn lanes(found: Vec<Found>) -> Vec<AudioTrack> {
     list
 }
 
+fn nominal_fps(fps: f64) -> u32 {
+    // Por ejemplo, 119,97 imágenes por segundo corresponden a 120 FPS.
+    [24., 25., 30., 50., 60., 90., 120., 144., 240.]
+        .into_iter()
+        .find(|known: &f64| (known - fps).abs() / known < 0.02)
+        .unwrap_or_else(|| fps.round().max(1.)) as u32
+}
+
+/// Reconoce el formato que escribe Mux. Para otras variantes de MP4 se usa
+/// la lectura general con Media Foundation.
+fn cut_summary(path: &Path) -> Option<Clip> {
+    let file = File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    let movie = ::mp4::Mp4Reader::read_header(BufReader::new(file), size).ok()?;
+    let [isom, iso2, format, mp41] = movie.compatible_brands() else {
+        return None;
+    };
+    if movie.timescale() != crate::mp4::MOVIE_CLOCK
+        || movie.is_fragmented()
+        || isom.value != *b"isom"
+        || iso2.value != *b"iso2"
+        || mp41.value != *b"mp41"
+    {
+        return None;
+    }
+    let codec = Codec::ALL
+        .into_iter()
+        .find(|codec| codec.brand() == format.value)?;
+    let video = movie.tracks().get(&1)?;
+    let table = &video.trak.mdia.minf.stbl;
+    if video.timescale() != crate::mp4::VIDEO_CLOCK
+        || video.width() == 0
+        || video.height() == 0
+        || !matches!(video.track_type(), Ok(::mp4::TrackType::Video))
+        || table.ctts.is_some()
+        || table.stsz.sample_count == 0
+        || table.stsz.sample_sizes.len() != table.stsz.sample_count as usize
+    {
+        return None;
+    }
+    let dur = video.trak.mdia.mdhd.duration as f64 / f64::from(video.timescale());
+    if dur <= 0. {
+        return None;
+    }
+    let bytes: u64 = table.stsz.sample_sizes.iter().map(|&n| u64::from(n)).sum();
+    let mut audio = Vec::new();
+    for id in 2..=movie.tracks().len() as u32 {
+        let track = movie.tracks().get(&id)?;
+        let (channels, rate, config) = aac_format(track)?;
+        audio.push(Found {
+            name: track.trak.mdia.hdlr.name.trim_end_matches('\0').to_string(),
+            channels,
+            source: Source::Aac {
+                rate,
+                config,
+                samples: Arc::default(),
+            },
+        });
+    }
+    Some(Clip {
+        path: path.to_path_buf(),
+        dur,
+        recorded: Recorded {
+            w: video.width().into(),
+            h: video.height().into(),
+            fps: nominal_fps(f64::from(table.stsz.sample_count) / dur),
+            mbps: (bytes as f64 * 8. / dur / 1e6).round().max(1.),
+            codec,
+        },
+        tracks: lanes(audio),
+        index: None,
+    })
+}
+
 struct Parsed {
     samples: Vec<Sample>,
     audio: Vec<Found>,
@@ -466,7 +551,7 @@ fn parse(path: &Path) -> Result<Parsed> {
 }
 
 /// AAC-LC at a plain rate; anything else goes through Media Foundation.
-fn aac(track: &::mp4::Mp4Track) -> Option<(u16, Source)> {
+fn aac_format(track: &::mp4::Mp4Track) -> Option<(u16, u32, [u8; 2])> {
     let table = &track.trak.mdia.minf.stbl;
     let specific = &table
         .stsd
@@ -485,6 +570,15 @@ fn aac(track: &::mp4::Mp4Track) -> Option<(u16, Source)> {
     if specific.profile != 2 || !(1..=2).contains(&specific.chan_conf) {
         return None;
     }
+    let config = [
+        specific.profile << 3 | specific.freq_index >> 1,
+        specific.freq_index << 7 | specific.chan_conf << 3,
+    ];
+    Some((u16::from(specific.chan_conf), rate, config))
+}
+
+fn aac(track: &::mp4::Mp4Track) -> Option<(u16, Source)> {
+    let (channels, rate, config) = aac_format(track)?;
     let mut list = samples(track).ok()?;
     if list.is_empty() {
         return None;
@@ -499,12 +593,8 @@ fn aac(track: &::mp4::Mp4Track) -> Option<(u16, Source)> {
             sample.time -= skip;
         }
     }
-    let config = [
-        specific.profile << 3 | specific.freq_index >> 1,
-        specific.freq_index << 7 | specific.chan_conf << 3,
-    ];
     Some((
-        u16::from(specific.chan_conf),
+        channels,
         Source::Aac {
             rate,
             config,

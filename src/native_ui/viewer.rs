@@ -79,6 +79,7 @@ pub(super) struct Viewer {
     pub(super) focus: FocusHandle,
     t: f64,
     playing: bool,
+    frame_pending: bool,
     full: bool,
     trimming: bool,
     a: f64,
@@ -182,17 +183,7 @@ impl Viewer {
         let trim = mode == Mode::Trim;
         let a = (dur * 0.18 * 10.).round() / 10.;
         let b = ((dur * 0.53 * 10.).round() / 10.).max(a + 1.).min(dur);
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(15))
-                    .await;
-                if this.update(cx, |this, cx| this.tick(cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        super::playback_events(cx, |this| this.last, Self::tick);
         job::open(entry.clip.path.clone(), tx.clone());
         Self {
             clip: None,
@@ -201,12 +192,13 @@ impl Viewer {
             focus: cx.focus_handle(),
             t: if trim { a } else { 0. },
             playing: !trim,
+            frame_pending: false,
             full: false,
             trimming: trim,
             a,
             b,
             tracks_open: false,
-            screen: Screen::new(move |shot, image| {
+            screen: Screen::playback(move |shot, image| {
                 let _ = shown.send(Event::Shown(shot, image.map_err(|e| e.to_string())));
             }),
             thumbs: Thumbs::new(move |shot, image| {
@@ -264,6 +256,18 @@ impl Viewer {
         images
     }
 
+    pub(super) fn saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    pub(super) fn pause(&mut self, cx: &mut Context<Self>) {
+        if self.playing {
+            self.playing = false;
+            self.sync_sound();
+            cx.notify();
+        }
+    }
+
     fn close(&mut self, cx: &mut Context<Self>) {
         if let Some(cancel) = self.cancel.take() {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -274,6 +278,19 @@ impl Viewer {
 
     // ---------- reproducción ----------
 
+    /// Consultar el reloj en cada refresco, pero redibujar solo al recibir
+    /// otra imagen. Un monitor rápido puede refrescar varias veces por cuadro.
+    fn next_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.playing && !self.frame_pending {
+            self.frame_pending = true;
+            cx.on_next_frame(window, |this, window, cx| {
+                this.frame_pending = false;
+                this.tick(cx);
+                this.next_frame(window, cx);
+            });
+        }
+    }
+
     fn tick(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f64().min(0.1);
@@ -283,20 +300,18 @@ impl Viewer {
             redraw = true;
             self.receive(event, cx);
         }
-        if self.playing {
-            if !self.behind() {
-                let mut t = self.t + dt;
-                if self.trimming {
-                    if t >= self.b || t < self.a {
-                        t = self.a;
-                    }
-                } else if t >= self.dur() {
-                    t = self.dur();
-                    self.playing = false;
+        if self.playing && !self.behind() {
+            let mut t = self.t + dt;
+            if self.trimming {
+                if t >= self.b || t < self.a {
+                    t = self.a;
                 }
-                self.t = t;
+            } else if t >= self.dur() {
+                t = self.dur();
+                self.playing = false;
+                redraw = true;
             }
-            redraw = true;
+            self.t = t;
         }
         self.request_picture();
         if self.trimming && !self.strip_asked {
@@ -382,9 +397,16 @@ impl Viewer {
         let height = f64::from(width) * f64::from(r.h) / f64::from(r.w);
         let size = (width, (height.round() as u32).max(16));
         let last = self.dur() - 0.5 / f64::from(r.fps.max(1));
+        let time = self.t.min(last).max(0.);
+        // En una pantalla de 165 Hz puede tocar varias veces la misma imagen.
+        // Usa sus tiempos de presentación reales, también con cadencia variable.
+        let time = self
+            .clip
+            .as_ref()
+            .map_or(time, |clip| clip.frame_time(time));
         Some(Shot {
             path: self.entry.clip.path.clone(),
-            time: self.t.min(last).max(0.),
+            time,
             view: View::on_canvas(&Framing::default(), (r.w, r.h), size),
             size,
             texts: Vec::new(),
@@ -392,8 +414,8 @@ impl Viewer {
     }
 
     fn behind(&self) -> bool {
-        let Some(wanted) = self.wanted() else {
-            return false;
+        let Some(wanted) = self.asked.as_ref() else {
+            return true;
         };
         self.shown
             .as_ref()
@@ -429,16 +451,19 @@ impl Viewer {
             }
             return;
         }
-        let edit = self.edit();
-        let current = self
-            .plan
-            .as_ref()
-            .is_some_and(|p| p.edit.tracks == edit.tracks && (p.now() - self.t).abs() < 0.18);
+        let current = self.plan.as_ref().is_some_and(|p| {
+            (p.now() - self.t).abs() < 0.18
+                && p.edit
+                    .tracks
+                    .iter()
+                    .map(|track| !track.on)
+                    .eq(self.muted.iter().copied())
+        });
         if !current {
             let plan = Play {
                 clip,
                 sources: Vec::new(),
-                edit,
+                edit: self.edit(),
                 solo: None,
                 at: self.t,
                 speed: 1.,
@@ -458,6 +483,7 @@ impl Viewer {
             }
         }
         self.playing = !self.playing;
+        self.last = Instant::now();
         cx.notify();
     }
 
@@ -1371,6 +1397,7 @@ impl Viewer {
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.next_frame(window, cx);
         for image in self.trash.drain(..) {
             let _ = window.drop_image(image);
         }

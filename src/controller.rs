@@ -189,6 +189,9 @@ pub struct Recorded {
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub struct State {
     pub revision: u64,
+    /// Cambios que también interesan a la bandeja y la Biblioteca.
+    #[serde(skip)]
+    pub shared_revision: u64,
     pub monitors: Vec<Source>,
     pub windows: Vec<Source>,
     pub profile: Profile,
@@ -204,6 +207,7 @@ pub struct State {
     pub active: bool,
     pub software_encoding: bool,
     pub buffer_bytes: usize,
+    pub fresh_fps: Option<u32>,
     pub paused: bool,
     /// Sin un juego abierto, el replay espera apagado.
     pub waiting: bool,
@@ -312,6 +316,7 @@ impl Controller {
         let (tx, rx) = mpsc::channel();
         let state = Arc::new(Mutex::new(State {
             revision: 0,
+            shared_revision: 0,
             monitors: vec![],
             windows: vec![],
             profile: Profile {
@@ -339,6 +344,7 @@ impl Controller {
             active: false,
             software_encoding: false,
             buffer_bytes: 0,
+            fresh_fps: None,
             paused: false,
             waiting: false,
             forced: false,
@@ -376,8 +382,8 @@ impl Controller {
         let _ = self.tx.send(command);
     }
     /// Cambia cada vez que cambia el estado; leerlo no copia nada.
-    pub fn revision(&self) -> u64 {
-        self.state.lock().unwrap().revision
+    pub fn revision(&self, main: bool) -> u64 {
+        self.read(|s| if main { s.revision } else { s.shared_revision })
     }
     pub fn snapshot(&self) -> State {
         self.state.lock().unwrap().clone()
@@ -386,9 +392,15 @@ impl Controller {
         f(&self.state.lock().unwrap())
     }
     fn change(&self, f: impl FnOnce(&mut State)) {
+        self.update(true, f);
+    }
+    fn update(&self, shared: bool, f: impl FnOnce(&mut State)) {
         let mut s = self.state.lock().unwrap();
         f(&mut s);
         s.revision = s.revision.wrapping_add(1);
+        if shared {
+            s.shared_revision = s.revision;
+        }
     }
     pub(crate) fn notice(&self, message: impl Into<String>) {
         self.change(|s| s.notice = message.into());
@@ -645,6 +657,7 @@ impl Controller {
                                         s.display_hz = hz;
                                     });
                                     let software = value.software_encoding;
+                                    value.set_meters(visible);
                                     replay = Some(value);
                                     let notice = if software {
                                         "H.264 por CPU: respaldo de Windows, máximo 1080p y 30 FPS."
@@ -1058,6 +1071,9 @@ impl Controller {
                             crate::hotkey::close_talk();
                         }
                         visible = value;
+                        if let Some(current) = &replay {
+                            current.set_meters(visible);
+                        }
                     }
                     Command::CheckUpdates => {
                         next_update = Instant::now();
@@ -1189,7 +1205,11 @@ impl Controller {
                 // nadie toca el teclado ni el mouse, para no cortar una partida.
                 let quiet = started.elapsed() < Duration::from_secs(180)
                     || idle_time() >= Duration::from_secs(300);
-                if quiet && auto_update_enabled() && !crate::instance::editor_is_open() {
+                if quiet
+                    && !crate::service::library_open()
+                    && auto_update_enabled()
+                    && !crate::instance::editor_is_open()
+                {
                     crate::log_info!("Instalando la actualización descargada.");
                     if let Some(download) = ready.take() {
                         self.install_update(download);
@@ -1362,7 +1382,7 @@ impl Controller {
                 previous_notices.clone_from(&notices);
             }
             if visible {
-                let buffer_bytes = replay.as_ref().map_or(0, Replay::buffer_bytes);
+                let (buffer_bytes, fresh_fps) = replay.as_ref().map_or((0, None), Replay::metrics);
                 let (seconds, error) = replay.as_ref().map_or((0, None), Replay::status);
                 let levels = replay
                     .as_ref()
@@ -1370,18 +1390,24 @@ impl Controller {
                     .map(Replay::levels)
                     .unwrap_or_default();
                 // Sólo avisa a la interfaz cuando algo cambió.
-                let changed = self.read(|s| {
-                    s.seconds != seconds
-                        || s.buffer_bytes != buffer_bytes
+                let (changed, shared) = self.read(|s| {
+                    let shared = s.seconds != seconds
                         || s.active != active
-                        || s.levels != levels
                         || s.notices != notices
-                        || error.as_ref().is_some_and(|error| *error != s.notice)
+                        || error.as_ref().is_some_and(|error| *error != s.notice);
+                    (
+                        shared
+                            || s.buffer_bytes != buffer_bytes
+                            || s.levels != levels
+                            || s.fresh_fps != fresh_fps,
+                        shared,
+                    )
                 });
                 if changed {
-                    self.change(|s| {
+                    self.update(shared, |s| {
                         s.seconds = seconds;
                         s.buffer_bytes = buffer_bytes;
+                        s.fresh_fps = fresh_fps;
                         s.active = active;
                         s.levels = levels;
                         s.notices = notices;

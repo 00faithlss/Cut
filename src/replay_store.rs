@@ -43,6 +43,15 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
+    /// Cuando viene del disco, el paquete ya es nuestro y se puede convertir
+    /// en el mismo búfer sin tocar los fotogramas compartidos del replay.
+    pub fn sample(&self, parameters: &Parameters) -> crate::replay::Result<Vec<u8>> {
+        match self.bytes()? {
+            Cow::Borrowed(bytes) => parameters.sample(bytes),
+            Cow::Owned(bytes) => parameters.own_sample(bytes),
+        }
+    }
+
     pub fn bytes(&self) -> io::Result<Cow<'_, [u8]>> {
         match &self.data {
             Data::Memory(data) => Ok(Cow::Borrowed(data.as_slice())),
@@ -173,6 +182,8 @@ pub(super) struct Buffer {
     // Cada GOP empieza con un fotograma que puede decodificarse por sí solo.
     groups: VecDeque<Vec<Frame>>,
     bytes: usize,
+    /// Imágenes recibidas de Windows por segundo, sin las repeticiones de Cut.
+    pub fresh_fps: Option<u32>,
     pub parameters: Parameters,
     pub error: Option<String>,
     /// Grabación manual en marcha: recibe cada fotograma que entra al historial.

@@ -394,17 +394,7 @@ impl Editor {
         let shown = tx.clone();
         let thumb = tx.clone();
         let th = if light { Theme::light() } else { Theme::dark() };
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(15))
-                    .await;
-                if this.update(cx, |this, cx| this.tick(cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        super::playback_events(cx, |this| this.last_tick, Self::tick);
         let text_field = cx.new(|cx| {
             let mut field = Field::new(String::new(), cx);
             field.light = light;
@@ -748,6 +738,7 @@ impl Editor {
             open.doc.t = a;
         }
         self.playing = !self.playing;
+        self.last_tick = Instant::now();
         cx.notify();
     }
 
@@ -803,7 +794,7 @@ impl Editor {
         let (view, size) = self.view(open, medium, t)?;
         Some(Shot {
             path: medium.path.clone(),
-            time: seg.source(t).min(last).max(0.),
+            time: medium.frame_time(seg.source(t).min(last).max(0.)),
             view,
             size,
             texts: if self.adjusting(open) {
@@ -1445,6 +1436,9 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.playing {
+            cx.on_next_frame(window, |this, _, cx| this.tick(cx));
+        }
         for image in self.trash.drain(..) {
             let _ = window.drop_image(image);
         }

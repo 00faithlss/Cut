@@ -77,6 +77,12 @@ impl Mix {
         self.encoding = encoding;
     }
 
+    /// En mezcla sin medidores, evitar que al volver aparezcan muestras viejas.
+    pub fn discard_pending(&mut self) {
+        self.pending.clear();
+        self.limiter_gain = 1.;
+    }
+
     pub fn combined() -> Result<Self> {
         let mut mix = Self::new(2)?;
         // Espera al micrófono aunque otra aplicación entregue primero su bloque.

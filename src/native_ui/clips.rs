@@ -360,6 +360,13 @@ impl Studio {
                         cx,
                     ))
                     .when_some(
+                        self.state.fresh_fps.filter(|_| self.state.active && self.pending_profile.is_none()),
+                        |d, fps| d.child(hint(
+                            format!("Cut recibe {fps} imágenes nuevas por segundo. Con poco movimiento puede recibir menos."),
+                            th.muted,
+                        )),
+                    )
+                    .when_some(
                         self.state.display_hz.filter(|hz| p.fps > hz + 1),
                         |d, hz| {
                             d.child(

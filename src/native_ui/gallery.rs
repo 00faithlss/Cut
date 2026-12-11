@@ -181,10 +181,11 @@ pub(super) struct Gallery {
     loaded: bool,
     scanning: bool,
     again: bool,
-    signature: u64,
+    scanner: Option<mpsc::Sender<(PathBuf, bool)>>,
+    directory: PathBuf,
     checked: Instant,
-    found_tx: mpsc::Sender<(Vec<Arc<Entry>>, bool)>,
-    found_rx: mpsc::Receiver<(Vec<Arc<Entry>>, bool)>,
+    found_tx: mpsc::Sender<library::Scan>,
+    found_rx: mpsc::Receiver<library::Scan>,
     rx: mpsc::Receiver<Msg>,
     thumbs: Thumbs,
     scrub: Screen,
@@ -222,6 +223,7 @@ pub(super) struct Gallery {
     steps_rx: mpsc::Receiver<(PathBuf, Step)>,
     removed: HashSet<PathBuf>,
     pending: Vec<PathBuf>,
+    recycling: Vec<std::thread::JoinHandle<()>>,
     toast: Option<Toast>,
     toast_gen: u64,
     width: Rc<Cell<f32>>,
@@ -364,7 +366,8 @@ impl Gallery {
             loaded: false,
             scanning: false,
             again: false,
-            signature: 0,
+            scanner: None,
+            directory: PathBuf::new(),
             checked: Instant::now(),
             found_tx,
             found_rx,
@@ -403,6 +406,7 @@ impl Gallery {
             steps_rx,
             removed: HashSet::new(),
             pending: Vec::new(),
+            recycling: Vec::new(),
             toast: None,
             toast_gen: 0,
             width: Rc::new(Cell::new(0.)),
@@ -436,24 +440,24 @@ impl Studio {
     // ---------- datos ----------
 
     fn rescan(&mut self) {
-        if self.gallery.scanning {
-            self.gallery.again = true;
+        self.check_folder(true);
+    }
+
+    fn check_folder(&mut self, force: bool) {
+        let g = &mut self.gallery;
+        if g.scanning {
+            g.again |= force;
             return;
         }
-        self.gallery.scanning = true;
-        self.gallery.signature = library::signature(&self.state.directory);
-        self.gallery.checked = Instant::now();
-        let known = self
-            .gallery
-            .entries
-            .iter()
-            .map(|e| (e.path.clone(), e.clone()))
-            .collect();
-        library::scan(
-            self.state.directory.clone(),
-            known,
-            self.gallery.found_tx.clone(),
-        );
+        let scanner = g
+            .scanner
+            .get_or_insert_with(|| library::scanner(!self.library, g.found_tx.clone()));
+        g.checked = Instant::now();
+        g.directory.clone_from(&self.state.directory);
+        g.scanning = scanner.send((g.directory.clone(), force)).is_ok();
+        if !g.scanning {
+            g.scanner = None;
+        }
     }
 
     /// Al entrar en la pestaña: relee la carpeta y fija qué cuenta como nuevo.
@@ -463,27 +467,46 @@ impl Studio {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         self.persist();
-        self.rescan();
-    }
-
-    pub(super) fn gallery_leave(&mut self) {
-        self.gallery.menu = None;
-        self.gallery.hover = None;
-        self.gallery.sel.clear();
-        self.gallery.confirm = None;
-        self.gallery.rename = None;
+        if self.gallery.scanner.is_none() {
+            self.rescan();
+        }
     }
 
     /// Respuestas de los hilos y vigilancia de la carpeta. Devuelve si hay que redibujar.
     pub(super) fn gallery_poll(&mut self, visible: bool) -> bool {
         let mut redraw = false;
-        while let Ok((list, done)) = self.gallery.found_rx.try_recv() {
-            let keep: HashSet<_> = list.iter().map(|e| e.path.clone()).collect();
+        while let Ok(scan) = self.gallery.found_rx.try_recv() {
+            let done = !matches!(scan, library::Scan::Preview(_));
+            if done {
+                self.gallery.scanning = false;
+                if std::mem::take(&mut self.gallery.again)
+                    || self.gallery.directory != self.state.directory
+                {
+                    self.rescan();
+                    continue;
+                }
+            }
+            let list = match scan {
+                library::Scan::Preview(list) | library::Scan::Complete(list) => list,
+                library::Scan::Unchanged => continue,
+            };
+            let keep: HashMap<_, _> = list.iter().map(|e| (&e.path, e)).collect();
+            for old in &self.gallery.entries {
+                if keep
+                    .get(&old.path)
+                    .is_some_and(|new| !Arc::ptr_eq(old, new))
+                {
+                    self.gallery.asked.remove(&old.path);
+                    self.gallery
+                        .trash
+                        .extend(self.gallery.posters.remove(&old.path));
+                }
+            }
             let gone: Vec<_> = self
                 .gallery
                 .posters
                 .keys()
-                .filter(|p| !keep.contains(*p))
+                .filter(|p| !keep.contains_key(*p))
                 .cloned()
                 .collect();
             for path in gone {
@@ -491,16 +514,16 @@ impl Studio {
                     self.gallery.trash.push(image);
                 }
             }
-            self.gallery.sel.retain(|p| keep.contains(p));
+            self.gallery.sel.retain(|p| keep.contains_key(p));
+            self.gallery.rows.retain(|p, _| keep.contains_key(p));
+            self.gallery.areas.retain(|p, _| keep.contains_key(p));
             self.gallery.entries = list;
-            self.read_favorites();
-            self.space_stale();
+            if self.library {
+                self.read_favorites();
+            }
             if done {
                 self.gallery.loaded = true;
-                self.gallery.scanning = false;
-                if std::mem::take(&mut self.gallery.again) {
-                    self.rescan();
-                }
+                self.space_stale();
             }
             redraw = true;
         }
@@ -551,16 +574,12 @@ impl Studio {
                 g.trash.extend(g.posters.remove(&path));
             }
         }
-        let shown = self.gallery_shown();
         if visible
-            && shown
             && !self.gallery.scanning
-            && self.gallery.checked.elapsed() > Duration::from_millis(1500)
+            && (self.gallery.directory != self.state.directory
+                || self.gallery.checked.elapsed() > Duration::from_millis(1500))
         {
-            self.gallery.checked = Instant::now();
-            if library::signature(&self.state.directory) != self.gallery.signature {
-                self.rescan();
-            }
+            self.check_folder(false);
         }
         redraw
     }
@@ -668,17 +687,24 @@ impl Studio {
             return;
         }
         let controller = self.controller.clone();
-        std::thread::spawn(move || {
+        self.gallery.recycling.retain(|job| !job.is_finished());
+        self.gallery.recycling.push(std::thread::spawn(move || {
             if let Err(error) = library::recycle(&paths) {
                 crate::log_warn!("Biblioteca: {error}");
                 controller.notice(format!("No se pudieron eliminar los clips. {error}"));
             }
-        });
+        }));
     }
 
-    /// Una copia para Discord sigue en marcha: la ventana no se cierra hasta terminarla.
-    pub(super) fn gallery_busy(&self) -> bool {
+    /// Cerrar con la X no debe cortar un recorte, una copia ni un envío a la papelera.
+    pub(super) fn gallery_busy(&self, cx: &App) -> bool {
         self.gallery.jobs.values().any(|job| job.done.is_none())
+            || self.gallery.recycling.iter().any(|job| !job.is_finished())
+            || self
+                .gallery
+                .viewer
+                .as_ref()
+                .is_some_and(|v| v.read(cx).saving())
     }
 
     /// Al salir de Cut: sin esperar al hilo, para que nada quede a medias.
@@ -2738,7 +2764,7 @@ impl Studio {
 
     /// Los últimos clips, en Captura cuando sobra ancho.
     pub(super) fn recent_clips(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
-        const SHOWN: usize = 3;
+        const SHOWN: usize = library::RECENT;
         self.gallery.wanted.clear();
         self.gallery.drawn.clear();
         let recent: Vec<_> = self.gallery.live().take(SHOWN).cloned().collect();
