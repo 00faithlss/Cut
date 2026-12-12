@@ -725,11 +725,12 @@ fn record_frames(
                 }),
             };
             let mut source = grab()?;
-            // A 90/120 FPS el juego puede presentar justo después de nuestra consulta.
+            // DXGI ya espera una presentación. La captura de ventana es inmediata.
             // Dale una segunda oportunidad solo si queda margen, sin mover el reloj
             // del clip ni sondear continuamente mientras la pantalla está quieta.
             if !source
-                && config.fps > 60
+                && matches!(target, CaptureTarget::Window(_))
+                && config.fps >= 60
                 && last_frame.is_some()
                 && clock.now()? < next + interval / 4
             {

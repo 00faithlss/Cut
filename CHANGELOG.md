@@ -2,6 +2,8 @@
 
 ## 0.6.1
 
+- **Audio más continuo.** Cut compensa pequeñas variaciones de tiempo al mezclar el sonido del juego y las voces para reducir los entrecortes.
+- **Captura a 60 FPS.** Cut da más tiempo a la pantalla para entregar una imagen nueva antes de repetir la anterior.
 - **Menos consumo.** En nuestras pruebas, con la ventana cerrada, Cut usa cerca de un 90 % menos de memoria que la 0.6.0. Además, deja de calcular los niveles de audio que no ves si grabas en una sola pista.
 - **Biblioteca aparte.** La Biblioteca funciona como una ventana independiente, al igual que el editor. Ábrela desde la barra lateral o desde la bandeja con «Abrir Biblioteca».
 - **Ajustes compartidos.** La Biblioteca y la ventana principal conservan sus cambios aunque guardes preferencias en ambas a la vez.

@@ -17,7 +17,17 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.pages.dev/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
 pub(super) const REPORT_PAGE: &str = "https://cutreplay.pages.dev/reportar/";
 
-const ITEMS: [(&str, &str, &str); 15] = [
+const ITEMS: [(&str, &str, &str); 17] = [
+    (
+        "wave",
+        "Audio más continuo",
+        "Cut compensa pequeñas variaciones de tiempo al mezclar el sonido del juego y las voces para reducir los entrecortes.",
+    ),
+    (
+        "monitor",
+        "Captura a 60 FPS",
+        "Cut da más tiempo a la pantalla para entregar una imagen nueva antes de repetir la anterior.",
+    ),
     (
         "refresh",
         "Menos consumo",

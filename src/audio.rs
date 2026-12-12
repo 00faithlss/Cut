@@ -637,32 +637,63 @@ struct Input {
     microphone: Option<Box<Microphone>>,
     staging: Vec<u8>,
     pcm: Vec<u8>,
-    next_packet_at: Option<Duration>,
+    timeline: PacketClock,
     /// Packets Windows flagged as following lost audio since the last report.
     discontinuities: u32,
 }
 
-/// 100 ms of capture buffer, the same margin as system loopback.
-const CAPTURE_BUFFER_HNS: i64 = 1_000_000;
+/// Margen para los barridos de dispositivos y los picos de carga del juego.
+const CAPTURE_BUFFER_HNS: i64 = 2_000_000;
 const AUDIO_REPORT_PERIOD: Duration = Duration::from_secs(30);
 
-fn packet_start(
-    next: &mut Option<Duration>,
-    observed: Duration,
-    duration: Duration,
-    valid_timestamp: bool,
-    discontinuity: bool,
-) -> Duration {
-    let tolerance = if valid_timestamp {
-        Duration::from_micros(250)
-    } else {
-        Duration::from_millis(200)
-    };
-    let start = next
-        .filter(|end| !discontinuity && end.abs_diff(observed) <= tolerance)
-        .unwrap_or(observed);
-    *next = Some(start + duration);
-    start
+/// Cada entrada tiene su reloj. Los paquetes contiguos se colocan por
+/// muestras, sin convertir la variación del reloj de Windows en cortes.
+#[derive(Default)]
+struct PacketClock {
+    next: Option<Duration>,
+    next_index: u64,
+    corrections: u32,
+}
+
+impl PacketClock {
+    fn start(
+        &mut self,
+        now: Duration,
+        observed: Option<Duration>,
+        index: u64,
+        frames: u32,
+        lost: bool,
+    ) -> Duration {
+        let duration = Duration::from_secs_f64(f64::from(frames) / f64::from(RATE));
+        let arrival = now.saturating_sub(duration);
+        let valid = observed.filter(|t| {
+            *t <= now + Duration::from_millis(10)
+                && now.saturating_sub(*t) <= Duration::from_millis(200)
+        });
+        let anchor = valid.unwrap_or(arrival);
+        // Algunos controladores no entregan posición y dejan el índice en cero.
+        // Conservar pausas reales y volver a anclar tras pérdidas o deriva larga.
+        let continuous = index == self.next_index || index == 0 || valid.is_none();
+        // Sin marca válida, varios paquetes de un mismo búfer se pueden
+        // leer de golpe. Su instante de lectura no indica cuándo sonaron.
+        let tolerance = if valid.is_some() {
+            Duration::from_millis(50)
+        } else {
+            Duration::from_millis(200)
+        };
+        let start = match self.next {
+            Some(end) if !lost && continuous && end.abs_diff(anchor) <= tolerance => {
+                if valid.is_none() || end.abs_diff(anchor) > Duration::from_micros(250) {
+                    self.corrections += 1;
+                }
+                end
+            }
+            _ => anchor,
+        };
+        self.next = Some(start + duration);
+        self.next_index = index.saturating_add(u64::from(frames));
+        start
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -753,7 +784,7 @@ impl Input {
             microphone: is_microphone.then(|| Box::new(Microphone::new(channels))),
             staging: Vec::new(),
             pcm: Vec::new(),
-            next_packet_at: None,
+            timeline: PacketClock::default(),
             discontinuities: 0,
         })
     }
@@ -789,7 +820,7 @@ impl Input {
             }
             if info.flags.data_discontinuity {
                 // The first packet of a stream may carry the flag without a loss.
-                if self.next_packet_at.is_some() {
+                if self.timeline.next.is_some() {
                     self.discontinuities += 1;
                 }
                 self.pcm.clear();
@@ -797,18 +828,12 @@ impl Input {
                     **mic = Microphone::new(self.channels);
                 }
             }
-            let packet_duration = Duration::from_secs_f64(f64::from(frames) / f64::from(RATE));
             let valid_timestamp = !info.flags.timestamp_error && info.timestamp != 0;
-            let observed = if valid_timestamp {
-                clock.relative(info.timestamp)
-            } else {
-                clock.now()?.saturating_sub(packet_duration)
-            };
-            let packet_time = packet_start(
-                &mut self.next_packet_at,
-                observed,
-                packet_duration,
-                valid_timestamp,
+            let packet_time = self.timeline.start(
+                clock.now()?,
+                valid_timestamp.then(|| clock.relative(info.timestamp)),
+                info.index,
+                frames,
                 info.flags.data_discontinuity,
             );
             self.pcm.clear();
@@ -1245,6 +1270,18 @@ pub fn run(
                 .append(&mut mixed.packets);
         }
         if report_at.elapsed() >= AUDIO_REPORT_PERIOD {
+            for (id, group) in &mut groups {
+                let corrected: u32 = group
+                    .inputs
+                    .values_mut()
+                    .map(|input| std::mem::take(&mut input.timeline.corrections))
+                    .sum();
+                if corrected > 0 {
+                    crate::log_info!(
+                        "Audio de {id}: {corrected} paquetes alineados por muestras en los últimos 30 s."
+                    );
+                }
+            }
             if !audio_losses.is_empty() {
                 let mut sources: Vec<_> = audio_losses
                     .drain()

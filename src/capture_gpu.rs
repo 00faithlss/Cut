@@ -98,12 +98,13 @@ pub struct ScreenFrame<'a> {
 pub struct ScreenCapture {
     duplication: IDXGIOutputDuplication,
     size: (u32, u32),
+    wait_ms: u32,
     holding: bool,
     device: Device,
 }
 
 impl ScreenCapture {
-    fn open(monitor: Monitor) -> Result<Self> {
+    fn open(monitor: Monitor, fps: u32) -> Result<Self> {
         let device = Device::take(None, || Ok(d3d11::create_d3d_device()?.0))?;
         unsafe {
             // Sin esto Windows no ofrece la duplicación con todos los formatos; si el
@@ -133,6 +134,9 @@ impl ScreenCapture {
             Ok(Self {
                 duplication,
                 size: (mode.Width, mode.Height),
+                // Dar margen a una presentación tardía sin gastar un intervalo
+                // completo ni consultar en bucle cuando el escritorio está quieto.
+                wait_ms: (1000 / fps.max(1) / 3).min(6),
                 holding: false,
                 device,
             })
@@ -153,7 +157,7 @@ impl ScreenCapture {
         let mut resource = None;
         match unsafe {
             self.duplication
-                .AcquireNextFrame(0, &mut info, &mut resource)
+                .AcquireNextFrame(self.wait_ms, &mut info, &mut resource)
         } {
             Ok(()) => self.holding = true,
             Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
@@ -193,7 +197,7 @@ impl Capture {
                     .get(index)
                     .copied()
                     .ok_or("La pantalla ya no está conectada.")?;
-                Ok(Self::Monitor(Box::new(ScreenCapture::open(monitor)?)))
+                Ok(Self::Monitor(Box::new(ScreenCapture::open(monitor, fps)?)))
             }
             CaptureTarget::Window(handle) => Ok(Self::Window(Box::new(WindowCapture::open(
                 HWND(handle as *mut _),
@@ -234,6 +238,7 @@ impl Capture {
                         cursor.update(&frame)?;
                         Some(&*cursor)
                     } else if frame.info.LastPresentTime == 0 {
+                        screen.release()?;
                         return Ok(false);
                     } else {
                         None
@@ -247,6 +252,9 @@ impl Capture {
                         },
                         cursor,
                     )?;
+                    // Devolver la superficie tras enviar el trabajo a la GPU.
+                    // Así DXGI dispone de todo el intervalo hasta la próxima consulta.
+                    screen.release()?;
                     Ok(true)
                 }
                 None => Ok(false),
