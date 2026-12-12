@@ -16,40 +16,48 @@ pub(super) struct Tour {
     generation: usize,
 }
 
+/// Lo que abre el botón principal de cada paso.
+#[derive(Clone, Copy)]
+enum Go {
+    /// Una pestaña, o la ventana de la Biblioteca.
+    Tab(Tab),
+    /// El formulario de la web para reportar un problema.
+    Report,
+}
+
 struct Step {
     name: &'static str,
     title: &'static str,
     body: &'static str,
     action: &'static str,
-    /// La pestaña (o la ventana de la Biblioteca) que abre el botón.
-    go: Tab,
+    go: Go,
     art: fn(&Theme) -> Div,
 }
 
 const STEPS: [Step; 3] = [
     Step {
-        name: "Biblioteca",
-        title: "La Biblioteca ahora tiene su propia ventana",
-        body: "Ábrela desde la barra de Cut o desde la bandeja con Abrir Biblioteca. Al cerrarla, sus miniaturas y su reproductor dejan de ocupar memoria.",
-        action: "Abrir la Biblioteca",
-        go: Tab::Library,
-        art: library_art,
+        name: "FPS",
+        title: "Tus clips con los FPS que elegiste",
+        body: "Corregimos un error que impedía guardar los clips con los fotogramas por segundo elegidos. En Clips › Video y audio puedes ver cuántas imágenes nuevas recibe Cut por segundo.",
+        action: "Ver en Clips",
+        go: Go::Tab(Tab::Clips),
+        art: fps_art,
     },
     Step {
-        name: "Historial",
-        title: "Cut elige dónde guardar el replay",
-        body: "En modo automático el historial queda en memoria mientras es chico, que es lo más rápido, y pasa al disco cuando supera los 500 MB para no ocupar tu RAM. La calidad es la misma.",
-        action: "Ver la opción",
-        go: Tab::Clips,
-        art: storage_art,
+        name: "Reportar",
+        title: "Reporta un problema desde Cut",
+        body: "Pulsa Reportar en la barra lateral y cuéntanos qué falló. Se abre la web con tu versión de Cut ya puesta, y no necesitas registrarte.",
+        action: "Reportar un problema",
+        go: Go::Report,
+        art: report_art,
     },
     Step {
-        name: "Bandeja",
-        title: "Un inicio más liviano",
-        body: "Al iniciar con Windows, Cut queda en la bandeja sin abrir la ventana. Al cerrarla sigue grabando y libera la memoria de la interfaz.",
-        action: "Ir a Captura",
-        go: Tab::Capture,
-        art: tray_art,
+        name: "Audio",
+        title: "Audio más parejo al mezclar",
+        body: "Solucionamos un error que provocaba variaciones en el audio al mezclar el sonido del juego y las voces.",
+        action: "Ver el mezclador",
+        go: Go::Tab(Tab::Capture),
+        art: audio_art,
     },
 ];
 
@@ -87,40 +95,32 @@ fn rows(th: &Theme, items: &[(&'static str, &'static str, &'static str, bool)]) 
         .children(items.iter().map(row))
 }
 
-fn library_art(th: &Theme) -> Div {
+fn fps_art(th: &Theme) -> Div {
     rows(
         th,
         &[
-            ("wave", "Captura", "Siempre lista", true),
-            ("library", "Biblioteca", "Solo al abrirla", false),
-            ("scissors", "Editor", "Solo al abrirlo", false),
+            ("monitor", "FPS del clip", "Los que elegiste", true),
+            ("frame_next", "Imágenes repetidas", "Solo si faltan", false),
         ],
     )
 }
 
-fn storage_art(th: &Theme) -> Div {
+fn report_art(th: &Theme) -> Div {
     rows(
         th,
         &[
-            ("clock", "Replay de 2 min", "En memoria", true),
-            ("folder", "Replay de 10 min", "En el disco", true),
+            ("flag", "Reportar", "En la barra lateral", true),
+            ("globe", "Página web", "Sin registrarte", false),
         ],
-    )
-    .child(
-        div()
-            .pt(px(6.))
-            .text_size(px(13.))
-            .text_color(th.secondary)
-            .child("Puedes fijar Memoria o Disco en Clips."),
     )
 }
 
-fn tray_art(th: &Theme) -> Div {
+fn audio_art(th: &Theme) -> Div {
     rows(
         th,
         &[
-            ("monitor", "Ventana de Cut", "Al pedirla", false),
-            ("wave", "Captura en la bandeja", "Grabando", true),
+            ("sound", "Sonido del juego", "Parejo", true),
+            ("mic", "Voces", "Parejo", true),
         ],
     )
 }
@@ -146,9 +146,16 @@ impl Studio {
         cx.notify();
     }
 
-    fn tour_go(&mut self, go: Tab, cx: &mut Context<Self>) {
+    fn tour_go(&mut self, go: Go, cx: &mut Context<Self>) {
         self.close_tour(cx);
-        self.set_tab(go, cx);
+        match go {
+            Go::Tab(tab) => self.set_tab(tab, cx),
+            Go::Report => cx.open_url(&format!(
+                "{}?v={}",
+                super::overlays::REPORT_PAGE,
+                env!("CARGO_PKG_VERSION")
+            )),
+        }
     }
 
     pub(super) fn tour_dialog(&mut self, th: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
