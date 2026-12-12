@@ -999,6 +999,15 @@ impl Studio {
             .child(
                 link("open-license", "license", "Licencia")
                     .on_click(|_, _, cx| cx.open_url(super::overlays::LICENSE_PAGE)),
+            )
+            .child(
+                link("open-report", "flag", "Reportar un problema").on_click(|_, _, cx| {
+                    cx.open_url(&format!(
+                        "{}?v={}",
+                        super::overlays::REPORT_PAGE,
+                        env!("CARGO_PKG_VERSION")
+                    ))
+                }),
             );
         card(th)
             .flex_col()
