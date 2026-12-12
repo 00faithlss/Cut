@@ -17,91 +17,21 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.pages.dev/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
 pub(super) const REPORT_PAGE: &str = "https://cutreplay.pages.dev/reportar/";
 
-const ITEMS: [(&str, &str, &str); 17] = [
-    (
-        "wave",
-        "Audio más continuo",
-        "Cut compensa pequeñas variaciones de tiempo al mezclar el sonido del juego y las voces para reducir los entrecortes.",
-    ),
+const ITEMS: [(&str, &str, &str); 3] = [
     (
         "monitor",
-        "Captura a 60 FPS",
-        "Cut da más tiempo a la pantalla para entregar una imagen nueva antes de repetir la anterior.",
+        "Solución de FPS",
+        "Corregimos un error que impedía guardar los clips con los fotogramas por segundo elegidos.",
     ),
     (
-        "refresh",
-        "Menos consumo",
-        "En nuestras pruebas, con la ventana cerrada, Cut usa cerca de un 90 % menos de memoria que la 0.6.0. Además, deja de calcular los niveles de audio que no ves si grabas en una sola pista.",
-    ),
-    (
-        "library",
-        "Biblioteca aparte",
-        "La Biblioteca funciona como una ventana independiente, al igual que el editor. Ábrela desde la barra lateral o desde la bandeja con «Abrir Biblioteca».",
-    ),
-    (
-        "sliders",
-        "Ajustes compartidos",
-        "La Biblioteca y la ventana principal conservan sus cambios aunque guardes preferencias en ambas a la vez.",
+        "flag",
+        "Botón para reportar problemas",
+        "Un botón nuevo en la barra lateral te lleva a la web para reportar un problema rápido y sin registrarte.",
     ),
     (
         "wave",
-        "Accesos de la Biblioteca",
-        "«Ir a Captura» y el indicador de almacenamiento abren la ventana principal en Captura y Ajustes › Espacio, respectivamente.",
-    ),
-    (
-        "scissors",
-        "Recortes en curso",
-        "Al cerrar la ventana de la Biblioteca, Cut espera a que termine de guardarse el recorte.",
-    ),
-    (
-        "play",
-        "Reproducción más fluida",
-        "El reproductor y el Editor aprovechan las pantallas de alta frecuencia al mostrar clips de 90 y 120 FPS.",
-    ),
-    (
-        "frame_next",
-        "Fotogramas de captura",
-        "En Clips › Video y audio puedes ver cuántas imágenes nuevas recibe Cut por segundo, sin contar las que repite.",
-    ),
-    (
-        "grid",
-        "Clips recientes",
-        "Captura carga solo los tres últimos clips y la Biblioteca reutiliza las miniaturas al volver a abrirla.",
-    ),
-    (
-        "folder",
-        "Historial automático",
-        "Con el historial en el disco, un replay de 2 minutos usa cerca de un 60 % menos de RAM. Cut usa el disco cuando el replay pasaría de 500 MB, y puedes fijar Memoria o Disco en Clips › Duración del replay.",
-    ),
-    (
-        "clock",
-        "Grabaciones largas",
-        "La grabación manual y los clips cortos procesan menos audio al guardar con un historial largo.",
-    ),
-    (
-        "monitor",
-        "Inicio más liviano",
-        "Al iniciar con Windows, Cut arranca directo en la bandeja sin abrir la ventana.",
-    ),
-    (
-        "film",
-        "Indicador de grabación aparte",
-        "El indicador sobre el juego se abre solo mientras grabas y no necesita la ventana de Cut abierta.",
-    ),
-    (
-        "pointer",
-        "Vista previa opcional",
-        "Para recorrer un clip al pasar el mouse por su miniatura, activa la vista previa en Ajustes › Comportamiento.",
-    ),
-    (
-        "check",
-        "Protección de favoritos",
-        "Al aplicar el límite de espacio, Cut vuelve a consultar los favoritos para tener en cuenta los que acabas de marcar.",
-    ),
-    (
-        "info",
-        "Licencia de Cut",
-        "Cut es software libre bajo la licencia GPL-3.0. El instalador la muestra antes de instalar y puedes volver a leerla desde Ajustes › Acerca de.",
+        "Audio corregido",
+        "Solucionamos un error que provocaba variaciones en el audio al mezclar los sonidos.",
     ),
 ];
 
