@@ -12,15 +12,23 @@ concurrency:
   group: cut-windows-releases
   queue: max
 
+env:
+  # La compilación incremental no sirve en CI y agranda la caché.
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+# Las revisiones y el instalador corren en paralelo; el release solo se publica si ambos terminan bien.
 jobs:
-  release:
+  version:
     if: github.ref == 'refs/heads/main'
-    runs-on: windows-2025
-    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }}
-      # La compilación incremental no sirve en CI y agranda la caché.
-      CARGO_INCREMENTAL: 0
+    outputs:
+      skip: ${{ steps.version.outputs.skip }}
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
     defaults:
       run:
         shell: pwsh
@@ -39,60 +47,127 @@ jobs:
             'skip=true' >> $env:GITHUB_OUTPUT
             exit 0
           }
-          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
-          if ($LASTEXITCODE) { throw 'No se pudo leer la versión de Cargo.' }
-          $base = [version]($metadata.packages | Where-Object name -eq 'cut').version
+          # Se lee de Cargo.toml directamente: cargo metadata descargaba el índice de crates.
+          $manifest = Get-Content Cargo.toml -Raw
+          $match = [regex]::Match($manifest, '(?m)^name = "cut"\r?\nversion = "([^"]+)"')
+          if (!$match.Success) { throw 'No se pudo leer la versión de Cargo.toml.' }
+          $base = [version]$match.Groups[1].Value
           $last = git tag --list 'v*' | Where-Object { $_ -match '^v[0-9]+\.[0-9]+\.[0-9]+$' } |
             ForEach-Object { [version]$_.Substring(1) } | Sort-Object -Descending | Select-Object -First 1
           if ($null -ne $last -and $last -ge $base) {
             $base = [version]::new($last.Major, $last.Minor, ($last.Build + 1))
           }
           $new = $base.ToString(3)
-          ./scripts/set-version.ps1 -Version $new
           "tag=v$new" >> $env:GITHUB_OUTPUT
           "version=$new" >> $env:GITHUB_OUTPUT
-      - name: Preparar Windows x64
-        if: steps.version.outputs.skip != 'true'
+
+  checks:
+    needs: version
+    if: needs.version.outputs.skip != 'true'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Preparar Rust
         run: |
           rustup default stable-x86_64-pc-windows-msvc
           if ($LASTEXITCODE) { throw 'No se pudo preparar Rust.' }
           rustup component add rustfmt clippy
           if ($LASTEXITCODE) { throw 'No se pudieron preparar las herramientas de revisión.' }
+      # Caché propia: clippy y las pruebas compilan las dependencias en modo debug.
+      - name: Reutilizar la compilación de dependencias
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: cut-checks
+      - name: Revisar el formato
+        run: |
+          cargo fmt --check
+          if ($LASTEXITCODE) { throw 'El formato de Rust no pasa la revisión.' }
+      - name: Revisión estática
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE) { throw 'Falló la revisión estática de Cut.' }
+      # En debug: compilar las pruebas en release repetía toda la compilación optimizada de Cut.
+      - name: Pruebas
+        run: |
+          cargo test --locked
+          if ($LASTEXITCODE) { throw 'Fallaron las pruebas de Cut.' }
+
+  build:
+    needs: version
+    if: needs.version.outputs.skip != 'true'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Preparar Windows x64
+        run: |
+          rustup default stable-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'No se pudo preparar Rust.' }
           if (!(Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and
               !(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
             choco install innosetup --yes --no-progress
             if ($LASTEXITCODE) { throw 'No se pudo instalar Inno Setup.' }
           }
-      # Guarda las dependencias ya compiladas (GPUI y demás) entre releases: sin esto
-      # cada publicación las compilaba desde cero. Solo se recompila Cut.
+      # Guarda las dependencias ya compiladas (GPUI y demás) entre releases. Va antes de
+      # cambiar la versión: así la clave de la caché no cambia en cada publicación.
       - name: Reutilizar la compilación de dependencias
-        if: steps.version.outputs.skip != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: cut-windows
-      - name: Probar y construir el instalador
-        if: steps.version.outputs.skip != 'true'
-        run: |
-          cargo fmt --check
-          if ($LASTEXITCODE) { throw 'El formato de Rust no pasa la revisión.' }
-          cargo clippy --locked --all-targets -- -D warnings
-          if ($LASTEXITCODE) { throw 'Falló la revisión estática de Cut.' }
-          cargo test --release --locked
-          if ($LASTEXITCODE) { throw 'Fallaron las pruebas de Cut.' }
-          ./scripts/build-installer.ps1
-      - name: Publicar el release
-        if: steps.version.outputs.skip != 'true'
+      - name: Construir el instalador
         env:
-          CUT_TAG: ${{ steps.version.outputs.tag }}
-          CUT_VERSION: ${{ steps.version.outputs.version }}
+          CUT_VERSION: ${{ needs.version.outputs.version }}
         run: |
+          ./scripts/set-version.ps1 -Version $env:CUT_VERSION
+          ./scripts/build-installer.ps1
           $file = "target/installer/Cut-$env:CUT_VERSION-Setup-x64.exe"
           $hash = (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()
           "$hash  $(Split-Path $file -Leaf)" | Set-Content -LiteralPath "$file.sha256" -Encoding ascii
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: instalador
+          path: target/installer/Cut-*-Setup-x64.exe*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [version, checks, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: instalador
+          path: installer
+      - name: Publicar el release
+        env:
+          CUT_TAG: ${{ needs.version.outputs.tag }}
+          CUT_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          $file = "installer/Cut-$env:CUT_VERSION-Setup-x64.exe"
           $changelog = Get-Content CHANGELOG.md -Raw
           $section = [regex]::Match($changelog, '(?ms)^## [^\r\n]+\r?\n(.*?)(?=^## |\z)')
           if (!$section.Success) { throw 'Faltan las notas de versión en CHANGELOG.md.' }
-          $notes = 'target/installer/release-notes.md'
+          $notes = 'release-notes.md'
           $section.Groups[1].Value.Trim() | Set-Content -LiteralPath $notes -Encoding utf8
-          gh release create $env:CUT_TAG $file "$file.sha256" --target $env:GITHUB_SHA --title "Cut $env:CUT_VERSION" --notes-file $notes --latest
+          gh release create $env:CUT_TAG $file "$file.sha256" --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Cut $env:CUT_VERSION" --notes-file $notes --latest
           if ($LASTEXITCODE) { throw 'No se pudo publicar el release.' }
