@@ -284,6 +284,17 @@ impl Studio {
             )
             .child(self.nav_item(th, "nav-settings", Tab::Settings, "Ajustes", "sliders", cx))
             .child(div().flex_1())
+            // Abre el formulario de la web con la versión instalada.
+            .child(
+                self.window_item(th, "nav-report", "flag", "Reportar")
+                    .on_click(|_, _, cx| {
+                        cx.open_url(&format!(
+                            "{}?v={}",
+                            super::overlays::REPORT_PAGE,
+                            env!("CARGO_PKG_VERSION")
+                        ))
+                    }),
+            )
             .child(
                 div()
                     .id("nav-pause")
