@@ -2,15 +2,15 @@
 
 ## 0.6.1
 
-- **Biblioteca aparte.** Abre la Biblioteca en su propia ventana desde la barra lateral o desde la bandeja con «Abrir Biblioteca».
+- **Menos consumo.** En nuestras pruebas, con la ventana cerrada, Cut usa cerca de un 90 % menos de memoria que la 0.6.0. Además, deja de calcular los niveles de audio que no ves si grabas en una sola pista.
+- **Biblioteca aparte.** La Biblioteca funciona como una ventana independiente, al igual que el editor. Ábrela desde la barra lateral o desde la bandeja con «Abrir Biblioteca».
 - **Ajustes compartidos.** La Biblioteca y la ventana principal conservan sus cambios aunque guardes preferencias en ambas a la vez.
 - **Accesos de la Biblioteca.** «Ir a Captura» y el indicador de almacenamiento abren la ventana principal en Captura y Ajustes › Espacio, respectivamente.
 - **Recortes en curso.** Al cerrar la ventana de la Biblioteca, Cut espera a que termine de guardarse el recorte.
 - **Reproducción más fluida.** El reproductor y el Editor aprovechan las pantallas de alta frecuencia al mostrar clips de 90 y 120 FPS.
 - **Fotogramas de captura.** En Clips › Video y audio puedes ver cuántas imágenes nuevas recibe Cut por segundo, sin contar las que repite.
 - **Clips recientes.** Captura carga solo los tres últimos clips y la Biblioteca reutiliza las miniaturas al volver a abrirla.
-- **Menos consumo en segundo plano.** Al cerrar la ventana, Cut libera memoria y evita calcular los niveles de audio que ya no ves si grabas en una sola pista.
-- **Historial automático.** Cut elige el disco si estima que el replay ocupará 500 MB o más, y puedes fijar Memoria o Disco en Clips › Duración del replay.
+- **Historial automático.** Con el historial en el disco, un replay de 2 minutos usa cerca de un 60 % menos de RAM. Cut usa el disco cuando el replay pasaría de 500 MB, y puedes fijar Memoria o Disco en Clips › Duración del replay.
 - **Grabaciones largas.** La grabación manual y los clips cortos procesan menos audio al guardar con un historial largo.
 - **Inicio más liviano.** Al iniciar con Windows, Cut arranca directo en la bandeja sin abrir la ventana.
 - **Indicador de grabación aparte.** El indicador sobre el juego se abre solo mientras grabas y no necesita la ventana de Cut abierta.

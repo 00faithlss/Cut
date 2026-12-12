@@ -6,6 +6,7 @@
 
 - Guarda de **15 segundos a 10 minutos** hacia atrás.
 - El historial va **comprimido en memoria** y pasa solo al disco cuando es grande, para no ocupar tu RAM.
+- **Liviano en la bandeja:** la ventana y la Biblioteca solo ocupan memoria mientras están abiertas.
 - **Grabación manual** para partidas completas, sin detener el replay.
 - **Mezclador de audio** con micrófono, aplicaciones y **pulsar para hablar**.
 - Atajos con **cualquier combinación** de teclas, también del teclado numérico.
@@ -64,6 +65,16 @@ Son cifras aproximadas del video; el audio y la propia app suman algo más. La p
 En **Clips → Duración del replay → Guardar el historial en** eliges dónde vive. **Automático** (el valor por defecto) lo deja en memoria hasta unos 500 MB, que es lo más rápido, y lo pasa a archivos temporales en el disco por encima de eso. **Memoria** y **Disco** fijan uno de los dos. La calidad es la misma en los tres modos; los archivos temporales se borran solos.
 
 Al pulsar F9 se guarda lo que haya en esa ventana: con 2 minutos elegidos, aproximadamente los dos últimos minutos, aunque Cut lleve horas abierto. El inicio se ajusta a un fotograma clave, así que puede añadir un instante más. Si acabas de abrir Cut, guarda lo que haya disponible. La captura sigue mientras se escribe el MP4.
+
+### Lo que consume la app
+
+Ahora la Biblioteca funciona como una ventana independiente, al igual que el editor. Junto con la ventana principal y el indicador de grabación, solo ocupa memoria mientras está abierta. Frente a la 0.6.0, en un equipo de prueba:
+
+- Esperando un juego con la ventana cerrada, Cut usa cerca de un 90 % menos de memoria.
+- Con el historial en el disco, un replay de 2 minutos usa cerca de un 60 % menos de RAM.
+- En una partida de 35 minutos, la memoria se mantuvo estable y la CPU rondó el 1 %.
+
+Los resultados cambian según el equipo, la GPU y el controlador.
 
 ## Grabar una partida completa
 
@@ -136,7 +147,7 @@ En **Ajustes** también puedes iniciar Cut con Windows, capturar el cursor, apag
 
 **¿Por qué un clip antiguo se ve lavado en VLC?** Desde 0.3.0, Cut indica en el MP4 cómo interpretar los colores para que los reproductores los muestren bien. Los clips guardados antes no cambian. El contenido HDR no está validado.
 
-**¿Cut gasta mucha memoria?** Depende de la duración y el bitrate que elijas (ver [Cuánta memoria usa](#cuánta-memoria-usa)). Para reducirla, elige **Disco** en **Guardar el historial en**, o baja la duración o el bitrate.
+**¿Cut gasta mucha memoria?** Depende de la duración y el bitrate que elijas (ver [Cuánta memoria usa](#cuánta-memoria-usa)). Para reducirla, elige **Disco** en **Guardar el historial en**, o baja la duración o el bitrate. Cerrar la ventana y la Biblioteca también libera memoria.
 
 ## Compilar desde el código
 
@@ -166,4 +177,4 @@ Los límites de compatibilidad vienen de las APIs de Microsoft para [capturar ve
 
 Cut se distribuye bajo la [Licencia Pública General de GNU, versión 3](LICENSE) (`GPL-3.0-only`).
 
-Las fuentes y los iconos de terceros conservan sus [licencias originales](assets/licenses/).
+Las fuentes y los iconos de terceros conservan sus [licencias originales](assets/licenses/). La licencia también está en **Ajustes → Acerca de → Licencia**.

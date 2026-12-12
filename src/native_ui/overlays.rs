@@ -17,9 +17,14 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.pages.dev/licencia/";
 
 const ITEMS: [(&str, &str, &str); 15] = [
     (
+        "refresh",
+        "Menos consumo",
+        "En nuestras pruebas, con la ventana cerrada, Cut usa cerca de un 90 % menos de memoria que la 0.6.0. Además, deja de calcular los niveles de audio que no ves si grabas en una sola pista.",
+    ),
+    (
         "library",
         "Biblioteca aparte",
-        "Abre la Biblioteca en su propia ventana desde la barra lateral o desde la bandeja con «Abrir Biblioteca».",
+        "La Biblioteca funciona como una ventana independiente, al igual que el editor. Ábrela desde la barra lateral o desde la bandeja con «Abrir Biblioteca».",
     ),
     (
         "sliders",
@@ -52,14 +57,9 @@ const ITEMS: [(&str, &str, &str); 15] = [
         "Captura carga solo los tres últimos clips y la Biblioteca reutiliza las miniaturas al volver a abrirla.",
     ),
     (
-        "refresh",
-        "Menos consumo en segundo plano",
-        "Al cerrar la ventana, Cut libera memoria y evita calcular los niveles de audio que ya no ves si grabas en una sola pista.",
-    ),
-    (
         "folder",
         "Historial automático",
-        "Cut elige el disco si estima que el replay ocupará 500 MB o más, y puedes fijar Memoria o Disco en Clips › Duración del replay.",
+        "Con el historial en el disco, un replay de 2 minutos usa cerca de un 60 % menos de RAM. Cut usa el disco cuando el replay pasaría de 500 MB, y puedes fijar Memoria o Disco en Clips › Duración del replay.",
     ),
     (
         "clock",
