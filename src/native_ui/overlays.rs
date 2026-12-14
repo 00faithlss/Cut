@@ -17,21 +17,16 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.pages.dev/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
 pub(super) const REPORT_PAGE: &str = "https://cutreplay.pages.dev/reportar/";
 
-const ITEMS: [(&str, &str, &str); 3] = [
+const ITEMS: [(&str, &str, &str); 2] = [
     (
-        "monitor",
-        "Solución de FPS",
-        "Corregimos un error que impedía guardar los clips con los fotogramas por segundo elegidos.",
-    ),
-    (
-        "flag",
-        "Botón para reportar problemas",
-        "Un botón nuevo en la barra lateral te lleva a la web para reportar un problema rápido y sin registrarte.",
+        "game",
+        "Mejor compatibilidad con juegos",
+        "Corregimos un error que dejaba sin sonido los clips de League of Legends y de otros juegos que se abren desde un launcher.",
     ),
     (
         "wave",
-        "Audio corregido",
-        "Solucionamos un error que provocaba variaciones en el audio al mezclar los sonidos.",
+        "Pista propia para el juego",
+        "El audio del juego se guarda separado del de su launcher, para que elijas cuál queda en el clip.",
     ),
 ];
 

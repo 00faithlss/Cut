@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.3
+
+- **Mejor compatibilidad con juegos.** Corregimos un error que dejaba sin sonido los clips de League of Legends y de otros juegos que se abren desde un launcher.
+- **Pista propia para el juego.** El audio del juego se guarda separado del de su launcher, para que elijas cuál queda en el clip.
+
 ## 0.6.2
 
 - **Solución de FPS.** Corregimos un error que impedía guardar los clips con los fotogramas por segundo elegidos.

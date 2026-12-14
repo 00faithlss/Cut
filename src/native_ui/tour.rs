@@ -16,50 +16,24 @@ pub(super) struct Tour {
     generation: usize,
 }
 
-/// Lo que abre el botón principal de cada paso.
-#[derive(Clone, Copy)]
-enum Go {
-    /// Una pestaña, o la ventana de la Biblioteca.
-    Tab(Tab),
-    /// El formulario de la web para reportar un problema.
-    Report,
-}
-
 struct Step {
     name: &'static str,
     title: &'static str,
     body: &'static str,
     action: &'static str,
-    go: Go,
+    /// La pestaña (o la ventana de la Biblioteca) que abre el botón.
+    go: Tab,
     art: fn(&Theme) -> Div,
 }
 
-const STEPS: [Step; 3] = [
-    Step {
-        name: "FPS",
-        title: "Tus clips con los FPS que elegiste",
-        body: "Corregimos un error que impedía guardar los clips con los fotogramas por segundo elegidos. En Clips › Video y audio puedes ver cuántas imágenes nuevas recibe Cut por segundo.",
-        action: "Ver en Clips",
-        go: Go::Tab(Tab::Clips),
-        art: fps_art,
-    },
-    Step {
-        name: "Reportar",
-        title: "Reporta un problema desde Cut",
-        body: "Pulsa Reportar en la barra lateral y cuéntanos qué falló. Se abre la web con tu versión de Cut ya puesta, y no necesitas registrarte.",
-        action: "Reportar un problema",
-        go: Go::Report,
-        art: report_art,
-    },
-    Step {
-        name: "Audio",
-        title: "Audio más parejo al mezclar",
-        body: "Solucionamos un error que provocaba variaciones en el audio al mezclar el sonido del juego y las voces.",
-        action: "Ver el mezclador",
-        go: Go::Tab(Tab::Capture),
-        art: audio_art,
-    },
-];
+const STEPS: [Step; 1] = [Step {
+    name: "Juegos",
+    title: "Tus juegos vuelven a sonar",
+    body: "Corregimos un error que dejaba sin sonido los clips de League of Legends y de otros juegos que se abren desde un launcher. El juego ahora tiene su propia pista.",
+    action: "Ver el mezclador",
+    go: Tab::Capture,
+    art: game_art,
+}];
 
 fn label(text: &'static str, color: Hsla) -> Div {
     widgets::mono_text(text, 12., color).font_weight(FontWeight::MEDIUM)
@@ -95,32 +69,12 @@ fn rows(th: &Theme, items: &[(&'static str, &'static str, &'static str, bool)]) 
         .children(items.iter().map(row))
 }
 
-fn fps_art(th: &Theme) -> Div {
+fn game_art(th: &Theme) -> Div {
     rows(
         th,
         &[
-            ("monitor", "FPS del clip", "Los que elegiste", true),
-            ("frame_next", "Imágenes repetidas", "Solo si faltan", false),
-        ],
-    )
-}
-
-fn report_art(th: &Theme) -> Div {
-    rows(
-        th,
-        &[
-            ("flag", "Reportar", "En la barra lateral", true),
-            ("globe", "Página web", "Sin registrarte", false),
-        ],
-    )
-}
-
-fn audio_art(th: &Theme) -> Div {
-    rows(
-        th,
-        &[
-            ("sound", "Sonido del juego", "Parejo", true),
-            ("mic", "Voces", "Parejo", true),
+            ("game", "League of Legends", "Con sonido", true),
+            ("sound", "Launcher", "En otra pista", false),
         ],
     )
 }
@@ -146,16 +100,9 @@ impl Studio {
         cx.notify();
     }
 
-    fn tour_go(&mut self, go: Go, cx: &mut Context<Self>) {
+    fn tour_go(&mut self, go: Tab, cx: &mut Context<Self>) {
         self.close_tour(cx);
-        match go {
-            Go::Tab(tab) => self.set_tab(tab, cx),
-            Go::Report => cx.open_url(&format!(
-                "{}?v={}",
-                super::overlays::REPORT_PAGE,
-                env!("CARGO_PKG_VERSION")
-            )),
-        }
+        self.set_tab(go, cx);
     }
 
     pub(super) fn tour_dialog(&mut self, th: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
