@@ -305,31 +305,25 @@ fn application_for(
     processes: &HashMap<u32, (u32, String)>,
     pid: u32,
     own_pid: u32,
-) -> Option<(Source, u32)> {
+) -> Option<Source> {
     let (_, label) = processes.get(&pid)?;
-    let mut root = pid;
-    let mut current = pid;
-    let mut visited = HashSet::new();
-    while visited.insert(current) {
-        // El WebView y los auxiliares de Cut pertenecen al árbol de la app.
-        if current == own_pid {
-            return None;
-        }
-        let Some((parent, name)) = processes.get(&current) else {
-            break;
-        };
-        if name.eq_ignore_ascii_case(label) {
-            root = current;
-        }
-        current = *parent;
+    // El WebView y los auxiliares de Cut pertenecen al árbol de la app.
+    if ancestry(processes, pid).any(|current| current == own_pid) {
+        return None;
     }
-    Some((
-        Source {
-            id: format!("app:{}", label.to_lowercase()),
-            label: label.clone(),
-        },
-        root,
-    ))
+    Some(Source {
+        id: format!("app:{}", label.to_lowercase()),
+        label: label.clone(),
+    })
+}
+
+/// El proceso y sus antecesores que siguen abiertos, del más cercano al más lejano.
+fn ancestry(processes: &HashMap<u32, (u32, String)>, pid: u32) -> impl Iterator<Item = u32> + '_ {
+    let mut visited = HashSet::new();
+    std::iter::successors(Some(pid), |current| {
+        processes.get(current).map(|(parent, _)| *parent)
+    })
+    .take_while(move |current| processes.contains_key(current) && visited.insert(*current))
 }
 
 fn group_processes(
@@ -337,46 +331,52 @@ fn group_processes(
     pids: HashSet<u32>,
     own_pid: u32,
 ) -> Vec<Application> {
-    let mut applications: HashMap<String, Application> = HashMap::new();
-    let mut pids: Vec<_> = pids.into_iter().collect();
-    pids.sort_unstable();
-    for pid in pids {
-        let Some((source, root)) = application_for(processes, pid, own_pid) else {
+    let mut active: Vec<_> = pids
+        .into_iter()
+        .filter_map(|pid| {
+            let source = application_for(processes, pid, own_pid)?;
+            Some((ancestry(processes, pid).count(), pid, source))
+        })
+        .collect();
+    // De los antecesores a los descendientes: cada proceso ya sabe si su padre se captura.
+    active.sort_unstable_by_key(|(depth, pid, _)| (*depth, *pid));
+
+    // El loopback de Windows incluye el proceso y sus hijos directos, aunque tengan
+    // otro nombre, pero no sus nietos. Un juego abierto por un launcher
+    // (RiotClientServices > LeagueClient > League of Legends) necesita su propia captura.
+    let mut roots: HashMap<u32, Source> = HashMap::new();
+    for (_, pid, source) in active {
+        let parent = processes[&pid].0;
+        if roots.contains_key(&pid) || roots.contains_key(&parent) {
             continue;
-        };
-        let app = applications
+        }
+        // Capturar el padre del mismo nombre reúne las pestañas de un navegador en una
+        // sola captura. Si el abuelo ya se captura, el padre entraría dos veces.
+        let shared = processes.get(&parent).is_some_and(|(grandparent, name)| {
+            name.eq_ignore_ascii_case(&source.label) && !roots.contains_key(grandparent)
+        });
+        if shared {
+            roots.retain(|root, _| processes[root].0 != parent);
+            roots.insert(parent, source);
+        } else {
+            roots.insert(pid, source);
+        }
+    }
+
+    let mut roots: Vec<_> = roots.into_iter().collect();
+    roots.sort_unstable_by_key(|(pid, _)| *pid);
+    let mut applications: HashMap<String, Application> = HashMap::new();
+    for (pid, source) in roots {
+        applications
             .entry(source.id.clone())
             .or_insert_with(|| Application {
                 source,
                 pids: Vec::new(),
-            });
-        if !app.pids.contains(&root) {
-            app.pids.push(root);
-        }
-    }
-    // El loopback de un proceso ya incluye sus hijos, incluso si tienen otro nombre.
-    let roots: HashSet<_> = applications
-        .values()
-        .flat_map(|app| app.pids.iter().copied())
-        .collect();
-    for app in applications.values_mut() {
-        app.pids.retain(|pid| {
-            let mut current = *pid;
-            let mut visited = HashSet::new();
-            while visited.insert(current) {
-                let Some((parent, _)) = processes.get(&current) else {
-                    break;
-                };
-                if *parent != *pid && roots.contains(parent) {
-                    return false;
-                }
-                current = *parent;
-            }
-            true
-        });
+            })
+            .pids
+            .push(pid);
     }
     let mut apps: Vec<_> = applications.into_values().collect();
-    apps.retain(|app| !app.pids.is_empty());
     apps.sort_by(|a, b| a.source.id.cmp(&b.source.id));
     apps
 }
@@ -502,8 +502,7 @@ pub fn monitor_mixer(
                 render_sessions(&enumerator, |control| {
                     if let Ok(pid) = control.get_process_id()
                         && pid != 0
-                        && let Some((source, _)) =
-                            application_for(&processes, pid, std::process::id())
+                        && let Some(source) = application_for(&processes, pid, std::process::id())
                         && let Ok(meter) = control.get_audiometerinformation()
                     {
                         sessions.push(RenderMeter {
@@ -1388,20 +1387,91 @@ mod tests {
         );
     }
 
+    fn captured(
+        processes: &HashMap<u32, (u32, String)>,
+        active: impl IntoIterator<Item = u32>,
+    ) -> Vec<(String, Vec<u32>)> {
+        group_processes(processes, active.into_iter().collect(), 99)
+            .into_iter()
+            .map(|app| (app.source.label, app.pids))
+            .collect()
+    }
+
     #[test]
     fn no_mezcla_dos_veces_el_audio_de_un_hijo_con_otro_nombre() {
         let tree = HashMap::from([
             (10, (1, "browser".into())),
             (11, (10, "renderer".into())),
-            (12, (11, "utility".into())),
             (20, (1, "Discord".into())),
         ]);
-        let apps = group_processes(&tree, HashSet::from([10, 11, 12, 20]), 99);
-        let roots: Vec<_> = apps
-            .iter()
-            .flat_map(|app| app.pids.iter().copied())
-            .collect();
-        assert_eq!(roots, vec![10, 20]);
+        assert_eq!(
+            captured(&tree, [10, 11, 20]),
+            vec![("browser".into(), vec![10]), ("Discord".into(), vec![20])]
+        );
+    }
+
+    #[test]
+    fn captura_aparte_el_juego_que_abre_un_launcher() {
+        let tree = HashMap::from([
+            (10, (1, "RiotClientServices".into())),
+            (11, (10, "LeagueClient".into())),
+            (12, (11, "League of Legends".into())),
+            (13, (11, "LeagueClientUx".into())),
+        ]);
+        let riot = ("RiotClientServices".to_string(), vec![10]);
+        let game = ("League of Legends".to_string(), vec![12]);
+        // El cliente de League entra por Riot; el juego es nieto y no.
+        assert_eq!(
+            captured(&tree, [10, 11, 12]),
+            vec![game.clone(), riot.clone()]
+        );
+        assert_eq!(captured(&tree, [10, 12]), vec![game.clone(), riot]);
+        // Sin audio de Riot, el cliente ya incluye el juego que abre.
+        assert_eq!(
+            captured(&tree, [11, 12]),
+            vec![("LeagueClient".into(), vec![11])]
+        );
+        assert_eq!(captured(&tree, [12]), vec![game]);
+    }
+
+    /// Windows graba cada captura con el proceso y sus hijos directos.
+    #[test]
+    fn cada_proceso_con_audio_entra_una_sola_vez() {
+        // Todos los árboles de cinco procesos, con nombres iguales o distintos.
+        for shape in 0..120u32 {
+            for names in 0..32u32 {
+                let mut rest = shape;
+                let tree: HashMap<u32, (u32, String)> = (0..5)
+                    .map(|i| {
+                        let parent = rest % (i + 1);
+                        rest /= i + 1;
+                        // El 1 es un proceso que ya no existe.
+                        let name = if names >> i & 1 == 0 { "juego" } else { "otro" };
+                        (
+                            10 + i,
+                            (if parent == 0 { 1 } else { 9 + parent }, name.into()),
+                        )
+                    })
+                    .collect();
+                for active in 1..32u32 {
+                    let active: Vec<u32> = (0..5)
+                        .filter(|i| active >> i & 1 == 1)
+                        .map(|i| 10 + i)
+                        .collect();
+                    let roots: Vec<u32> = captured(&tree, active.iter().copied())
+                        .into_iter()
+                        .flat_map(|(_, pids)| pids)
+                        .collect();
+                    for pid in &active {
+                        let times = roots
+                            .iter()
+                            .filter(|root| *root == pid || **root == tree[pid].0)
+                            .count();
+                        assert_eq!(times, 1, "{pid} en {tree:?}, activos {active:?}: {roots:?}");
+                    }
+                }
+            }
+        }
     }
 
     // Each fixture is the PCM returned by a Windows process-tree capture:
