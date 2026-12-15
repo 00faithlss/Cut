@@ -163,6 +163,51 @@ const APPS: &[&str] = &[
     "cut",
 ];
 
+/// Programas que abren juegos, con sus ventanas y auxiliares.
+const LAUNCHERS: &[&str] = &[
+    "steam",
+    "steamwebhelper",
+    "epicgameslauncher",
+    "epicwebhelper",
+    "battle.net",
+    "riotclientservices",
+    "riotclientux",
+    "riotclientuxrender",
+    "riot client",
+    "leagueclient",
+    "leagueclientux",
+    "leagueclientuxrender",
+    "eadesktop",
+    "ealauncher",
+    "origin",
+    "ubisoftconnect",
+    "upc",
+    "uplaywebcore",
+    "galaxyclient",
+    "galaxyclient helper",
+    "xboxpcapp",
+    "hyp",
+    "wgc",
+    "itch",
+    "heroic",
+    "playnite.desktopapp",
+    "playnite.fullscreenapp",
+    "curseforge",
+    "amazon games",
+    "amazon games ui",
+];
+
+/// `true` si el programa abre juegos pero no es uno. Recibe el nombre sin `.exe`.
+pub fn is_launcher(name: &str) -> bool {
+    let name = name.trim().to_lowercase();
+    LAUNCHERS.contains(&name.as_str()) || name.contains("launcher")
+}
+
+/// `true` si es un programa de escritorio conocido. Recibe el nombre sin `.exe`.
+pub fn is_desktop_app(name: &str) -> bool {
+    APPS.contains(&name.trim().to_lowercase().as_str())
+}
+
 /// Juegos añadidos a mano en Ajustes: rutas completas de sus ejecutables.
 static ADDED: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
 
@@ -282,7 +327,7 @@ fn detect(window: &Window, seen: Seen) -> Option<String> {
     if added_game(&window.process) {
         return Some(added_name(Path::new(&window.process)));
     }
-    if stem.is_empty() || APPS.contains(&stem.as_str()) {
+    if stem.is_empty() || is_desktop_app(&stem) || LAUNCHERS.contains(&stem.as_str()) {
         return None;
     }
     let path = Path::new(&window.process);

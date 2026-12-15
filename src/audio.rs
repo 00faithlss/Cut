@@ -244,8 +244,7 @@ fn active_applications(enumerator: &DeviceEnumerator, settings: &Settings) -> Ca
         }
     } else {
         let processes = processes();
-        let sources = group_processes(&processes, pids, std::process::id());
-        capture_plan(&processes, sources, settings)
+        capture_plan(&processes, pids, std::process::id(), settings)
     }
 }
 
@@ -326,10 +325,13 @@ fn ancestry(processes: &HashMap<u32, (u32, String)>, pid: u32) -> impl Iterator<
     .take_while(move |current| processes.contains_key(current) && visited.insert(*current))
 }
 
+/// `unsafe_roots` son los procesos que no se pueden capturar por una exclusión: no
+/// cuentan como captura de sus hijos, que necesitan la suya.
 fn group_processes(
     processes: &HashMap<u32, (u32, String)>,
     pids: HashSet<u32>,
     own_pid: u32,
+    unsafe_roots: &HashSet<u32>,
 ) -> Vec<Application> {
     let mut active: Vec<_> = pids
         .into_iter()
@@ -344,16 +346,34 @@ fn group_processes(
     // El loopback de Windows incluye el proceso y sus hijos directos, aunque tengan
     // otro nombre, pero no sus nietos. Un juego abierto por un launcher
     // (RiotClientServices > LeagueClient > League of Legends) necesita su propia captura.
+    //
+    // Capturar un launcher incluiría el juego que abrió, con el nombre, el volumen y el
+    // interruptor del launcher. Mientras el juego tenga audio, se graba solo el juego.
+    let is_launcher = |pid: &u32| {
+        processes
+            .get(pid)
+            .is_some_and(|(_, name)| crate::clip_folder::is_launcher(name))
+    };
+    let launchers_with_game: HashSet<u32> = active
+        .iter()
+        .filter(|(_, pid, _)| !is_launcher(pid))
+        .map(|(_, pid, _)| processes[pid].0)
+        .filter(is_launcher)
+        .collect();
     let mut roots: HashMap<u32, Source> = HashMap::new();
     for (_, pid, source) in active {
         let parent = processes[&pid].0;
-        if roots.contains_key(&pid) || roots.contains_key(&parent) {
+        let covered = roots.contains_key(&parent) && !unsafe_roots.contains(&parent);
+        if roots.contains_key(&pid) || covered || launchers_with_game.contains(&pid) {
             continue;
         }
         // Capturar el padre del mismo nombre reúne las pestañas de un navegador en una
         // sola captura. Si el abuelo ya se captura, el padre entraría dos veces.
         let shared = processes.get(&parent).is_some_and(|(grandparent, name)| {
-            name.eq_ignore_ascii_case(&source.label) && !roots.contains_key(grandparent)
+            name.eq_ignore_ascii_case(&source.label)
+                && !roots.contains_key(grandparent)
+                && !unsafe_roots.contains(&parent)
+                && !launchers_with_game.contains(&parent)
         });
         if shared {
             roots.retain(|root, _| processes[root].0 != parent);
@@ -388,7 +408,8 @@ struct CapturePlan {
 
 fn capture_plan(
     processes: &HashMap<u32, (u32, String)>,
-    mut sources: Vec<Application>,
+    active: HashSet<u32>,
+    own_pid: u32,
     settings: &Settings,
 ) -> CapturePlan {
     let mut blocked = HashMap::<String, HashSet<u32>>::new();
@@ -413,6 +434,7 @@ fn capture_plan(
             current = *parent;
         }
     }
+    let mut sources = group_processes(processes, active, own_pid, &unsafe_roots);
     for source in &mut sources {
         if !settings.gain(&source.source.id).include {
             continue;
@@ -1391,7 +1413,7 @@ mod tests {
         processes: &HashMap<u32, (u32, String)>,
         active: impl IntoIterator<Item = u32>,
     ) -> Vec<(String, Vec<u32>)> {
-        group_processes(processes, active.into_iter().collect(), 99)
+        group_processes(processes, active.into_iter().collect(), 99, &HashSet::new())
             .into_iter()
             .map(|app| (app.source.label, app.pids))
             .collect()
@@ -1426,48 +1448,117 @@ mod tests {
             vec![game.clone(), riot.clone()]
         );
         assert_eq!(captured(&tree, [10, 12]), vec![game.clone(), riot]);
-        // Sin audio de Riot, el cliente ya incluye el juego que abre.
-        assert_eq!(
-            captured(&tree, [11, 12]),
-            vec![("LeagueClient".into(), vec![11])]
-        );
+        // El juego conserva su pista aunque el cliente que lo abre tenga audio.
+        assert_eq!(captured(&tree, [11, 12]), vec![game.clone()]);
         assert_eq!(captured(&tree, [12]), vec![game]);
+    }
+
+    #[test]
+    fn el_juego_no_se_graba_con_el_nombre_de_su_launcher() {
+        let tree = HashMap::from([
+            (10, (1, "steam".into())),
+            (11, (10, "steamwebhelper".into())),
+            (12, (10, "hades".into())),
+        ]);
+        // Sin juego, una sola captura reúne el launcher y sus ventanas.
+        assert_eq!(captured(&tree, [10, 11]), vec![("steam".into(), vec![10])]);
+        assert_eq!(
+            captured(&tree, [10, 11, 12]),
+            vec![
+                ("hades".into(), vec![12]),
+                ("steamwebhelper".into(), vec![11])
+            ]
+        );
+    }
+
+    #[test]
+    fn excluir_el_launcher_no_silencia_el_juego() {
+        // Uno conocido y otro que Cut no reconoce como launcher.
+        for launcher in ["steam", "tienda"] {
+            let tree = HashMap::from([(10, (1, launcher.to_string())), (11, (10, "hades".into()))]);
+            let mut settings = Settings::default();
+            settings.tracks.insert(
+                format!("app:{launcher}"),
+                Gain {
+                    include: false,
+                    volume: 100,
+                },
+            );
+            let plan = capture_plan(&tree, HashSet::from([10, 11]), 99, &settings);
+            let game = plan
+                .sources
+                .iter()
+                .find(|app| app.source.id == "app:hades")
+                .expect("Falta el juego");
+            assert_eq!(game.pids, vec![11]);
+            assert!(!plan.blocked.contains_key("app:hades"));
+        }
     }
 
     /// Windows graba cada captura con el proceso y sus hijos directos.
     #[test]
     fn cada_proceso_con_audio_entra_una_sola_vez() {
-        // Todos los árboles de cinco procesos, con nombres iguales o distintos.
-        for shape in 0..120u32 {
-            for names in 0..32u32 {
-                let mut rest = shape;
-                let tree: HashMap<u32, (u32, String)> = (0..5)
-                    .map(|i| {
-                        let parent = rest % (i + 1);
-                        rest /= i + 1;
-                        // El 1 es un proceso que ya no existe.
-                        let name = if names >> i & 1 == 0 { "juego" } else { "otro" };
-                        (
-                            10 + i,
-                            (if parent == 0 { 1 } else { 9 + parent }, name.into()),
-                        )
-                    })
+        const NAMES: [&str; 3] = ["juego", "otro", "steam"];
+        // Todos los árboles de cuatro procesos, con cada nombre excluido o ninguno.
+        for (shape, names, excluded) in (0..24u32)
+            .flat_map(|shape| (0..81usize).map(move |names| (shape, names)))
+            .flat_map(|(shape, names)| (0..4).map(move |excluded| (shape, names, excluded)))
+        {
+            let (mut shape, mut names) = (shape, names);
+            let tree: HashMap<u32, (u32, String)> = (0..4)
+                .map(|i| {
+                    // El 1 es un proceso que ya no existe.
+                    let parent = match shape % (i + 1) {
+                        0 => 1,
+                        parent => 9 + parent,
+                    };
+                    shape /= i + 1;
+                    let name = NAMES[names % 3];
+                    names /= 3;
+                    (10 + i, (parent, name.into()))
+                })
+                .collect();
+            let mut settings = Settings::default();
+            if let Some(name) = NAMES.get(excluded) {
+                let gain = Gain {
+                    include: false,
+                    volume: 100,
+                };
+                settings.tracks.insert(format!("app:{name}"), gain);
+            }
+            let allowed = |pid: &u32| NAMES.get(excluded) != Some(&tree[pid].1.as_str());
+            for active in 1..16u32 {
+                let active: HashSet<u32> = (0..4)
+                    .filter(|i| active >> i & 1 == 1)
+                    .map(|i| 10 + i)
                     .collect();
-                for active in 1..32u32 {
-                    let active: Vec<u32> = (0..5)
-                        .filter(|i| active >> i & 1 == 1)
-                        .map(|i| 10 + i)
-                        .collect();
-                    let roots: Vec<u32> = captured(&tree, active.iter().copied())
-                        .into_iter()
-                        .flat_map(|(_, pids)| pids)
-                        .collect();
-                    for pid in &active {
-                        let times = roots
+                let plan = capture_plan(&tree, active.clone(), 99, &settings);
+                let roots: Vec<u32> = plan
+                    .sources
+                    .iter()
+                    .filter(|app| settings.gain(&app.source.id).include)
+                    .flat_map(|app| app.pids.iter().copied())
+                    .collect();
+                let blocked: HashSet<u32> = plan.blocked.values().flatten().copied().collect();
+                for pid in tree.keys() {
+                    let times = roots
+                        .iter()
+                        .filter(|root| *root == pid || **root == tree[pid].0)
+                        .count();
+                    let context = || format!("{pid} en {tree:?}, {active:?}: {roots:?}");
+                    if !allowed(pid) {
+                        assert_eq!(times, 0, "Se grabó un excluido: {}", context());
+                        continue;
+                    }
+                    assert!(times <= 1, "Entra dos veces: {}", context());
+                    // Solo se deja fuera un launcher cuyo juego ya se graba aparte, o
+                    // el que no se puede separar de una aplicación excluida.
+                    let launcher = tree[pid].1 == "steam"
+                        && active
                             .iter()
-                            .filter(|root| *root == pid || **root == tree[pid].0)
-                            .count();
-                        assert_eq!(times, 1, "{pid} en {tree:?}, activos {active:?}: {roots:?}");
+                            .any(|game| tree[game].0 == *pid && tree[game].1 != "steam");
+                    if active.contains(pid) && !launcher && !blocked.contains(pid) {
+                        assert_eq!(times, 1, "Se perdió: {}", context());
                     }
                 }
             }
@@ -1510,7 +1601,7 @@ mod tests {
             (11, (10, "renderer".into())),
             (20, (1, "player".into())),
         ]);
-        let sources = group_processes(&tree, HashSet::from([10, 11, 20]), 99);
+        let sources = group_processes(&tree, HashSet::from([10, 11, 20]), 99, &HashSet::new());
         let output = render_capture_plan(&sources, &Settings::default())?;
         // 1000 + 3000 + 2000; capturing renderer again would produce 9000.
         assert_eq!(output.level, 6000.0 / 32768.0);
@@ -1549,8 +1640,7 @@ mod tests {
                 volume: 100,
             },
         );
-        let sources = group_processes(&tree, HashSet::from([10, 11, 20]), 99);
-        let plan = capture_plan(&tree, sources, &settings);
+        let plan = capture_plan(&tree, HashSet::from([10, 11, 20]), 99, &settings);
         let output = render_capture_plan(&plan.sources, &settings)?;
         // Windows cannot subtract one child from an INCLUDE tree, so only
         // the independent player(2000) is safe to capture.
@@ -1581,8 +1671,7 @@ mod tests {
         );
         // renderer(11) has no active audio session yet; its existing process
         // can start playing before the next discovery interval.
-        let sources = group_processes(&tree, HashSet::from([10, 20, 30]), 99);
-        let plan = capture_plan(&tree, sources, &settings);
+        let plan = capture_plan(&tree, HashSet::from([10, 20, 30]), 99, &settings);
         let output = render_capture_plan(&plan.sources, &settings)?;
         assert_eq!(output.level, 2500.0 / 32768.0);
         assert!(!output.packets.is_empty());
@@ -1631,7 +1720,12 @@ mod tests {
             (40, (0, "cut".into())),
             (41, (40, "msedgewebview2".into())),
         ]);
-        let apps = group_processes(&processes, HashSet::from([11, 12, 22, 31, 41]), 40);
+        let apps = group_processes(
+            &processes,
+            HashSet::from([11, 12, 22, 31, 41]),
+            40,
+            &HashSet::new(),
+        );
         let grouped: Vec<_> = apps
             .iter()
             .map(|app| (app.source.id.as_str(), app.pids.as_slice()))

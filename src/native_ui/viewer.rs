@@ -776,11 +776,17 @@ impl Viewer {
                     )
                 } else {
                     match track.kind {
-                        TrackKind::Game => (
-                            "game",
-                            track_name(track, &self.entry.game),
-                            "Audio del juego",
-                        ),
+                        TrackKind::Game => {
+                            let name = track_name(track, &self.entry.game);
+                            let (icon, sub) = if crate::clip_folder::is_launcher(&name) {
+                                ("sound", "Audio del launcher")
+                            } else if crate::clip_folder::is_desktop_app(&name) {
+                                ("sound", "Audio de la aplicación")
+                            } else {
+                                ("game", "Audio del juego")
+                            };
+                            (icon, name, sub)
+                        }
                         TrackKind::Discord => ("discord", "Discord".into(), "Chat de voz"),
                         TrackKind::Spotify => ("spotify", "Spotify".into(), "Música"),
                         TrackKind::Mic => ("mic", "Micrófono".into(), "Tu voz"),
