@@ -1,8 +1,9 @@
-//! Pestaña Biblioteca: los clips grabados en cuadrícula o lista, con búsqueda,
-//! filtros, selección de varios, papelera con deshacer y el reproductor flotante.
+//! Pestaña Biblioteca: los clips y los pantallazos en cuadrícula o lista, con búsqueda,
+//! filtros, selección de varios, papelera con deshacer y los visores flotantes.
 use super::{
     Studio, Tab,
     editor::field::Field,
+    photo::{PhotoEvent, PhotoViewer},
     theme::{self, Theme, hex, hexa, px},
     viewer::{Mode, Viewer, ViewerEvent},
     widgets::{self, cta, ghost, icon},
@@ -13,7 +14,7 @@ use crate::{
         model::Framing,
         player::{Image, Screen, Shot, Thumbs},
     },
-    library::{self, Entry, Local},
+    library::{self, Entry, Local, Media},
 };
 use gpui::{prelude::*, *};
 use std::{
@@ -45,6 +46,7 @@ enum Kind {
     All,
     Replays,
     Cuts,
+    Photos,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -181,8 +183,8 @@ pub(super) struct Gallery {
     loaded: bool,
     scanning: bool,
     again: bool,
-    scanner: Option<mpsc::Sender<(PathBuf, bool)>>,
-    directory: PathBuf,
+    scanner: Option<mpsc::Sender<(library::Folders, bool)>>,
+    folders: library::Folders,
     checked: Instant,
     found_tx: mpsc::Sender<library::Scan>,
     found_rx: mpsc::Receiver<library::Scan>,
@@ -229,6 +231,7 @@ pub(super) struct Gallery {
     width: Rc<Cell<f32>>,
     seen: u64,
     pub(super) viewer: Option<Entity<Viewer>>,
+    pub(super) photo: Option<Entity<PhotoViewer>>,
     /// El buscador tiene el foco (se lee en cada dibujo, donde hay ventana).
     pub(super) search_focused: bool,
 }
@@ -242,13 +245,48 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// Cómo nombrar estos archivos, en singular y en plural: "archivo" si hay de los dos.
+fn noun<'a>(entries: impl IntoIterator<Item = &'a Arc<Entry>>) -> (&'static str, &'static str) {
+    let (mut clips, mut photos) = (false, false);
+    for entry in entries {
+        photos |= entry.is_photo();
+        clips |= !entry.is_photo();
+    }
+    match (clips, photos) {
+        (true, true) => ("archivo", "archivos"),
+        (false, true) => ("pantallazo", "pantallazos"),
+        _ => ("clip", "clips"),
+    }
+}
+
+/// "12 clips · 3 pantallazos · 1,2 GB".
+fn summary(entries: &[Arc<Entry>]) -> String {
+    let photos = entries.iter().filter(|e| e.is_photo()).count();
+    let clips = entries.len() - photos;
+    let mut parts = Vec::new();
+    if clips > 0 {
+        parts.push(plural(clips, "clip", "clips"));
+    }
+    if photos > 0 {
+        parts.push(plural(photos, "pantallazo", "pantallazos"));
+    }
+    parts.push(library::size(entries.iter().map(|e| e.bytes).sum()));
+    parts.join(" · ")
+}
+
 fn shot(entry: &Entry, time: f64) -> Shot {
-    let r = entry.clip.recorded;
-    let last = entry.dur() - 0.5 / f64::from(r.fps.max(1));
+    let (path, size, last) = match &entry.media {
+        Media::Clip(clip) => {
+            let r = clip.recorded;
+            let last = entry.dur() - 0.5 / f64::from(r.fps.max(1));
+            (&clip.path, (r.w, r.h), last)
+        }
+        Media::Photo(width, height) => (&entry.path, (*width, *height), 0.),
+    };
     Shot {
-        path: entry.clip.path.clone(),
+        path: path.clone(),
         time: time.min(last).max(0.),
-        view: View::on_canvas(&Framing::default(), (r.w, r.h), POSTER),
+        view: View::on_canvas(&Framing::default(), size, POSTER),
         size: POSTER,
         texts: Vec::new(),
     }
@@ -367,7 +405,7 @@ impl Gallery {
             scanning: false,
             again: false,
             scanner: None,
-            directory: PathBuf::new(),
+            folders: library::Folders::default(),
             checked: Instant::now(),
             found_tx,
             found_rx,
@@ -412,6 +450,7 @@ impl Gallery {
             width: Rc::new(Cell::new(0.)),
             seen: 0,
             viewer: None,
+            photo: None,
             search_focused: false,
         }
     }
@@ -443,7 +482,20 @@ impl Studio {
         self.check_folder(true);
     }
 
+    fn folders(&self) -> library::Folders {
+        library::Folders {
+            clips: self.state.directory.clone(),
+            photos: self.state.photos.clone(),
+        }
+    }
+
+    fn folders_changed(&self) -> bool {
+        self.gallery.folders.clips != self.state.directory
+            || self.gallery.folders.photos != self.state.photos
+    }
+
     fn check_folder(&mut self, force: bool) {
+        let folders = self.folders();
         let g = &mut self.gallery;
         if g.scanning {
             g.again |= force;
@@ -453,8 +505,8 @@ impl Studio {
             .scanner
             .get_or_insert_with(|| library::scanner(!self.library, g.found_tx.clone()));
         g.checked = Instant::now();
-        g.directory.clone_from(&self.state.directory);
-        g.scanning = scanner.send((g.directory.clone(), force)).is_ok();
+        g.folders.clone_from(&folders);
+        g.scanning = scanner.send((folders, force)).is_ok();
         if !g.scanning {
             g.scanner = None;
         }
@@ -479,9 +531,7 @@ impl Studio {
             let done = !matches!(scan, library::Scan::Preview(_));
             if done {
                 self.gallery.scanning = false;
-                if std::mem::take(&mut self.gallery.again)
-                    || self.gallery.directory != self.state.directory
-                {
+                if std::mem::take(&mut self.gallery.again) || self.folders_changed() {
                     self.rescan();
                     continue;
                 }
@@ -576,7 +626,7 @@ impl Studio {
         }
         if visible
             && !self.gallery.scanning
-            && (self.gallery.directory != self.state.directory
+            && (self.folders_changed()
                 || self.gallery.checked.elapsed() > Duration::from_millis(1500))
         {
             self.check_folder(false);
@@ -595,8 +645,9 @@ impl Studio {
             .live()
             .filter(|e| match g.kind {
                 Kind::All => true,
-                Kind::Replays => !e.cut,
+                Kind::Replays => !e.cut && !e.is_photo(),
                 Kind::Cuts => e.cut,
+                Kind::Photos => e.is_photo(),
             })
             .filter(|e| !g.only_favorites || g.favorites.contains(&e.path))
             .filter(|e| g.game.as_ref().is_none_or(|game| &e.game == game))
@@ -691,7 +742,7 @@ impl Studio {
         self.gallery.recycling.push(std::thread::spawn(move || {
             if let Err(error) = library::recycle(&paths) {
                 crate::log_warn!("Biblioteca: {error}");
-                controller.notice(format!("No se pudieron eliminar los clips. {error}"));
+                controller.notice(format!("No se pudo enviar a la papelera. {error}"));
             }
         }));
     }
@@ -703,6 +754,11 @@ impl Studio {
             || self
                 .gallery
                 .viewer
+                .as_ref()
+                .is_some_and(|v| v.read(cx).saving())
+            || self
+                .gallery
+                .photo
                 .as_ref()
                 .is_some_and(|v| v.read(cx).saving())
     }
@@ -736,12 +792,13 @@ impl Studio {
         }
         self.gallery.sel.retain(|p| !paths.contains(p));
         let n = paths.len();
+        let (one, many) = self.named(&paths);
         self.gallery.pending = paths;
         self.say(
             if n == 1 {
-                "Clip enviado a la papelera.".to_string()
+                format!("{} enviado a la papelera.", library::capital(one))
             } else {
-                format!("{n} clips enviados a la papelera.")
+                format!("{n} {many} enviados a la papelera.")
             },
             true,
             cx,
@@ -754,15 +811,63 @@ impl Studio {
             self.gallery.removed.remove(path);
         }
         let n = back.len();
+        let (one, many) = self.named(&back);
         self.say(
             if n == 1 {
-                "Clip restaurado.".to_string()
+                format!("{} restaurado.", library::capital(one))
             } else {
-                format!("{n} clips restaurados.")
+                format!("{n} {many} restaurados.")
             },
             false,
             cx,
         );
+    }
+
+    /// Cómo nombrar los archivos de `paths`.
+    fn named(&self, paths: &[PathBuf]) -> (&'static str, &'static str) {
+        noun(
+            self.gallery
+                .entries
+                .iter()
+                .filter(|e| paths.contains(&e.path)),
+        )
+    }
+
+    fn is_photo(&self, path: &PathBuf) -> bool {
+        self.gallery.find(path).is_some_and(|e| e.is_photo())
+    }
+
+    /// Ctrl C: la imagen de un pantallazo, o los archivos en cualquier otro caso.
+    fn copy_any(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        match paths.as_slice() {
+            [one] if self.is_photo(one) => self.copy_photo(one.clone(), cx),
+            _ => self.copy_files(paths, cx),
+        }
+    }
+
+    /// Deja la imagen en el portapapeles, lista para pegarla en un chat.
+    fn copy_photo(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let work = cx.background_spawn(async move {
+            crate::photo::Photo::open(&path)
+                .and_then(|photo| photo.clipboard())
+                .map_err(|error| error.to_string())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                let result = result.and_then(|image| {
+                    library::copy_image(this.hwnd, &image).map_err(|error| error.to_string())
+                });
+                match result {
+                    Ok(()) => {
+                        this.gallery.sel.clear();
+                        this.say("Pantallazo copiado. Pégalo donde quieras.", false, cx);
+                    }
+                    Err(error) => this.say(format!("No se pudo copiar. {error}"), false, cx),
+                }
+            });
+        })
+        .detach();
     }
 
     fn copy_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -788,6 +893,7 @@ impl Studio {
     fn toggle_favorite(&mut self, path: &Path, cx: &mut Context<Self>) {
         let on = !self.gallery.favorites.contains(path);
         let text = match crate::clip_space::set_favorite(path, on) {
+            Ok(()) if on && self.is_photo(&path.to_path_buf()) => "Añadido a favoritos.".into(),
             Ok(()) if on => {
                 "Añadido a favoritos. No se borra al llegar al límite de espacio.".into()
             }
@@ -835,11 +941,11 @@ impl Studio {
         let name = name.trim_end_matches('.').to_string();
         let same = rename.path.file_stem().is_some_and(|stem| stem == &*name);
         let taken = || {
-            let target = rename.path.with_file_name(format!("{name}.mp4"));
+            let target = crate::clip_space::renamed(&rename.path, &name);
             let itself = target.to_string_lossy().to_lowercase()
                 == rename.path.to_string_lossy().to_lowercase();
             (!itself && target.exists())
-                .then(|| "Ya hay un clip con ese nombre en la carpeta.".to_string())
+                .then(|| "Ya hay un archivo con ese nombre en la carpeta.".to_string())
         };
         let error = crate::clip_space::name_error(&name)
             .map(str::to_string)
@@ -867,7 +973,8 @@ impl Studio {
                 }
                 g.sel.retain(|path| *path != from);
                 window.focus(&self.focus);
-                self.say(format!("Renombrado a {name}.mp4"), false, cx);
+                let file = to.file_name().unwrap_or_default().to_string_lossy();
+                self.say(format!("Renombrado a {file}"), false, cx);
                 self.rescan();
             }
             Err(error) => {
@@ -896,7 +1003,11 @@ impl Studio {
         {
             return;
         }
-        let Some(entry) = self.gallery.find(path) else {
+        let Some(clip) = self
+            .gallery
+            .find(path)
+            .and_then(|entry| entry.clip().cloned())
+        else {
             return;
         };
         self.gallery.toast = None;
@@ -913,11 +1024,7 @@ impl Studio {
             clip: path.clone(),
             state: Shared::Working,
         });
-        let (tx, path, clip) = (
-            self.gallery.steps_tx.clone(),
-            path.clone(),
-            entry.clip.clone(),
-        );
+        let (tx, path) = (self.gallery.steps_tx.clone(), path.clone());
         std::thread::spawn(move || {
             let mut last = Instant::now();
             let result = crate::discord::prepare(&clip, &mut |value| {
@@ -1001,6 +1108,8 @@ impl Studio {
         }
     }
 
+    /// Abre el reproductor o, si es un pantallazo, su visor. `Mode::Trim` empieza por el
+    /// recorte en los dos.
     fn open_viewer(
         &mut self,
         path: &PathBuf,
@@ -1014,8 +1123,24 @@ impl Studio {
         self.gallery.menu = None;
         self.gallery.toast = None;
         let light = self.light;
+        let source = match &entry.media {
+            Media::Clip(clip) => clip.clone(),
+            Media::Photo(width, height) => {
+                let (size, crop) = ((*width, *height), mode == Mode::Trim);
+                let owner = self.hwnd;
+                let photo = cx.new(|cx| PhotoViewer::new(entry, size, crop, light, owner, cx));
+                cx.subscribe_in(&photo, window, |this, _, event: &PhotoEvent, window, cx| {
+                    this.photo_event(event, window, cx)
+                })
+                .detach();
+                window.focus(&photo.read(cx).focus.clone());
+                self.gallery.photo = Some(photo);
+                cx.notify();
+                return;
+            }
+        };
         let directory = self.state.directory.clone();
-        let viewer = cx.new(|cx| Viewer::new(entry, mode, light, directory, window, cx));
+        let viewer = cx.new(|cx| Viewer::new(entry, source, mode, light, directory, window, cx));
         cx.subscribe_in(
             &viewer,
             window,
@@ -1065,6 +1190,31 @@ impl Studio {
         cx.notify();
     }
 
+    fn photo_event(&mut self, event: &PhotoEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let PhotoEvent::Reveal(path) = event {
+            self.reveal_files(vec![path.clone()]);
+            return;
+        }
+        if let Some(photo) = self.gallery.photo.take() {
+            let images = photo.update(cx, |photo, _| photo.take_images());
+            self.gallery.trash.extend(images);
+        }
+        window.focus(&self.focus);
+        if window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+        match event {
+            PhotoEvent::Delete(path) => self.ask_delete(vec![path.clone()], cx),
+            PhotoEvent::Saved(path) => {
+                let file = path.file_name().unwrap_or_default().to_string_lossy();
+                self.say(format!("Recorte guardado: {file}"), false, cx);
+                self.rescan();
+            }
+            PhotoEvent::Close | PhotoEvent::Reveal(_) => {}
+        }
+        cx.notify();
+    }
+
     fn toggle_sel(&mut self, path: &PathBuf, cx: &mut Context<Self>) {
         if let Some(i) = self.gallery.sel.iter().position(|p| p == path) {
             self.gallery.sel.remove(i);
@@ -1102,6 +1252,7 @@ impl Studio {
             || self.gallery.confirm.is_some()
             || self.gallery.rename.is_some()
             || self.gallery.viewer.is_some()
+            || self.gallery.photo.is_some()
             || self.gallery.search.read(cx).focused(window)
         {
             return;
@@ -1131,14 +1282,14 @@ impl Studio {
                 }
             }
             ("e", false) => {
-                if let Some(path) = self.target() {
+                if let Some(path) = self.target().filter(|path| !self.is_photo(path)) {
                     self.open_editor(&path, cx);
                 }
             }
             ("c", true) => {
                 let paths = self.targets();
                 if !paths.is_empty() {
-                    self.copy_files(paths, cx);
+                    self.copy_any(paths, cx);
                 }
             }
             ("delete", false) => {
@@ -1184,8 +1335,9 @@ impl Studio {
     }
 
     fn scrub_to(&mut self, path: &PathBuf, x: f32, cx: &mut Context<Self>) {
-        // Sin la vista previa, el mouse solo resalta la tarjeta: no se abre el video.
-        if !self.prefs.hover_preview {
+        // Sin la vista previa, el mouse solo resalta la tarjeta: no se abre el video. En
+        // un pantallazo no hay nada que recorrer.
+        if !self.prefs.hover_preview || self.is_photo(path) {
             if self.gallery.hover.as_ref() != Some(path) {
                 self.gallery.hover = Some(path.clone());
                 cx.notify();
@@ -1265,15 +1417,10 @@ impl Studio {
         self.gallery.wanted.clear();
         self.gallery.drawn.clear();
         let live: Vec<_> = self.gallery.live().cloned().collect();
-        let total: u64 = live.iter().map(|e| e.bytes).sum();
-        let summary = if live.is_empty() {
+        let total = if live.is_empty() {
             "Sin clips".to_string()
         } else {
-            format!(
-                "{} · {}",
-                plural(live.len(), "clip", "clips"),
-                library::size(total)
-            )
+            summary(&live)
         };
         let mut out = vec![
             div()
@@ -1291,7 +1438,7 @@ impl Studio {
                         .gap(px(16.))
                         .px(px(8.))
                         .py(px(4.))
-                        .child(widgets::mono_text(summary, 12., th.secondary))
+                        .child(widgets::mono_text(total, 12., th.secondary))
                         .children(self.space_summary(th, cx))
                         .child(
                             ghost(th, "lib-folder")
@@ -1301,8 +1448,15 @@ impl Studio {
                                 .rounded(px(12.))
                                 .child(icon("folder", 16., th.secondary))
                                 .child("Abrir carpeta")
+                                // La de lo que se está mirando.
                                 .on_click(cx.listener(|this, _, _, _| {
-                                    let _ = crate::export_folder::open(&this.state.directory);
+                                    let _ = crate::export_folder::open(
+                                        if this.gallery.kind == Kind::Photos {
+                                            &this.state.photos
+                                        } else {
+                                            &this.state.directory
+                                        },
+                                    );
                                 })),
                         ),
                 )
@@ -1355,7 +1509,7 @@ impl Studio {
                     .text_color(th.muted)
                     .child(head("", Some(24.)))
                     .child(head("", Some(120.)))
-                    .child(head("CLIP", None))
+                    .child(head("ARCHIVO", None))
                     .child(head("DURACIÓN", Some(64.)))
                     .child(head("CALIDAD", Some(112.)))
                     .child(head("TAMAÑO", Some(76.)))
@@ -1403,12 +1557,7 @@ impl Studio {
             .h(gpui::px(1.)),
         );
         for (gi, group) in self.groups(list).into_iter().enumerate() {
-            let bytes: u64 = group.items.iter().map(|e| e.bytes).sum();
-            let meta = format!(
-                "{} · {}",
-                plural(group.items.len(), "clip", "clips"),
-                library::size(bytes)
-            );
+            let meta = summary(&group.items);
             let header = div()
                 .flex()
                 .items_end()
@@ -1506,18 +1655,24 @@ impl Studio {
             Kind::All => 0,
             Kind::Replays => 1,
             Kind::Cuts => 2,
+            Kind::Photos => 3,
         };
         let kinds = self.segmented(
             th,
             "lib-kind",
-            vec!["Todo".into(), "Replays".into(), "Recortes".into()],
+            vec![
+                "Todo".into(),
+                "Replays".into(),
+                "Recortes".into(),
+                "Pantallazos".into(),
+            ],
             kind,
             false,
             34.,
             12.,
             false,
             |this, i| {
-                this.gallery.kind = [Kind::All, Kind::Replays, Kind::Cuts][i];
+                this.gallery.kind = [Kind::All, Kind::Replays, Kind::Cuts, Kind::Photos][i];
             },
             cx,
         );
@@ -1737,7 +1892,7 @@ impl Studio {
             .gap(px(12.))
             .mb(px(36.))
             .child(search)
-            .child(solid().w(px(300.)).child(kinds))
+            .child(solid().w(px(400.)).child(kinds))
             .child(solid().child(favorites))
             .child(solid().child(games))
             .child(div().flex_1())
@@ -1838,6 +1993,7 @@ impl Studio {
 
     fn clip_menu(&self, th: &Theme, path: &Path, cx: &mut Context<Self>) -> Div {
         let path = &path.to_path_buf();
+        let photo = self.is_photo(path);
         let item =
             |id: &'static str, name: &'static str, label: &'static str, key: &'static str| {
                 menu_item(th, id)
@@ -1846,11 +2002,22 @@ impl Studio {
                     .child(widgets::mono_text(key, 11., th.muted))
             };
         let p = path.clone();
-        let play = item("lib-m-play", "play", "Reproducir", "Enter").on_click(
+        let play = if photo {
+            item("lib-m-play", "expand", "Ver", "Enter")
+        } else {
+            item("lib-m-play", "play", "Reproducir", "Enter")
+        }
+        .on_click(
             cx.listener(move |this, _, window, cx| this.open_viewer(&p, Mode::Play, window, cx)),
         );
         let p = path.clone();
-        let trim = item("lib-m-trim", "scissors", "Recorte rápido", "R").on_click(
+        let trim = item(
+            "lib-m-trim",
+            "scissors",
+            if photo { "Recortar" } else { "Recorte rápido" },
+            "R",
+        )
+        .on_click(
             cx.listener(move |this, _, window, cx| this.open_viewer(&p, Mode::Trim, window, cx)),
         );
         let p = path.clone();
@@ -1885,10 +2052,22 @@ impl Studio {
         let discord = item("lib-m-discord", "discord", "Copiar para Discord", "20 MB")
             .on_click(cx.listener(move |this, _, _, cx| this.copy_for_discord(&p, cx)));
         let p = path.clone();
-        let copy = item("lib-m-copy", "copy", "Copiar archivo", "Ctrl C").on_click(cx.listener(
+        let copy = item(
+            "lib-m-copy",
+            "copy",
+            "Copiar archivo",
+            if photo { "" } else { "Ctrl C" },
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.gallery.menu = None;
+            this.copy_files(vec![p.clone()], cx);
+        }));
+        let p = path.clone();
+        let image = item("lib-m-image", "camera", "Copiar imagen", "Ctrl C").on_click(cx.listener(
             move |this, _, _, cx| {
                 this.gallery.menu = None;
-                this.copy_files(vec![p.clone()], cx);
+                this.copy_photo(p.clone(), cx);
+                cx.notify();
             },
         ));
         let p = path.clone();
@@ -1924,13 +2103,14 @@ impl Studio {
         menu_box(th, 264.)
             .child(play)
             .child(trim)
-            .child(edit)
+            .when(!photo, |d| d.child(edit))
             .child(menu_line(th))
             .child(favorite)
             .child(rename)
             .child(menu_line(th))
+            .when(photo, |d| d.child(image))
             .child(copy)
-            .child(discord)
+            .when(!photo, |d| d.child(discord))
             .child(reveal)
             .child(menu_line(th))
             .child(delete)
@@ -2061,7 +2241,8 @@ impl Studio {
         let selecting = !self.gallery.sel.is_empty();
         let menu_open = self.gallery.menu == Some(Menu::Clip(path.clone()));
         let hover = self.gallery.hover.as_ref() == Some(&path) || menu_open;
-        let scrubbing = hover && !menu_open && self.prefs.hover_preview;
+        let photo = entry.is_photo();
+        let scrubbing = hover && !menu_open && !photo && self.prefs.hover_preview;
         let x = if scrubbing { self.gallery.x } else { 0.35 };
         let image = self
             .gallery
@@ -2088,9 +2269,12 @@ impl Studio {
             } else {
                 "Seleccionar"
             }
+        } else if photo {
+            "Ver"
         } else {
             "Reproducir"
         };
+        let label = scrubbing || (photo && hover && !menu_open);
         let time_text = if scrubbing {
             format!(
                 "{} / {}",
@@ -2177,9 +2361,12 @@ impl Studio {
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(hex(0xF2F2EF))
-                                .opacity(if scrubbing { 1. } else { 0. })
-                                .mt(px(if scrubbing { 0. } else { 6. }))
-                                .when(!selecting, |d| d.child(icon("play", 13., hex(0xF2F2EF))))
+                                .opacity(if label { 1. } else { 0. })
+                                .mt(px(if label { 0. } else { 6. }))
+                                .when(!selecting, |d| {
+                                    let name = if photo { "expand" } else { "play" };
+                                    d.child(icon(name, 13., hex(0xF2F2EF)))
+                                })
                                 .child(primary),
                         ),
                 )
@@ -2208,6 +2395,15 @@ impl Studio {
                             this.toggle_sel(&p, cx);
                         })),
                 )
+                .when(photo, |d| {
+                    d.child(div().absolute().top(px(12.)).right(px(12.)).child(
+                        chip("Pantallazo", false).px(px(9.)).child(icon(
+                            "camera",
+                            12.,
+                            hex(0xF2F2EF),
+                        )),
+                    ))
+                })
                 .when(entry.cut, |d| {
                     d.child(div().absolute().top(px(12.)).right(px(12.)).child(
                         chip("Recorte", false).px(px(9.)).child(icon(
@@ -2231,17 +2427,18 @@ impl Studio {
                             // Al recorrer el clip, la hora ocupa más ancho: la resolución se
                             // oculta para que no se salga de la miniatura.
                             .when(!scrubbing, |d| {
-                                d.child(
-                                    chip(format!("{}p · {}", entry.lines(), entry.fps()), true)
-                                        .text_color(hex(0xD6D6D2)),
-                                )
+                                d.child(chip(entry.quality(), true).text_color(hex(0xD6D6D2)))
                             })
-                            .child(
-                                chip(time_text, true)
-                                    .ml_auto()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .when(scrubbing, |d| d.bg(th.accent).text_color(hex(0x0A0A0B))),
-                            ),
+                            .when(!photo, |d| {
+                                d.child(
+                                    chip(time_text, true)
+                                        .ml_auto()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .when(scrubbing, |d| {
+                                            d.bg(th.accent).text_color(hex(0x0A0A0B))
+                                        }),
+                                )
+                            }),
                     )
                 })
                 .children(job);
@@ -2347,7 +2544,8 @@ impl Studio {
         let selecting = !self.gallery.sel.is_empty();
         let menu_open = self.gallery.menu == Some(Menu::Clip(path.clone()));
         let hover = self.gallery.hover.as_ref() == Some(&path) || menu_open;
-        let scrubbing = hover && !menu_open && self.prefs.hover_preview;
+        let photo = entry.is_photo();
+        let scrubbing = hover && !menu_open && !photo && self.prefs.hover_preview;
         let x = if scrubbing { self.gallery.x } else { 0.35 };
         let image = self
             .gallery
@@ -2357,11 +2555,13 @@ impl Studio {
             .map(|(_, i)| i.clone())
             .or_else(|| self.gallery.posters.get(&path).cloned());
         // La columna es angosta: al recorrer muestra solo el punto, en naranja.
-        let time_text = library::clock(if scrubbing {
-            f64::from(x) * entry.dur()
+        let time_text = if photo {
+            "—".into()
+        } else if scrubbing {
+            library::clock(f64::from(x) * entry.dur())
         } else {
-            entry.dur()
-        });
+            library::clock(entry.dur())
+        };
         let p = path.clone();
         let thumb = div()
             .id(SharedString::from(format!("lib-rthumb-{}", path.display())))
@@ -2424,6 +2624,11 @@ impl Studio {
                 .child(job.bar(th.ink(0.10), th.accent).w(px(120.)).flex_none())
                 .child(widgets::mono_text(job.amount(), 11., th.muted).flex_none()),
             None => widgets::mono_text(entry.file.clone(), 11., th.muted).truncate(),
+        };
+        let tag = if photo {
+            Some(("camera", "Pantallazo"))
+        } else {
+            entry.cut.then_some(("scissors", "Recorte"))
         };
         let cell = |text: String, w: f32, color: Hsla| {
             widgets::mono_text(text, 12., color)
@@ -2509,7 +2714,7 @@ impl Studio {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(entry.game.clone()),
                             )
-                            .when(entry.cut, |d| {
+                            .when_some(tag, |d, (name, text)| {
                                 d.child(
                                     div()
                                         .flex()
@@ -2523,8 +2728,8 @@ impl Studio {
                                         .text_size(px(11.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(th.secondary)
-                                        .child(icon("scissors", 11., th.secondary))
-                                        .child("Recorte"),
+                                        .child(icon(name, 11., th.secondary))
+                                        .child(text),
                                 )
                             }),
                     )
@@ -2533,13 +2738,15 @@ impl Studio {
             .child(cell(
                 time_text,
                 64.,
-                if scrubbing { th.accent_text } else { th.body() },
+                if scrubbing {
+                    th.accent_text
+                } else if photo {
+                    th.muted
+                } else {
+                    th.body()
+                },
             ))
-            .child(cell(
-                format!("{}p · {}", entry.lines(), entry.fps()),
-                112.,
-                th.secondary,
-            ))
+            .child(cell(entry.quality(), 112., th.secondary))
             .child(cell(library::size(entry.bytes), 76., th.secondary))
             .child(cell(
                 format!("{:02}:{:02}", entry.when.hour, entry.when.minute),
@@ -2557,12 +2764,17 @@ impl Studio {
     fn no_results(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
         let q = self.gallery.search.read(cx).text().trim().to_string();
         let no_favorites = self.gallery.only_favorites && self.gallery.favorites.is_empty();
-        let title = if no_favorites {
+        let photos = self.gallery.kind == Kind::Photos;
+        let no_photos = photos && !self.gallery.live().any(|e| e.is_photo());
+        let what = if photos { "pantallazo" } else { "clip" };
+        let title = if no_photos {
+            "Todavía no tienes pantallazos".to_string()
+        } else if no_favorites {
             "Todavía no tienes favoritos".to_string()
         } else if q.is_empty() {
-            "Ningún clip con estos filtros".to_string()
+            format!("Ningún {what} con estos filtros")
         } else {
-            format!("Ningún clip coincide con «{q}»")
+            format!("Ningún {what} coincide con «{q}»")
         };
         div()
             .flex()
@@ -2590,7 +2802,13 @@ impl Studio {
                             .border_1()
                             .border_color(th.ink(0.08))
                             .child(icon(
-                                if no_favorites { "star" } else { "search" },
+                                if no_photos {
+                                    "camera"
+                                } else if no_favorites {
+                                    "star"
+                                } else {
+                                    "search"
+                                },
                                 22.,
                                 th.secondary,
                             )),
@@ -2609,7 +2827,9 @@ impl Studio {
                             .text_size(px(14.))
                             .line_height(relative(1.6))
                             .text_color(th.secondary)
-                            .child(if no_favorites {
+                            .child(if no_photos {
+                                "Activa el atajo de pantallazos en Ajustes › Atajos, dentro de la ventana principal, y los que saques aparecen aquí."
+                            } else if no_favorites {
                                 "Marca la estrella de un clip para tenerlo a mano aquí. Los favoritos no se borran al llegar al límite de espacio."
                             } else {
                                 "Prueba con otro nombre de juego o de archivo, o quita los filtros para ver toda la biblioteca."
@@ -3100,7 +3320,7 @@ impl Studio {
             return out;
         }
         let selecting = !self.gallery.sel.is_empty();
-        let viewer = self.gallery.viewer.is_some();
+        let viewer = self.gallery.viewer.is_some() || self.gallery.photo.is_some();
         let confirm = self.gallery.confirm.is_some() || self.gallery.rename.is_some();
         let dock = || {
             div()
@@ -3178,6 +3398,12 @@ impl Studio {
         let (_, error, same) = self.rename_state(rename, cx);
         let ready = error.is_none() && !same;
         let field = rename.field.clone();
+        let photo = self.is_photo(&rename.path);
+        let extension = rename
+            .path
+            .extension()
+            .map(|ext| format!(".{}", ext.to_string_lossy()))
+            .unwrap_or_default();
         let edge = if error.is_some() {
             th.danger()
         } else {
@@ -3250,7 +3476,11 @@ impl Studio {
                     .text_size(px(24.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_height(relative(1.2))
-                    .child("Renombrar clip"),
+                    .child(if photo {
+                        "Renombrar pantallazo"
+                    } else {
+                        "Renombrar clip"
+                    }),
             )
             .child(
                 div()
@@ -3258,7 +3488,11 @@ impl Studio {
                     .text_size(px(13.))
                     .line_height(relative(1.6))
                     .text_color(th.secondary)
-                    .child("El archivo también cambia de nombre en la carpeta. Los recortes que ya hiciste de este clip no cambian."),
+                    .child(if photo {
+                        "El archivo también cambia de nombre en la carpeta. Los recortes que ya hiciste de este pantallazo no cambian."
+                    } else {
+                        "El archivo también cambia de nombre en la carpeta. Los recortes que ya hiciste de este clip no cambian."
+                    }),
             )
             .child(
                 div()
@@ -3282,7 +3516,7 @@ impl Studio {
                     .font_family(theme::mono())
                     .text_size(px(13.))
                     .child(div().flex_1().min_w(px(0.)).h(px(22.)).child(field))
-                    .child(div().text_color(th.muted).child(".mp4")),
+                    .child(div().text_color(th.muted).child(extension)),
             )
             .child(
                 div()
@@ -3346,6 +3580,7 @@ impl Studio {
 
     fn selection_bar(&mut self, th: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let n = self.gallery.sel.len();
+        let (one, many) = self.named(&self.gallery.sel);
         let bytes: u64 = self
             .gallery
             .entries
@@ -3391,7 +3626,11 @@ impl Studio {
                         div()
                             .text_size(px(14.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(plural(n, "clip seleccionado", "clips seleccionados")),
+                            .child(plural(
+                                n,
+                                &format!("{one} seleccionado"),
+                                &format!("{many} seleccionados"),
+                            )),
                     )
                     .child(widgets::mono_text(library::size(bytes), 11., th.muted).pb(px(1.))),
             )
@@ -3422,7 +3661,7 @@ impl Studio {
             .child(tool("lib-sel-copy", "copy", "Copiar").on_click(cx.listener(
                 |this, _, _, cx| {
                     let paths = this.gallery.sel.clone();
-                    this.copy_files(paths, cx);
+                    this.copy_any(paths, cx);
                 },
             )))
             .child(
@@ -3489,10 +3728,11 @@ impl Studio {
         let items: Vec<_> = paths.iter().filter_map(|p| self.gallery.find(p)).collect();
         let n = items.len();
         let bytes: u64 = items.iter().map(|e| e.bytes).sum();
+        let (one, many) = noun(&items);
         let title = if n == 1 {
-            "¿Eliminar este clip?".to_string()
+            format!("¿Eliminar este {one}?")
         } else {
-            format!("¿Eliminar {n} clips?")
+            format!("¿Eliminar {n} {many}?")
         };
         let body = format!(
             "{} Liberas {} en el disco.",
@@ -3519,7 +3759,11 @@ impl Studio {
                     .py(px(13.))
                     .px(px(16.))
                     .when(i > 0, |d| d.border_t_1().border_color(th.line))
-                    .child(icon("film", 17., th.muted))
+                    .child(icon(
+                        if e.is_photo() { "camera" } else { "film" },
+                        17.,
+                        th.muted,
+                    ))
                     .child(
                         widgets::mono_text(e.file.clone(), 12., th.body())
                             .flex_1()
@@ -3538,7 +3782,10 @@ impl Studio {
                     .border_color(th.line)
                     .text_size(px(12.))
                     .text_color(th.muted)
-                    .child(format!("y {}", plural(n - 3, "clip más", "clips más"))),
+                    .child(format!(
+                        "y {}",
+                        plural(n - 3, &format!("{one} más"), &format!("{many} más"),)
+                    )),
             );
         }
         let danger = th.danger_fill();

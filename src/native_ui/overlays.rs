@@ -17,7 +17,17 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.pages.dev/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
 pub(super) const REPORT_PAGE: &str = "https://cutreplay.pages.dev/reportar/";
 
-const ITEMS: [(&str, &str, &str); 4] = [
+const ITEMS: [(&str, &str, &str); 6] = [
+    (
+        "camera",
+        "Pantallazos",
+        "Saca un pantallazo del juego o de la pantalla con un atajo. Se guarda como PNG en Imágenes › Cut y puedes cambiar la carpeta en Clips. Actívalo en Ajustes › Atajos.",
+    ),
+    (
+        "library",
+        "Pantallazos en la Biblioteca",
+        "Aparecen junto a tus clips, con su propio filtro. Ábrelos para recortarlos y copiarlos; el recorte se guarda como una imagen nueva.",
+    ),
     (
         "game",
         "Juegos con launcher",
@@ -289,6 +299,7 @@ impl Studio {
                     Shortcut::Save => "Guardar",
                     Shortcut::Short => "Clip corto",
                     Shortcut::Record => "Grabar",
+                    Shortcut::Shot => "Pantallazo",
                     Shortcut::Talk => "Hablar",
                 }
             )

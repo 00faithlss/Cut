@@ -214,6 +214,20 @@ impl Capture {
         }
     }
 
+    /// Cuartos de vuelta hacia la derecha para ver derecha la imagen: DXGI entrega la
+    /// de una pantalla girada sin girar.
+    pub fn turns(&self) -> u8 {
+        match self {
+            Self::Monitor(screen) => match unsafe { screen.duplication.GetDesc() }.Rotation {
+                DXGI_MODE_ROTATION_ROTATE90 => 1,
+                DXGI_MODE_ROTATION_ROTATE180 => 2,
+                DXGI_MODE_ROTATION_ROTATE270 => 3,
+                _ => 0,
+            },
+            Self::Window(_) => 0,
+        }
+    }
+
     /// Tamaño actual de la imagen de origen.
     pub fn size(&self) -> (u32, u32) {
         match self {

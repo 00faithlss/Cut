@@ -127,6 +127,13 @@ impl Studio {
                 .or(self.prefs.record_last)
                 .map_or("Sin tecla".into(), |b| b.label().into())
         };
+        let shot = self.prefs.shot_key;
+        let shot_label: SharedString = if capturing == Some(Shortcut::Shot) {
+            "Pulsa…".into()
+        } else {
+            shot.or(self.prefs.shot_last)
+                .map_or("Sin tecla".into(), |b| b.label().into())
+        };
         let index = |seconds: u64| {
             DURATIONS
                 .iter()
@@ -332,6 +339,43 @@ impl Studio {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.prefs.record_key.is_some() {
                                     this.begin_edit(Shortcut::Record);
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .py(px(20.))
+                    .border_b_1()
+                    .border_color(th.line)
+                    .child(icon("camera", 22., if shot.is_some() { th.meter_hi } else { th.muted }))
+                    .child(texts(
+                        "Sacar pantallazo",
+                        "Guarda un PNG de lo que capturas. Su carpeta se cambia en Clips.".into(),
+                    ))
+                    .child(switch(th, "shot-switch", shot.is_some()).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.toggle_extra(Shortcut::Shot);
+                            cx.notify();
+                        },
+                    )))
+                    .child(
+                        div()
+                            .id("cap-shot")
+                            .when(shot.is_some(), |d| d.cursor_pointer())
+                            .child(keycap(
+                                th,
+                                shot_label,
+                                if capturing == Some(Shortcut::Shot) { Cap::Active } else { Cap::Plain },
+                                shot.is_some() || capturing == Some(Shortcut::Shot),
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.prefs.shot_key.is_some() {
+                                    this.begin_edit(Shortcut::Shot);
                                     cx.notify();
                                 }
                             })),

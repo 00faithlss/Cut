@@ -9,6 +9,7 @@ use crate::{
     audio::ClipAudio,
     codec::{Codec, Support},
     controller::Command as C,
+    export_folder::Folder,
     replay::Storage,
 };
 use gpui::{prelude::*, *};
@@ -664,43 +665,8 @@ impl Studio {
                             ),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .mt(px(24.))
-                    .pt(px(20.))
-                    .border_t_1()
-                    .border_color(th.line)
-                    .child(icon("folder", 18., th.muted))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.))
-                            .child(div().text_size(px(11.)).text_color(th.muted).child("Carpeta de clips"))
-                            .child(
-                                div()
-                                    .font_family(theme::mono())
-                                    .text_size(px(12.))
-                                    .truncate()
-                                    .child(super::widgets::short_path(&self.state.directory, 22)),
-                            ),
-                    )
-                    .child(
-                        ghost(th, "folder-open")
-                            .child("Abrir")
-                            .on_click(cx.listener(|this, _, _, _| this.controller.send(C::Directory))),
-                    )
-                    .child(
-                        ghost(th, "folder-change")
-                            .child("Cambiar…")
-                            .on_click(cx.listener(|this, _, _, _| this.controller.send(C::ChooseDirectory(0)))),
-                    ),
-            );
+            .child(self.folder_row(th, Folder::Clips, cx).mt(px(24.)))
+            .child(self.folder_row(th, Folder::Photos, cx).mt(px(20.)));
 
         let _ = divider;
         vec![
@@ -719,5 +685,56 @@ impl Studio {
                 )
                 .into_any_element(),
         ]
+    }
+
+    /// Una carpeta con su ruta y los botones para abrirla o elegir otra.
+    fn folder_row(&self, th: &Theme, folder: Folder, cx: &mut Context<Self>) -> Div {
+        let (name, path) = match folder {
+            Folder::Clips => ("folder", &self.state.directory),
+            Folder::Photos => ("camera", &self.state.photos),
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .pt(px(20.))
+            .border_t_1()
+            .border_color(th.line)
+            .child(icon(name, 18., th.muted))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(th.muted)
+                            .child(folder.title()),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme::mono())
+                            .text_size(px(12.))
+                            .truncate()
+                            .child(super::widgets::short_path(path, 22)),
+                    ),
+            )
+            .child(
+                ghost(th, ("folder-open", folder as usize))
+                    .child("Abrir")
+                    .on_click(cx.listener(move |this, _, _, _| {
+                        this.controller.send(C::Directory(folder));
+                    })),
+            )
+            .child(
+                ghost(th, ("folder-change", folder as usize))
+                    .child("Cambiar…")
+                    .on_click(cx.listener(move |this, _, _, _| {
+                        this.controller.send(C::ChooseDirectory(folder, 0));
+                    })),
+            )
     }
 }

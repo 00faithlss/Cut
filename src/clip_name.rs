@@ -55,9 +55,20 @@ pub fn safe_game_name(title: &str) -> String {
 }
 
 pub fn create_temporary(directory: &Path, stem: &str) -> io::Result<(PathBuf, File)> {
+    create_temporary_as(directory, stem, "mp4")
+}
+
+pub fn create_temporary_as(
+    directory: &Path,
+    stem: &str,
+    extension: &str,
+) -> io::Result<(PathBuf, File)> {
     loop {
         let id = EXPORT_NUMBER.fetch_add(1, Ordering::Relaxed);
-        let path = directory.join(format!("{stem}.{}-{id}.partial.mp4", std::process::id()));
+        let path = directory.join(format!(
+            "{stem}.{}-{id}.partial.{extension}",
+            std::process::id()
+        ));
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(file) => return Ok((path, file)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -67,13 +78,22 @@ pub fn create_temporary(directory: &Path, stem: &str) -> io::Result<(PathBuf, Fi
 }
 
 pub fn publish(temporary: &Path, directory: &Path, stem: &str) -> io::Result<PathBuf> {
+    publish_as(temporary, directory, stem, "mp4")
+}
+
+pub fn publish_as(
+    temporary: &Path,
+    directory: &Path,
+    stem: &str,
+    extension: &str,
+) -> io::Result<PathBuf> {
     let from = wide_path(&std::fs::canonicalize(temporary)?);
     let absolute_directory = std::fs::canonicalize(directory)?;
     for number in 1.. {
         let name = if number == 1 {
-            format!("{stem}.mp4")
+            format!("{stem}.{extension}")
         } else {
-            format!("{stem}_{number:02}.mp4")
+            format!("{stem}_{number:02}.{extension}")
         };
         let to = wide_path(&absolute_directory.join(&name));
         // El cambio de nombre es atómico y nunca reemplaza otro clip.
@@ -110,7 +130,7 @@ pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
         if error.code() == ERROR_ALREADY_EXISTS.to_hresult() {
             io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                "Ya hay un clip con ese nombre en la carpeta.",
+                "Ya hay un archivo con ese nombre en la carpeta.",
             )
         } else {
             io::Error::other(error)

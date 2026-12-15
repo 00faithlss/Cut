@@ -59,7 +59,7 @@ fn physical_key(virtual_key: u32, scan: u32, extended: bool) -> u8 {
     }
 }
 
-/// Atajos que guardan un clip.
+/// Atajos que guardan un clip o un pantallazo.
 #[derive(Clone, Copy, Deserialize, Serialize)]
 pub struct Keys {
     pub save: Binding,
@@ -67,6 +67,8 @@ pub struct Keys {
     pub short: Option<Binding>,
     /// Iniciar o detener la grabación manual.
     pub record: Option<Binding>,
+    /// Sacar un pantallazo.
+    pub shot: Option<Binding>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +76,7 @@ pub enum Action {
     Save,
     SaveShort,
     Record,
+    Screenshot,
 }
 
 struct Shortcut {
@@ -82,6 +85,7 @@ struct Shortcut {
     save: SaveGate,
     short: SaveGate,
     record: SaveGate,
+    shot: SaveGate,
     trigger: Box<dyn Fn(Action)>,
     talk: TalkGate,
     talk_binding: Option<Binding>,
@@ -126,6 +130,7 @@ fn mouse_wanted() -> bool {
                 || keys.save.uses_mouse()
                 || keys.short.is_some_and(Binding::uses_mouse)
                 || keys.record.is_some_and(Binding::uses_mouse)
+                || keys.shot.is_some_and(Binding::uses_mouse)
         })
     })
 }
@@ -400,6 +405,12 @@ impl Binding {
                 .keys()
                 .all(|key| !matches!(key, 0 | 0x07 | 0x1b | 0xff))
     }
+    /// F7: la tecla que se propone para sacar un pantallazo.
+    pub const SHOT_DEFAULT: Self = Self {
+        key: 0x76,
+        modifiers: 0,
+        extra_keys: [0; 4],
+    };
     /// F8: la tecla que se propone para la grabación manual.
     pub const RECORD_DEFAULT: Self = Self {
         key: 0x77,
@@ -494,6 +505,7 @@ pub fn listen(
                     save: SaveGate::default(),
                     short: SaveGate::default(),
                     record: SaveGate::default(),
+                    shot: SaveGate::default(),
                     trigger: Box::new(trigger),
                     talk: TalkGate::default(),
                     talk_binding: None,
@@ -694,6 +706,7 @@ fn input_event(physical: u8, virtual_key: u8, released: bool) {
             shortcut.save = SaveGate::default();
             shortcut.short = SaveGate::default();
             shortcut.record = SaveGate::default();
+            shortcut.shot = SaveGate::default();
             if let Some(binding) = shortcut.chord.event(physical, virtual_key, released) {
                 *CAPTURED.lock().unwrap() = Some(binding);
             }
@@ -769,6 +782,11 @@ fn input_event(physical: u8, virtual_key: u8, released: bool) {
             && fires(&mut shortcut.record, record)
         {
             (shortcut.trigger)(Action::Record);
+        }
+        if let Some(shot) = keys.shot
+            && fires(&mut shortcut.shot, shot)
+        {
+            (shortcut.trigger)(Action::Screenshot);
         }
     });
 }

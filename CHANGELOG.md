@@ -2,6 +2,8 @@
 
 ## 0.6.3
 
+- **Pantallazos.** Saca un pantallazo del juego o de la pantalla con un atajo. Se guarda como PNG en Imágenes › Cut y puedes cambiar la carpeta en Clips. Actívalo en Ajustes › Atajos.
+- **Pantallazos en la Biblioteca.** Aparecen junto a tus clips, con su propio filtro. Ábrelos para recortarlos y copiarlos; el recorte se guarda como una imagen nueva.
 - **Juegos con launcher.** Corregimos un error que dejaba sin sonido los clips de algunos juegos que se abren desde un launcher.
 - **El juego, en su propia pista.** El audio del juego se guarda con su nombre y separado del launcher, con su propio volumen en el mezclador.
 - **Launcher desactivado, juego con sonido.** Si desactivas un launcher en el mezclador, el juego que abriste desde él se sigue grabando.

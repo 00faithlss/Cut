@@ -20,8 +20,9 @@ use windows::{
             Threading::CREATE_NO_WINDOW,
         },
         UI::Shell::{
-            FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem,
-            SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+            FOLDERID_Pictures, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog,
+            IFileOpenDialog, IShellItem, KF_FLAG_DEFAULT, SHCreateItemFromParsingName,
+            SHGetKnownFolderPath, SIGDN_FILESYSPATH,
         },
     },
     core::{HRESULT, HSTRING, Result},
@@ -29,28 +30,68 @@ use windows::{
 use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
 const KEY: &str = r"Software\Cut";
-const VALUE: &str = "ClipDirectory";
 pub const PICKER_ARG: &str = "--choose-clip-folder";
 
-pub fn load() -> PathBuf {
-    RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey(KEY)
-        .and_then(|key| key.get_value::<OsString, _>(VALUE))
-        .ok()
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| {
+/// Las carpetas que se pueden elegir.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub enum Folder {
+    Clips,
+    Photos,
+}
+
+impl Folder {
+    fn value(self) -> &'static str {
+        match self {
+            Self::Clips => "ClipDirectory",
+            Self::Photos => "ScreenshotDirectory",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Clips => CLIPS_TITLE,
+            Self::Photos => "Carpeta de pantallazos",
+        }
+    }
+
+    fn fallback(self) -> PathBuf {
+        let home = |name| {
             std::env::var_os("USERPROFILE")
                 .map(PathBuf::from)
                 .unwrap_or_else(std::env::temp_dir)
-                .join("Videos")
-                .join("Cut")
-        })
+                .join(name)
+        };
+        match self {
+            Self::Clips => home("Videos"),
+            Self::Photos => pictures().unwrap_or_else(|| home("Pictures")),
+        }
+        .join("Cut")
+    }
 }
 
-pub fn remember(path: &Path) -> std::io::Result<()> {
+/// Imágenes puede estar en otro disco o dentro de OneDrive: la ubicación la da Windows.
+fn pictures() -> Option<PathBuf> {
+    unsafe {
+        let name = SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None).ok()?;
+        let path = OsString::from_wide(name.as_wide());
+        CoTaskMemFree(Some(name.0.cast()));
+        Some(path.into())
+    }
+}
+
+pub fn load(folder: Folder) -> PathBuf {
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(KEY)
+        .and_then(|key| key.get_value::<OsString, _>(folder.value()))
+        .ok()
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| folder.fallback())
+}
+
+pub fn remember(folder: Folder, path: &Path) -> std::io::Result<()> {
     let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(KEY)?;
-    key.set_value(VALUE, &path.as_os_str())
+    key.set_value(folder.value(), &path.as_os_str())
 }
 
 pub fn open(path: &Path) -> std::io::Result<()> {
@@ -131,5 +172,18 @@ fn native_dialog(owner: isize, current: &Path, title: &str) -> Result<Option<Pat
         })();
         CoUninitialize();
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn los_pantallazos_van_a_imagenes_si_no_se_elige_otra_carpeta() {
+        let path = Folder::Photos.fallback();
+        assert!(path.is_absolute());
+        assert_eq!(path.parent(), pictures().as_deref());
+        assert_ne!(path, Folder::Clips.fallback());
     }
 }

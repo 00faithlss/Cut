@@ -288,6 +288,18 @@ impl Drop for Screen {
     }
 }
 
+/// La miniatura de un pantallazo, que no necesita el decodificador de video.
+fn poster(shot: &Shot) -> Result<Image> {
+    let image = crate::photo::Photo::open(&shot.path)?.poster(shot.size);
+    let (width, height) = image.dimensions();
+    Ok(Image {
+        width,
+        height,
+        data: image.into_raw(),
+        boxes: Vec::new(),
+    })
+}
+
 pub const THUMB_WIDTH: u32 = 142;
 
 /// Frames of the timeline: draws the ones in sight and forgets the previous request.
@@ -314,7 +326,12 @@ impl Thumbs {
                     // el proceso auxiliar.
                     let image = match keep.then(|| cache::load(&shot)).flatten() {
                         Some(image) => Ok(image),
-                        None => paint_with(painter, &shot, helper::enabled()).inspect(|image| {
+                        None => if crate::photo::is_photo(&shot.path) {
+                            poster(&shot)
+                        } else {
+                            paint_with(painter, &shot, helper::enabled())
+                        }
+                        .inspect(|image| {
                             if keep {
                                 cache::store(&shot, image);
                             }

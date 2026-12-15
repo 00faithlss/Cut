@@ -20,7 +20,7 @@
 2. Abre Cut. Empieza a capturar la pantalla principal desde el primer momento.
 3. Pulsa **F9** o **Guardar clip**. Un tono breve confirma que el clip quedó guardado en `Videos\Cut`.
 
-Para cambiar la fuente, la calidad o la duración, entra en **Clips**. Para cambiar la carpeta, usa **Clips → Carpeta de clips**.
+Para cambiar la fuente, la calidad o la duración, entra en **Clips**. Para cambiar dónde se guardan los clips o los pantallazos, usa **Clips → Carpeta de clips** y **Clips → Carpeta de pantallazos**.
 
 ## Atajos
 
@@ -31,11 +31,13 @@ Los atajos funcionan con Cut en segundo plano o en la bandeja, también dentro d
 | **Guardar clip** (F9 por defecto) | Teclas y botones del mouse, solos o combinados, incluidos el teclado numérico y los laterales. |
 | **Guardar clip corto** (opcional, se propone F10) | Teclas y botones del mouse, solos o combinados, incluidos el teclado numérico y los laterales. |
 | **Grabación manual** (opcional, se propone F8) | Teclas y botones del mouse, solos o combinados, incluidos el teclado numérico y los laterales. |
+| **Sacar pantallazo** (opcional, se propone F7) | Teclas y botones del mouse, solos o combinados, incluidos el teclado numérico y los laterales. |
 | **Pulsar para hablar** (opcional) | Teclas y botones del mouse, solos o combinados, incluidos el teclado numérico y los laterales. |
 
 - Mantén las teclas y los botones de la combinación juntos y suelta para asignarla.
 - Con **pulsar para hablar** activo, tu voz entra al clip mientras mantienes el atajo. Puedes pulsar otras teclas o guardar un clip mientras hablas.
 - **Guardar clip corto** guarda solo los últimos segundos que elijas, hasta la duración del replay.
+- **Sacar pantallazo** guarda un PNG de la pantalla o la ventana elegida en **Clips**, a su tamaño original. Van a **Imágenes\Cut**, en una carpeta por juego, y puedes elegir otra en **Clips → Carpeta de pantallazos**. También funciona con la captura en pausa.
 - Si eliges una tecla que ya usa otro atajo, Cut te ofrece intercambiarlos o elegir otra.
 
 ## Calidad y duración
@@ -93,9 +95,10 @@ Activa la opción en **Ajustes → Comportamiento** y el replay esperará apagad
 La Biblioteca se abre en su propia ventana, desde la barra lateral o desde la bandeja, y no ocupa memoria mientras está cerrada. Para recorrer un clip pasando el mouse por su miniatura, activa **Ajustes → Comportamiento → Vista previa al pasar el mouse**.
 
 - **Favoritos.** Marca la estrella de un clip o pulsa F. Puedes ver solo los favoritos.
+- **Pantallazos.** Aparecen junto a los clips y tienen su propio filtro. Al abrir uno puedes recortarlo con R, copiar la imagen con Ctrl C o guardar el recorte como un PNG nuevo; el original no cambia.
 - **Renombrar.** Desde el menú del clip o con F2; también cambia el nombre del archivo.
 - **Copiar para Discord.** Deja en el portapapeles una copia de menos de 20 MB. Los clips de más de 5:20 que no quepan necesitan un recorte antes.
-- **Límite de espacio.** En **Ajustes → Espacio** eliges entre 10 y 100 GB. Al guardar un clip y pasar el límite, los más antiguos van a la papelera. Los favoritos y los videos que no son de Cut no se tocan.
+- **Límite de espacio.** En **Ajustes → Espacio** eliges entre 10 y 100 GB. Al guardar un clip y pasar el límite, los más antiguos van a la papelera. Los favoritos, los pantallazos y los videos que no son de Cut no se tocan.
 
 ## Audio
 

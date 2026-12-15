@@ -29,6 +29,9 @@ pub struct Preferences {
     /// Atajo que inicia y detiene la grabación manual; `None` si está desactivado.
     pub record_key: Option<crate::hotkey::Binding>,
     pub record_last: Option<crate::hotkey::Binding>,
+    /// Atajo que saca un pantallazo; `None` si está desactivado.
+    pub shot_key: Option<crate::hotkey::Binding>,
+    pub shot_last: Option<crate::hotkey::Binding>,
     /// Punto rojo y tiempo en una esquina mientras se graba a mano.
     pub record_overlay: bool,
     /// En la Biblioteca, pasar el mouse por una miniatura recorre el clip. Abre el
@@ -60,6 +63,8 @@ impl Default for Preferences {
             short_seconds: 30,
             record_key: None,
             record_last: None,
+            shot_key: None,
+            shot_last: None,
             record_overlay: true,
             hover_preview: false,
             game_only: false,

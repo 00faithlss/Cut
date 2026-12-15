@@ -33,6 +33,7 @@ use crate::{
     gpu::Encoder,
     mp4,
     scale::Scaler,
+    screenshot,
 };
 
 #[path = "replay_store.rs"]
@@ -107,7 +108,7 @@ impl Profile {
         Ok((self.height * 16 / 9, self.height))
     }
 
-    fn target(&self) -> Result<CaptureTarget> {
+    pub fn target(&self) -> Result<CaptureTarget> {
         if self.monitor {
             Ok(CaptureTarget::Monitor(self.id.parse()?))
         } else {
@@ -192,6 +193,7 @@ pub struct Replay {
     meters: Arc<AtomicBool>,
     notices: audio::Notices,
     settings: audio::SharedSettings,
+    shots: mpsc::Sender<screenshot::Request>,
     worker: Option<JoinHandle<()>>,
     audio_worker: Option<JoinHandle<()>>,
 }
@@ -233,6 +235,7 @@ impl Replay {
         let notices: audio::Notices = Default::default();
         let retain = Duration::from_secs(profile.seconds);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let (shots, shot_requests) = mpsc::channel();
         let worker = thread::Builder::new().name("cut-capture".into()).spawn({
             let data = Arc::clone(&data);
             let stop = Arc::clone(&stop);
@@ -250,6 +253,7 @@ impl Replay {
                         include_cursor,
                         codec,
                         force_software,
+                        shots: shot_requests,
                     },
                     &stop,
                     &data,
@@ -318,6 +322,7 @@ impl Replay {
             meters,
             notices,
             settings,
+            shots,
             worker: Some(worker),
             audio_worker: Some(audio_worker),
         })
@@ -442,6 +447,14 @@ impl Replay {
             .inspect_err(|_| self.stop_recording())
     }
 
+    /// Pide la siguiente imagen de la captura; `None` si está detenida.
+    pub fn screenshot(
+        &self,
+    ) -> Option<mpsc::Receiver<std::result::Result<screenshot::Pending, String>>> {
+        let (request, answer) = screenshot::request();
+        (self.active() && self.shots.send(request).is_ok()).then_some(answer)
+    }
+
     /// Cierra el archivo con lo grabado hasta ahora.
     pub fn stop_recording(&self) {
         self.data.lock().unwrap().sink = None;
@@ -553,6 +566,7 @@ struct RecordingRequest {
     include_cursor: bool,
     codec: Codec,
     force_software: bool,
+    shots: mpsc::Receiver<screenshot::Request>,
 }
 
 fn record(
@@ -604,6 +618,7 @@ fn record_frames(
         include_cursor,
         codec,
         force_software,
+        shots,
     } = request;
     // El hilo posee la sesión de captura, las texturas y el codificador.
     let _apartment = crate::com::Mta::enter()?;
@@ -618,6 +633,7 @@ fn record_frames(
         Encoder::select(capture.device(), config, codec, force_software)?;
     let codec = encoder.parameters.codec;
     let source_size = capture.size();
+    let turns = capture.turns();
     crate::log_info!(
         "Captura abierta: {} de {}x{} → {}x{} a {} FPS",
         match target {
@@ -705,6 +721,7 @@ fn record_frames(
                 Some((bgra, target, cursor)) => {
                     // Conserva el cursor como capa independiente durante la captura del monitor.
                     capture.with_frame(clock, Some(cursor), |frame, cursor| {
+                        screenshot::serve(&shots, frame, turns);
                         if let Some(cursor) = cursor.filter(|cursor| cursor.needs_composition()) {
                             bgra.stretch(frame, target, 0)?;
                             nv12.stretch_texture(
@@ -721,6 +738,7 @@ fn record_frames(
                     })
                 }
                 None => capture.with_frame(clock, None, |frame, _| {
+                    screenshot::serve(&shots, frame, turns);
                     Ok(nv12.stretch(frame, &input.texture, input.index)?)
                 }),
             };
