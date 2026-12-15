@@ -29,7 +29,7 @@ struct Step {
 const STEPS: [Step; 1] = [Step {
     name: "Juegos",
     title: "Tus juegos vuelven a sonar",
-    body: "Corregimos un error que dejaba sin sonido los clips de League of Legends y de otros juegos que se abren desde un launcher. El juego ahora tiene su propia pista.",
+    body: "Corregimos un error que dejaba sin sonido los clips de algunos juegos que se abren desde un launcher. Ahora el juego tiene su propia pista, separada de la del launcher.",
     action: "Ver el mezclador",
     go: Tab::Capture,
     art: game_art,
@@ -73,7 +73,7 @@ fn game_art(th: &Theme) -> Div {
     rows(
         th,
         &[
-            ("game", "League of Legends", "Con sonido", true),
+            ("game", "Tu juego", "Con sonido", true),
             ("sound", "Launcher", "En otra pista", false),
         ],
     )

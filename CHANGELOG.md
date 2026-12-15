@@ -2,8 +2,10 @@
 
 ## 0.6.3
 
-- **Mejor compatibilidad con juegos.** Corregimos un error que dejaba sin sonido los clips de League of Legends y de otros juegos que se abren desde un launcher.
-- **Pista propia para el juego.** El audio del juego se guarda separado del de su launcher, para que elijas cuál queda en el clip.
+- **Juegos con launcher.** Corregimos un error que dejaba sin sonido los clips de algunos juegos que se abren desde un launcher.
+- **El juego, en su propia pista.** El audio del juego se guarda con su nombre y separado del launcher, con su propio volumen en el mezclador.
+- **Launcher desactivado, juego con sonido.** Si desactivas un launcher en el mezclador, el juego que abriste desde él se sigue grabando.
+- **Pistas más claras.** Al ver un clip, cada pista indica si el audio es del juego, del launcher o de otra aplicación.
 
 ## 0.6.2
 
