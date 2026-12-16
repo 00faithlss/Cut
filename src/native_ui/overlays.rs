@@ -17,7 +17,7 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.pages.dev/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
 pub(super) const REPORT_PAGE: &str = "https://cutreplay.pages.dev/reportar/";
 
-const ITEMS: [(&str, &str, &str); 6] = [
+const ITEMS: [(&str, &str, &str); 11] = [
     (
         "camera",
         "Pantallazos",
@@ -47,6 +47,31 @@ const ITEMS: [(&str, &str, &str); 6] = [
         "library",
         "Pistas más claras",
         "Al ver un clip, cada pista indica si el audio es del juego, del launcher o de otra aplicación.",
+    ),
+    (
+        "library",
+        "Biblioteca más ágil",
+        "En bibliotecas grandes, puedes recorrer las vistas previas y seleccionar muchos archivos con menos demoras.",
+    ),
+    (
+        "wave",
+        "Menos actividad en segundo plano",
+        "Cut pausa las animaciones de fondo al cambiar a otra ventana y deja de actualizar las miniaturas al minimizarse.",
+    ),
+    (
+        "library",
+        "Biblioteca al frente",
+        "Corregimos un problema que hacía que la Biblioteca se abriera detrás de la ventana principal.",
+    ),
+    (
+        "wave",
+        "Prioridad para la captura",
+        "Si la captura se retrasa, Cut pausa las animaciones y espacia la carga de miniaturas sin bajar la calidad configurada.",
+    ),
+    (
+        "game",
+        "Replay más ligero",
+        "Cut reserva menos memoria para organizar los fotogramas sin acortar los clips.",
     ),
 ];
 

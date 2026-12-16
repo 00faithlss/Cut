@@ -17,10 +17,10 @@ use std::{
 };
 
 use windows::Win32::{
-    System::Threading::CREATE_NO_WINDOW,
+    System::Threading::{CREATE_NO_WINDOW, GetCurrentThreadId},
     UI::WindowsAndMessaging::{
         AllowSetForegroundWindow, DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE,
-        PeekMessageW, QS_ALLINPUT, TranslateMessage,
+        PeekMessageW, PostThreadMessageW, QS_ALLINPUT, TranslateMessage, WM_NULL,
     },
 };
 
@@ -179,6 +179,7 @@ impl Window {
         }
         let spawned = std::env::current_exe().and_then(|exe| {
             Command::new(exe)
+                .env(link::SERVICE_PID, std::process::id().to_string())
                 .arg(match self.target {
                     Target::Main => link::WINDOW,
                     Target::Library => link::LIBRARY,
@@ -210,6 +211,16 @@ impl Window {
         let main = self.main();
         std::thread::spawn(move || feed(input, rx, &writer, main));
         let reader = controller.clone();
+        let service_thread = unsafe { GetCurrentThreadId() };
+        // Atender la apertura sin esperar al siguiente sondeo del servicio.
+        let wake = move || unsafe {
+            let _ = PostThreadMessageW(
+                service_thread,
+                WM_NULL,
+                Default::default(),
+                Default::default(),
+            );
+        };
         std::thread::spawn(move || {
             for line in BufReader::new(output).lines() {
                 let Ok(line) = line else { break };
@@ -217,8 +228,14 @@ impl Window {
                     Ok(ToService::Command(command)) => reader.send(command),
                     Ok(ToService::TalkPreview(open)) => crate::hotkey::set_talk_preview(open),
                     Ok(ToService::Games(games)) => crate::clip_folder::set_added(&games),
-                    Ok(ToService::OpenMain(page)) => *WANT_MAIN.lock().unwrap() = Some(page),
-                    Ok(ToService::OpenLibrary) => WANT_LIBRARY.store(true, Ordering::SeqCst),
+                    Ok(ToService::OpenMain(page)) => {
+                        *WANT_MAIN.lock().unwrap() = Some(page);
+                        wake();
+                    }
+                    Ok(ToService::OpenLibrary) => {
+                        WANT_LIBRARY.store(true, Ordering::SeqCst);
+                        wake();
+                    }
                     Err(error) => crate::log_warn!("Mensaje inválido de la ventana: {error}"),
                 }
             }
@@ -300,7 +317,15 @@ fn feed(mut input: ChildStdin, rx: mpsc::Receiver<ToWindow>, controller: &Contro
     if link::write(&mut input, &ToWindow::State(Box::new(initial))).is_err() {
         return;
     }
+    let mut pressure = false;
     loop {
+        let current = crate::replay::under_pressure();
+        if current != pressure {
+            if link::write(&mut input, &ToWindow::CapturePressure(current)).is_err() {
+                return;
+            }
+            pressure = current;
+        }
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(message) => {
                 if link::write(&mut input, &message).is_err() {

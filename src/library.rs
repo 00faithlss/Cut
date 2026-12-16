@@ -266,6 +266,9 @@ impl Watched {
 pub fn scanner(recent: bool, tx: Sender<Scan>) -> Sender<(Folders, bool)> {
     let (ask, requests) = mpsc::channel::<(Folders, bool)>();
     std::thread::spawn(move || {
+        crate::priority::raise_thread(
+            windows::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL,
+        );
         let _com = crate::com::Mta::enter();
         let mut current = Folders::default();
         let mut watched: Vec<Watched> = Vec::new();

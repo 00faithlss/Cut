@@ -1422,7 +1422,7 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                     .await;
                                 let alive = this.update(cx, |this, cx| {
                                     shown = this.gallery_shown() && this.visible;
-                                    if this.gallery_shown() && this.gallery_poll(this.visible) {
+                                    if shown && this.gallery_poll() {
                                         cx.notify();
                                     }
                                 });
@@ -1472,7 +1472,8 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                             return;
                                         }
                                         let visible = tray::visible(this.hwnd);
-                                        if !tray::active(this.hwnd) {
+                                        let active = tray::active(this.hwnd);
+                                        if !active {
                                             this.stop_talk_preview();
                                             if this.state.mic_preview && !this.library {
                                                 this.controller.send(C::MicPreview(false));
@@ -1487,6 +1488,9 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                         let restored = visible && !this.visible;
                                         if this.visible != visible {
                                             this.visible = visible;
+                                            if !visible {
+                                                this.suspend_posters();
+                                            }
                                             if this.closing.get()
                                                 && let Some(viewer) = &this.gallery.viewer
                                             {
@@ -1556,7 +1560,9 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                                 cx.notify();
                                             }
                                             s.paused = paused;
-                                            s.visible = visible;
+                                            s.visible = visible
+                                                && active
+                                                && !crate::link::capture_pressure();
                                             s.light = light;
                                         });
                                         this.tape.update(cx, |t, cx| {
@@ -1692,7 +1698,8 @@ impl Shell {
                 prev = now;
                 let alive = this.update(cx, |shell, cx| {
                     let mut running = false;
-                    let show_tape = shell.studio.read(cx).tape_visible();
+                    let show_tape =
+                        shell.sea.read(cx).visible && shell.studio.read(cx).tape_visible();
                     shell.sea.update(cx, |s, cx| {
                         if s.advance(dt.min(0.1)) {
                             running = true;

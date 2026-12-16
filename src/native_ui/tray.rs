@@ -5,7 +5,7 @@ use tray_icon::{
 use windows::Win32::{
     Foundation::HWND,
     UI::WindowsAndMessaging::{
-        GetForegroundWindow, IsIconic, IsWindowVisible, SW_HIDE, SW_MINIMIZE, SW_RESTORE,
+        GetForegroundWindow, IsIconic, IsWindowVisible, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
         SetForegroundWindow, ShowWindow,
     },
 };
@@ -27,8 +27,14 @@ pub fn minimize(hwnd: isize) {
 }
 pub fn show(hwnd: isize) {
     unsafe {
-        let _ = ShowWindow(HWND(hwnd as _), SW_RESTORE);
-        let _ = SetForegroundWindow(HWND(hwnd as _));
+        let hwnd = HWND(hwnd as _);
+        let mode = if IsIconic(hwnd).as_bool() {
+            SW_RESTORE
+        } else {
+            SW_SHOW
+        };
+        let _ = ShowWindow(hwnd, mode);
+        let _ = SetForegroundWindow(hwnd);
     }
 }
 /// Lo que muestra la bandeja.

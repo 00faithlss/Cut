@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -16,6 +16,7 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
         Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12},
+        System::SystemInformation::GetTickCount64,
         System::Threading::{
             CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, INFINITE,
             SYNCHRONIZATION_SYNCHRONIZE, SetWaitableTimer, TIMER_MODIFY_STATE, WaitForSingleObject,
@@ -578,7 +579,10 @@ fn record(
 ) -> Result<()> {
     // Una espera breve del historial no debe consumir el tiempo del siguiente fotograma.
     thread::scope(|scope| {
-        let (tx, rx) = mpsc::sync_channel::<(EncodedSample, Option<Parameters>)>(8);
+        // Absorbe hasta un cuarto de segundo de escritura lenta sin bloquear
+        // al codificador. Solo se encolan paquetes ya comprimidos.
+        let capacity = request.config.fps.div_ceil(4).clamp(8, 60) as usize;
+        let (tx, rx) = mpsc::sync_channel::<(EncodedSample, Option<Parameters>)>(capacity);
         let (retain, disk) = (request.retain, request.disk);
         let history = thread::Builder::new()
             .name("cut-replay-history".into())
@@ -600,6 +604,18 @@ fn record(
             .map_err(|_| "Se interrumpió el historial de video.")??;
         result
     })
+}
+
+// El servicio y la interfaz viven en procesos distintos. El servicio solo
+// comunica los cambios de estado, nunca bloquea la captura por la interfaz.
+static PRESSURE_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+fn signal_pressure() {
+    PRESSURE_UNTIL.store(unsafe { GetTickCount64() } + 3000, Ordering::Relaxed);
+}
+
+pub fn under_pressure() -> bool {
+    (unsafe { GetTickCount64() }) < PRESSURE_UNTIL.load(Ordering::Relaxed)
 }
 
 fn record_frames(
@@ -709,10 +725,12 @@ fn record_frames(
                 .map_err(|error| format!("Entrada del codificador {}: {error}", codec.name()))?;
         }
         let now = clock.now()?;
+        let mut advanced = false;
         if now >= next && prepared.len() < capacity {
             let Some(input) = encoder.input_frame()? else {
                 // Deja que el codificador recupere todas las superficies si se saturó.
                 stats.busy += 1;
+                signal_pressure();
                 last_frame = None;
                 timer.wait(Duration::from_millis(1));
                 continue;
@@ -764,6 +782,7 @@ fn record_frames(
                     // No contar el arranque del dispositivo como fotogramas perdidos.
                     next = now;
                 } else if behind >= interval {
+                    signal_pressure();
                     let missed = behind.as_nanos() / interval.as_nanos();
                     stats.late += missed as u64;
                     next += Duration::from_nanos((missed * interval.as_nanos()) as u64);
@@ -783,9 +802,18 @@ fn record_frames(
                     prepared.push_back((input, next));
                 }
                 next += interval;
+                advanced = true;
             }
         }
+        if prepared.len() == capacity {
+            signal_pressure();
+        }
         let until_frame = next.saturating_sub(clock.now()?);
+        // Si ya vence el siguiente cuadro, vuelve a consultar al codificador.
+        // Sin imagen o con la cola llena se mantiene la espera para no girar en vacío.
+        if advanced && until_frame.is_zero() && prepared.len() < capacity {
+            continue;
+        }
         timer.wait(if until_frame.is_zero() {
             Duration::from_millis(1)
         } else if !prepared.is_empty() {

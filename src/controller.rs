@@ -1568,6 +1568,11 @@ impl Controller {
     }
     fn refresh_sources(&self) {
         let (monitors, windows) = capture_sources();
+        // Sin cambios no se avisa: evita copiar y reenviar el estado a las ventanas
+        // cada vez que se reintenta la fuente.
+        if self.read(|s| s.monitors == monitors && s.windows == windows) {
+            return;
+        }
         self.change(|s| {
             s.monitors = monitors;
             s.windows = windows;

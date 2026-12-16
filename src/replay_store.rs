@@ -199,7 +199,15 @@ impl Buffer {
         }
         let cutoff = frame.timestamp.saturating_sub(retain);
         if frame.is_keyframe {
-            self.groups.push_back(Vec::new());
+            // Un GOP dura lo mismo que el anterior: se reserva su tamaño y se
+            // ajusta el que se cierra. Sin esto, a 144 o 165 FPS cada GOP queda
+            // en 256 entradas por duplicación. Solo se mueven los metadatos;
+            // los payloads siguen compartidos.
+            let hint = self.groups.back_mut().map_or(0, |group| {
+                group.shrink_to_fit();
+                group.len()
+            });
+            self.groups.push_back(Vec::with_capacity(hint));
         }
         if let Some(group) = self.groups.back_mut() {
             self.bytes += frame.len();

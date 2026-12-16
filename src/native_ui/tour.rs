@@ -33,7 +33,7 @@ struct Step {
     art: fn(&Theme) -> Div,
 }
 
-const STEPS: [Step; 4] = [
+const STEPS: [Step; 6] = [
     Step {
         name: "Pantallazos",
         title: "Saca pantallazos con un atajo",
@@ -45,7 +45,7 @@ const STEPS: [Step; 4] = [
     Step {
         name: "Biblioteca",
         title: "Recórtalos y cópialos en la Biblioteca",
-        body: "Tus pantallazos aparecen junto a los clips, con su propio filtro. Abre uno para recortarlo o copiarlo; el recorte se guarda como una imagen nueva.",
+        body: "Tus pantallazos aparecen junto a los clips, con su propio filtro. Abre uno para recortarlo o copiarlo. El recorte se guarda como una imagen nueva.",
         action: "Abrir la Biblioteca",
         go: Go::Tab(Tab::Library),
         art: crop_art,
@@ -65,6 +65,22 @@ const STEPS: [Step; 4] = [
         action: "Ver el mezclador",
         go: Go::Tab(Tab::Capture),
         art: tracks_art,
+    },
+    Step {
+        name: "Rendimiento",
+        title: "Una Biblioteca más ágil",
+        body: "La Biblioteca pasa al frente al abrirla. Las vistas previas y la selección son más ágiles. Cut pausa las animaciones de fondo al cambiar de ventana y las miniaturas al minimizarse.",
+        action: "Abrir la Biblioteca",
+        go: Go::Tab(Tab::Library),
+        art: library_art,
+    },
+    Step {
+        name: "Captura",
+        title: "Tu partida tiene prioridad",
+        body: "El replay reserva menos memoria sin acortar los clips. Si la captura se retrasa, Cut pausa las animaciones y espacia la carga de miniaturas para mantener la calidad que elegiste.",
+        action: "Ver la captura",
+        go: Go::Tab(Tab::Capture),
+        art: capture_art,
     },
 ];
 
@@ -184,6 +200,26 @@ fn crop_art(th: &Theme) -> Div {
                 .child(chip("copy", "Copiar", false))
                 .child(chip("save", "Guardar", false)),
         )
+}
+
+fn capture_art(th: &Theme) -> Div {
+    rows(
+        th,
+        &[
+            ("game", "Captura", "Prioritaria", true),
+            ("wave", "Calidad", "Sin cambios", true),
+        ],
+    )
+}
+
+fn library_art(th: &Theme) -> Div {
+    rows(
+        th,
+        &[
+            ("library", "Biblioteca", "Al frente", true),
+            ("wave", "Animaciones de fondo", "En pausa al salir", false),
+        ],
+    )
 }
 
 fn tracks_art(th: &Theme) -> Div {

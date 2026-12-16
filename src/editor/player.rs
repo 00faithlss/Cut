@@ -320,16 +320,34 @@ impl Thumbs {
         let latest = Latest::<Vec<Shot>>::new();
         let inbox = latest.clone();
         std::thread::spawn(move || {
+            if keep {
+                crate::priority::raise_thread(
+                    windows::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL,
+                );
+            }
             work(&inbox.clone(), |painter, shots| {
                 for shot in shots {
+                    if inbox.pending() {
+                        break;
+                    }
                     // Una miniatura ya dibujada se lee del disco: sin abrir el video ni
                     // el proceso auxiliar.
                     let image = match keep.then(|| cache::load(&shot)).flatten() {
                         Some(image) => Ok(image),
-                        None => if crate::photo::is_photo(&shot.path) {
-                            poster(&shot)
-                        } else {
-                            paint_with(painter, &shot, helper::enabled())
+                        None => {
+                            // Espaciar solo las miniaturas sin caché. La reproducción
+                            // y las vistas previas solicitadas con el mouse siguen igual.
+                            if keep && crate::link::capture_pressure() {
+                                std::thread::sleep(Duration::from_millis(80));
+                                if inbox.pending() {
+                                    break;
+                                }
+                            }
+                            if crate::photo::is_photo(&shot.path) {
+                                poster(&shot)
+                            } else {
+                                paint_with(painter, &shot, helper::enabled())
+                            }
                         }
                         .inspect(|image| {
                             if keep {
@@ -338,9 +356,6 @@ impl Thumbs {
                         }),
                     };
                     ready(shot, image);
-                    if inbox.pending() {
-                        break;
-                    }
                 }
             });
         });

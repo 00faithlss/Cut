@@ -178,7 +178,27 @@ struct Group {
     items: Vec<Arc<Entry>>,
 }
 
+#[derive(PartialEq)]
+struct Filters {
+    day: i64,
+    query: String,
+    kind: Kind,
+    sort: Sort,
+    game: Option<String>,
+    only_favorites: bool,
+}
+
+struct LibraryView {
+    filters: Filters,
+    empty: bool,
+    total: String,
+    favorites: usize,
+    groups: Vec<(Group, String)>,
+}
+
 pub(super) struct Gallery {
+    view: Option<Rc<LibraryView>>,
+    posters_dirty: bool,
     entries: Vec<Arc<Entry>>,
     loaded: bool,
     scanning: bool,
@@ -400,6 +420,8 @@ impl Gallery {
         });
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         Self {
+            view: None,
+            posters_dirty: false,
             entries: Vec::new(),
             loaded: false,
             scanning: false,
@@ -524,8 +546,16 @@ impl Studio {
         }
     }
 
+    /// Interrumpe la cola al minimizar. Al volver se piden solo las que faltan.
+    pub(super) fn suspend_posters(&mut self) {
+        self.gallery.thumbs.want(Vec::new());
+        self.gallery.asked.clear();
+        self.gallery.wanted.clear();
+        self.gallery.posters_dirty = false;
+    }
+
     /// Respuestas de los hilos y vigilancia de la carpeta. Devuelve si hay que redibujar.
-    pub(super) fn gallery_poll(&mut self, visible: bool) -> bool {
+    pub(super) fn gallery_poll(&mut self) -> bool {
         let mut redraw = false;
         while let Ok(scan) = self.gallery.found_rx.try_recv() {
             let done = !matches!(scan, library::Scan::Preview(_));
@@ -567,6 +597,8 @@ impl Studio {
             self.gallery.sel.retain(|p| keep.contains_key(p));
             self.gallery.rows.retain(|p, _| keep.contains_key(p));
             self.gallery.areas.retain(|p, _| keep.contains_key(p));
+            self.gallery.view = None;
+            self.gallery.posters_dirty = true;
             self.gallery.entries = list;
             if self.library {
                 self.read_favorites();
@@ -601,15 +633,17 @@ impl Studio {
         // alguna que todavía no estaba pedida.
         // También se vuelve a pedir si el hilo sigue con miniaturas que ya no se ven.
         let g = &mut self.gallery;
-        let wanted: HashSet<&PathBuf> = g.wanted.iter().map(|shot| &shot.path).collect();
-        let new = wanted.iter().any(|path| !g.asked.contains(*path));
-        let stale = g
-            .asked
-            .iter()
-            .any(|path| !wanted.contains(path) && !g.posters.contains_key(path));
-        if new || stale {
-            g.asked = wanted.into_iter().cloned().collect();
-            g.thumbs.want(g.wanted.clone());
+        if std::mem::take(&mut g.posters_dirty) {
+            let wanted: HashSet<&PathBuf> = g.wanted.iter().map(|shot| &shot.path).collect();
+            let new = wanted.iter().any(|path| !g.asked.contains(*path));
+            let stale = g
+                .asked
+                .iter()
+                .any(|path| !wanted.contains(path) && !g.posters.contains_key(path));
+            if new || stale {
+                g.asked = wanted.into_iter().cloned().collect();
+                g.thumbs.want(g.wanted.clone());
+            }
         }
         // Cada miniatura ocupa casi medio mega dos veces: en la ventana y en la GPU.
         if g.posters.len() > MAX_POSTERS {
@@ -624,8 +658,7 @@ impl Studio {
                 g.trash.extend(g.posters.remove(&path));
             }
         }
-        if visible
-            && !self.gallery.scanning
+        if !self.gallery.scanning
             && (self.folders_changed()
                 || self.gallery.checked.elapsed() > Duration::from_millis(1500))
         {
@@ -787,6 +820,7 @@ impl Studio {
         };
         // Lo anterior ya no se puede deshacer.
         self.gallery_flush();
+        self.gallery.view = None;
         for path in &paths {
             self.gallery.removed.insert(path.clone());
         }
@@ -807,6 +841,7 @@ impl Studio {
 
     fn undo(&mut self, cx: &mut Context<Self>) {
         let back = std::mem::take(&mut self.gallery.pending);
+        self.gallery.view = None;
         for path in &back {
             self.gallery.removed.remove(path);
         }
@@ -886,6 +921,7 @@ impl Studio {
     }
 
     fn read_favorites(&mut self) {
+        self.gallery.view = None;
         self.gallery.favorites =
             crate::clip_space::favorites(self.gallery.entries.iter().map(|e| &e.path));
     }
@@ -1334,10 +1370,11 @@ impl Studio {
         cx.notify();
     }
 
-    fn scrub_to(&mut self, path: &PathBuf, x: f32, cx: &mut Context<Self>) {
+    fn scrub_to(&mut self, entry: &Entry, x: f32, cx: &mut Context<Self>) {
+        let path = &entry.path;
         // Sin la vista previa, el mouse solo resalta la tarjeta: no se abre el video. En
         // un pantallazo no hay nada que recorrer.
-        if !self.prefs.hover_preview || self.is_photo(path) {
+        if !self.prefs.hover_preview || entry.is_photo() {
             if self.gallery.hover.as_ref() != Some(path) {
                 self.gallery.hover = Some(path.clone());
                 cx.notify();
@@ -1351,14 +1388,16 @@ impl Studio {
         }
         self.gallery.hover = Some(path.clone());
         self.gallery.x = x;
-        if let Some(entry) = self.gallery.find(path) {
-            // Un cuadro cada 0,2 s del clip basta para recorrerlo.
-            let time = f64::from(x) * entry.dur();
-            let step = (time * 5.).round() as u64;
-            if self.gallery.scrub_asked.as_ref() != Some(&(path.clone(), step)) {
-                self.gallery.scrub_asked = Some((path.clone(), step));
-                self.gallery.scrub.show(shot(&entry, step as f64 / 5.));
-            }
+        // Un cuadro cada 0,2 s del clip basta para recorrerlo.
+        let step = (f64::from(x) * entry.dur() * 5.).round() as u64;
+        if !self
+            .gallery
+            .scrub_asked
+            .as_ref()
+            .is_some_and(|(p, n)| p == path && *n == step)
+        {
+            self.gallery.scrub_asked = Some((path.clone(), step));
+            self.gallery.scrub.show(shot(entry, step as f64 / 5.));
         }
         cx.notify();
     }
@@ -1413,15 +1452,53 @@ impl Studio {
         }
     }
 
+    // El movimiento del mouse y la llegada de miniaturas no cambian la lista.
+    // Un escaneo, borrar/deshacer o cambiar favoritos invalida la vista.
+    fn library_view(&mut self, cx: &App) -> Rc<LibraryView> {
+        let filters = Filters {
+            day: Local::now().ordinal(),
+            query: self.query(cx),
+            kind: self.gallery.kind,
+            sort: self.gallery.sort,
+            game: self.gallery.game.clone(),
+            only_favorites: self.gallery.only_favorites,
+        };
+        if let Some(view) = &self.gallery.view
+            && view.filters == filters
+        {
+            return view.clone();
+        }
+        let live: Vec<_> = self.gallery.live().cloned().collect();
+        let view = Rc::new(LibraryView {
+            filters,
+            empty: live.is_empty(),
+            total: if live.is_empty() {
+                "Sin clips".into()
+            } else {
+                summary(&live)
+            },
+            favorites: live
+                .iter()
+                .filter(|e| self.gallery.favorites.contains(&e.path))
+                .count(),
+            groups: self
+                .groups(self.visible_entries(cx))
+                .into_iter()
+                .map(|group| {
+                    let meta = summary(&group.items);
+                    (group, meta)
+                })
+                .collect(),
+        });
+        self.gallery.view = Some(view.clone());
+        view
+    }
+
     pub(super) fn library(&mut self, th: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.gallery.posters_dirty = true;
         self.gallery.wanted.clear();
         self.gallery.drawn.clear();
-        let live: Vec<_> = self.gallery.live().cloned().collect();
-        let total = if live.is_empty() {
-            "Sin clips".to_string()
-        } else {
-            summary(&live)
-        };
+        let view = self.library_view(cx);
         let mut out = vec![
             div()
                 .flex()
@@ -1438,7 +1515,7 @@ impl Studio {
                         .gap(px(16.))
                         .px(px(8.))
                         .py(px(4.))
-                        .child(widgets::mono_text(total, 12., th.secondary))
+                        .child(widgets::mono_text(view.total.clone(), 12., th.secondary))
                         .children(self.space_summary(th, cx))
                         .child(
                             ghost(th, "lib-folder")
@@ -1462,7 +1539,7 @@ impl Studio {
                 )
                 .into_any_element(),
         ];
-        if !self.gallery.loaded && live.is_empty() {
+        if !self.gallery.loaded && view.empty {
             out.push(
                 widgets::backed(
                     th,
@@ -1475,13 +1552,12 @@ impl Studio {
             );
             return out;
         }
-        if live.is_empty() {
+        if view.empty {
             out.push(self.empty_library(th, cx).into_any_element());
             return out;
         }
-        out.push(self.toolbar(th, cx).into_any_element());
-        let list = self.visible_entries(cx);
-        if list.is_empty() {
+        out.push(self.toolbar(th, view.favorites, cx).into_any_element());
+        if view.groups.is_empty() {
             out.push(self.no_results(th, cx).into_any_element());
             return out;
         }
@@ -1556,8 +1632,7 @@ impl Studio {
             .w_full()
             .h(gpui::px(1.)),
         );
-        for (gi, group) in self.groups(list).into_iter().enumerate() {
-            let meta = summary(&group.items);
+        for (gi, (group, meta)) in view.groups.iter().enumerate() {
             let header = div()
                 .flex()
                 .items_end()
@@ -1570,20 +1645,20 @@ impl Studio {
                         .flex()
                         .items_end()
                         .gap(px(12.))
-                        .child(widgets::h2(group.title))
+                        .child(widgets::h2(group.title.clone()))
                         .when(!group.sub.is_empty(), |d| {
                             d.child(
                                 div()
                                     .pb(px(2.))
                                     .text_size(px(14.))
                                     .text_color(th.muted)
-                                    .child(group.sub),
+                                    .child(group.sub.clone()),
                             )
                         }),
                 ))
                 .child(widgets::backed(
                     th,
-                    widgets::mono_text(meta, 11., th.muted).whitespace_nowrap(),
+                    widgets::mono_text(meta.clone(), 11., th.muted).whitespace_nowrap(),
                 ));
             let body = if list_view {
                 let mut rows = div()
@@ -1649,7 +1724,7 @@ impl Studio {
         out
     }
 
-    fn toolbar(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
+    fn toolbar(&mut self, th: &Theme, count: usize, cx: &mut Context<Self>) -> Div {
         let has_q = !self.gallery.search.read(cx).text().is_empty();
         let kind = match self.gallery.kind {
             Kind::All => 0,
@@ -1849,11 +1924,6 @@ impl Studio {
         }
 
         let only = self.gallery.only_favorites;
-        let count = self
-            .gallery
-            .live()
-            .filter(|e| self.gallery.favorites.contains(&e.path))
-            .count();
         let favorites = ghost(th, "lib-favorites")
             .h(px(44.))
             .pl(px(12.))
@@ -2198,13 +2268,13 @@ impl Studio {
     fn thumb_events(
         &mut self,
         el: Stateful<Div>,
-        path: &Path,
+        entry: &Arc<Entry>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let path = &path.to_path_buf();
+        let path = &entry.path;
         let area = self.gallery.areas.entry(path.clone()).or_default().clone();
         let measure = area.clone();
-        let p = path.clone();
+        let p = entry.clone();
         let q = path.clone();
         el.child(
             canvas(move |bounds, _, _| measure.set(bounds), |_, _, _, _| {})
@@ -2442,7 +2512,7 @@ impl Studio {
                     )
                 })
                 .children(job);
-        let thumb = self.thumb_events(thumb, &path, cx);
+        let thumb = self.thumb_events(thumb, entry, cx);
         let meta = format!(
             "{:02}:{:02} · {}",
             entry.when.hour,
@@ -2600,7 +2670,7 @@ impl Studio {
                         .bg(th.accent),
                 )
             });
-        let thumb = self.thumb_events(thumb, &path, cx);
+        let thumb = self.thumb_events(thumb, entry, cx);
         let fresh = self.gallery.is_new(entry);
         let detail = match self.gallery.jobs.get(&path) {
             Some(job) => div()
@@ -2985,6 +3055,7 @@ impl Studio {
     /// Los últimos clips, en Captura cuando sobra ancho.
     pub(super) fn recent_clips(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
         const SHOWN: usize = library::RECENT;
+        self.gallery.posters_dirty = true;
         self.gallery.wanted.clear();
         self.gallery.drawn.clear();
         let recent: Vec<_> = self.gallery.live().take(SHOWN).cloned().collect();
@@ -3580,17 +3651,21 @@ impl Studio {
 
     fn selection_bar(&mut self, th: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let n = self.gallery.sel.len();
-        let (one, many) = self.named(&self.gallery.sel);
-        let bytes: u64 = self
+        let view = self.library_view(cx);
+        let selected: HashSet<_> = self.gallery.sel.iter().collect();
+        let entries = self
             .gallery
             .entries
             .iter()
-            .filter(|e| self.gallery.sel.contains(&e.path))
-            .map(|e| e.bytes)
-            .sum();
-        let visible = self.visible_entries(cx);
-        let all = !visible.is_empty() && visible.iter().all(|e| self.gallery.sel.contains(&e.path));
-        let paths: Vec<PathBuf> = visible.iter().map(|e| e.path.clone()).collect();
+            .filter(|e| selected.contains(&e.path));
+        let (one, many) = noun(entries.clone());
+        let bytes: u64 = entries.map(|e| e.bytes).sum();
+        let all = !view.groups.is_empty()
+            && view
+                .groups
+                .iter()
+                .flat_map(|(group, _)| &group.items)
+                .all(|e| selected.contains(&e.path));
         let tool = |id: &'static str, name: &'static str, label: &'static str| {
             ghost(th, id)
                 .h(px(38.))
@@ -3653,7 +3728,15 @@ impl Studio {
                         "Seleccionar todo"
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.gallery.sel = if all { Vec::new() } else { paths.clone() };
+                        this.gallery.sel = if all {
+                            Vec::new()
+                        } else {
+                            view.groups
+                                .iter()
+                                .flat_map(|(group, _)| &group.items)
+                                .map(|e| e.path.clone())
+                                .collect()
+                        };
                         cx.notify();
                     })),
             )
