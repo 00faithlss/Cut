@@ -3,7 +3,7 @@
 //! en la hoja de Novedades.
 use super::{
     Studio, Tab,
-    theme::{self, Theme, px},
+    theme::{self, Theme, hex, px},
     widgets::{self, cta, ghost, icon, mark},
 };
 use gpui::{prelude::*, *};
@@ -16,24 +16,57 @@ pub(super) struct Tour {
     generation: usize,
 }
 
+/// Lo que abre el botón de un paso.
+#[derive(Clone, Copy)]
+enum Go {
+    Tab(Tab),
+    /// Una sección de Ajustes.
+    Section(usize),
+}
+
 struct Step {
     name: &'static str,
     title: &'static str,
     body: &'static str,
     action: &'static str,
-    /// La pestaña (o la ventana de la Biblioteca) que abre el botón.
-    go: Tab,
+    go: Go,
     art: fn(&Theme) -> Div,
 }
 
-const STEPS: [Step; 1] = [Step {
-    name: "Juegos",
-    title: "Tus juegos vuelven a sonar",
-    body: "Corregimos un error que dejaba sin sonido los clips de algunos juegos que se abren desde un launcher. Ahora el juego tiene su propia pista, separada de la del launcher.",
-    action: "Ver el mezclador",
-    go: Tab::Capture,
-    art: game_art,
-}];
+const STEPS: [Step; 4] = [
+    Step {
+        name: "Pantallazos",
+        title: "Saca pantallazos con un atajo",
+        body: "Guarda como PNG lo que ves en el juego o en la pantalla. Van a Imágenes › Cut y puedes cambiar la carpeta en Clips. Para empezar, activa el atajo en Ajustes.",
+        action: "Activar el atajo",
+        go: Go::Section(1),
+        art: shot_art,
+    },
+    Step {
+        name: "Biblioteca",
+        title: "Recórtalos y cópialos en la Biblioteca",
+        body: "Tus pantallazos aparecen junto a los clips, con su propio filtro. Abre uno para recortarlo o copiarlo; el recorte se guarda como una imagen nueva.",
+        action: "Abrir la Biblioteca",
+        go: Go::Tab(Tab::Library),
+        art: crop_art,
+    },
+    Step {
+        name: "Juegos",
+        title: "Tus juegos vuelven a sonar",
+        body: "Corregimos un error que dejaba sin sonido los clips de algunos juegos que se abren desde un launcher. Ahora el juego tiene su propia pista, separada de la del launcher.",
+        action: "Ver el mezclador",
+        go: Go::Tab(Tab::Capture),
+        art: game_art,
+    },
+    Step {
+        name: "Pistas",
+        title: "Cada sonido, con su nombre",
+        body: "Al ver un clip, cada pista indica si el audio es del juego, del launcher o de otra aplicación. Y si desactivas un launcher en el mezclador, el juego que abriste desde él se sigue grabando.",
+        action: "Ver el mezclador",
+        go: Go::Tab(Tab::Capture),
+        art: tracks_art,
+    },
+];
 
 fn label(text: &'static str, color: Hsla) -> Div {
     widgets::mono_text(text, 12., color).font_weight(FontWeight::MEDIUM)
@@ -69,6 +102,101 @@ fn rows(th: &Theme, items: &[(&'static str, &'static str, &'static str, bool)]) 
         .children(items.iter().map(row))
 }
 
+/// Una imagen de muestra, igual en los dos temas.
+fn picture() -> Div {
+    div()
+        .relative()
+        .rounded(px(14.))
+        .overflow_hidden()
+        .bg(linear_gradient(
+            140.,
+            linear_color_stop(hex(0x3A3A36), 0.),
+            linear_color_stop(hex(0x1A1A18), 1.),
+        ))
+}
+
+fn shot_art(th: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .child(
+            picture()
+                .h(px(146.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon("camera", 44., hex(0xF2F2EF))),
+        )
+        .child(rows(
+            th,
+            &[("check", "Pantallazo guardado", "Imágenes › Cut", true)],
+        ))
+}
+
+fn crop_art(th: &Theme) -> Div {
+    let accent = hex(theme::ACCENT);
+    let corner = || div().absolute().size(px(12.)).rounded(px(3.)).bg(accent);
+    let chip = |name: &'static str, text: &'static str, on: bool| {
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .h(px(44.))
+            .rounded(px(13.))
+            .border_1()
+            .border_color(if on { th.accent } else { th.ink(0.10) })
+            .bg(if on { th.accent_soft } else { th.ink(0.03) })
+            .text_size(px(13.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(if on { th.text } else { th.secondary })
+            .child(icon(name, 16., if on { th.accent } else { th.muted }))
+            .child(text)
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .child(
+            picture().h(px(166.)).child(
+                div()
+                    .absolute()
+                    .top(px(28.))
+                    .bottom(px(28.))
+                    .left(relative(0.24))
+                    .w(relative(0.5))
+                    .border_2()
+                    .border_color(accent)
+                    .bg(theme::hexa(0xFFFFFF, 0.08))
+                    .child(corner().top(px(-7.)).left(px(-7.)))
+                    .child(corner().top(px(-7.)).right(px(-7.)))
+                    .child(corner().bottom(px(-7.)).left(px(-7.)))
+                    .child(corner().bottom(px(-7.)).right(px(-7.))),
+            ),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(px(10.))
+                .child(chip("scissors", "Recortar", true))
+                .child(chip("copy", "Copiar", false))
+                .child(chip("save", "Guardar", false)),
+        )
+}
+
+fn tracks_art(th: &Theme) -> Div {
+    rows(
+        th,
+        &[
+            ("game", "Tu juego", "Juego", true),
+            ("sound", "Launcher", "Desactivado", false),
+            ("discord", "Discord", "Aplicación", false),
+        ],
+    )
+}
+
 fn game_art(th: &Theme) -> Div {
     rows(
         th,
@@ -100,9 +228,12 @@ impl Studio {
         cx.notify();
     }
 
-    fn tour_go(&mut self, go: Tab, cx: &mut Context<Self>) {
+    fn tour_go(&mut self, go: Go, cx: &mut Context<Self>) {
         self.close_tour(cx);
-        self.set_tab(go, cx);
+        match go {
+            Go::Tab(tab) => self.set_tab(tab, cx),
+            Go::Section(index) => self.open_section(index, cx),
+        }
     }
 
     pub(super) fn tour_dialog(&mut self, th: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
