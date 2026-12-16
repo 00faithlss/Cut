@@ -35,6 +35,14 @@ struct Step {
 
 const STEPS: [Step; 6] = [
     Step {
+        name: "Juegos",
+        title: "Tus juegos vuelven a sonar",
+        body: "Corregimos un error que dejaba sin sonido los clips de algunos juegos que se abren desde un launcher. Aunque silencies el launcher en el mezclador, el juego sigue sonando en tus clips.",
+        action: "Ver el mezclador",
+        go: Go::Tab(Tab::Capture),
+        art: game_art,
+    },
+    Step {
         name: "Pantallazos",
         title: "Saca pantallazos con un atajo",
         body: "Guarda como PNG lo que ves en el juego o en la pantalla. Van a Imágenes › Cut y puedes cambiar la carpeta en Clips. Para empezar, activa el atajo en Ajustes.",
@@ -51,17 +59,17 @@ const STEPS: [Step; 6] = [
         art: crop_art,
     },
     Step {
-        name: "Juegos",
-        title: "Tus juegos vuelven a sonar",
-        body: "Corregimos un error que dejaba sin sonido los clips de algunos juegos que se abren desde un launcher. Ahora el juego tiene su propia pista, separada de la del launcher.",
-        action: "Ver el mezclador",
+        name: "Captura",
+        title: "Tu partida tiene prioridad",
+        body: "Si la captura se retrasa, Cut pausa las animaciones y espacia la carga de miniaturas para mantener la calidad que elegiste. El replay reserva menos memoria sin acortar los clips.",
+        action: "Ver la captura",
         go: Go::Tab(Tab::Capture),
-        art: game_art,
+        art: capture_art,
     },
     Step {
         name: "Pistas",
         title: "Cada sonido, con su nombre",
-        body: "Al ver un clip, cada pista indica si el audio es del juego, del launcher o de otra aplicación. Y si desactivas un launcher en el mezclador, el juego que abriste desde él se sigue grabando.",
+        body: "El juego tiene su propia pista y su propio volumen en el mezclador. Al ver un clip, cada pista indica si el audio es del juego, del launcher o de otra aplicación.",
         action: "Ver el mezclador",
         go: Go::Tab(Tab::Capture),
         art: tracks_art,
@@ -69,18 +77,10 @@ const STEPS: [Step; 6] = [
     Step {
         name: "Rendimiento",
         title: "Una Biblioteca más ágil",
-        body: "La Biblioteca pasa al frente al abrirla. Las vistas previas y la selección son más ágiles. Cut pausa las animaciones de fondo al cambiar de ventana y las miniaturas al minimizarse.",
+        body: "Las vistas previas y la selección son más ágiles. Cut pausa las animaciones de fondo al cambiar de ventana y las miniaturas al minimizarse. La Biblioteca pasa al frente al abrirla.",
         action: "Abrir la Biblioteca",
         go: Go::Tab(Tab::Library),
         art: library_art,
-    },
-    Step {
-        name: "Captura",
-        title: "Tu partida tiene prioridad",
-        body: "El replay reserva menos memoria sin acortar los clips. Si la captura se retrasa, Cut pausa las animaciones y espacia la carga de miniaturas para mantener la calidad que elegiste.",
-        action: "Ver la captura",
-        go: Go::Tab(Tab::Capture),
-        art: capture_art,
     },
 ];
 

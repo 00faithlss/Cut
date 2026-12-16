@@ -19,6 +19,16 @@ pub(super) const REPORT_PAGE: &str = "https://cutreplay.pages.dev/reportar/";
 
 const ITEMS: [(&str, &str, &str); 11] = [
     (
+        "game",
+        "Juegos con launcher",
+        "Corregimos un error que dejaba sin sonido los clips de algunos juegos que se abren desde un launcher.",
+    ),
+    (
+        "sound",
+        "Launcher desactivado, juego con sonido",
+        "Si desactivas un launcher en el mezclador, el juego que abriste desde él se sigue grabando.",
+    ),
+    (
         "camera",
         "Pantallazos",
         "Saca un pantallazo del juego o de la pantalla con un atajo. Se guarda como PNG en Imágenes › Cut y puedes cambiar la carpeta en Clips. Actívalo en Ajustes › Atajos.",
@@ -29,24 +39,14 @@ const ITEMS: [(&str, &str, &str); 11] = [
         "Aparecen junto a tus clips, con su propio filtro. Ábrelos para recortarlos y copiarlos; el recorte se guarda como una imagen nueva.",
     ),
     (
-        "game",
-        "Juegos con launcher",
-        "Corregimos un error que dejaba sin sonido los clips de algunos juegos que se abren desde un launcher.",
+        "wave",
+        "Prioridad para la captura",
+        "Si la captura se retrasa, Cut pausa las animaciones y espacia la carga de miniaturas sin bajar la calidad configurada.",
     ),
     (
         "wave",
         "El juego, en su propia pista",
         "El audio del juego se guarda con su nombre y separado del launcher, con su propio volumen en el mezclador.",
-    ),
-    (
-        "sound",
-        "Launcher desactivado, juego con sonido",
-        "Si desactivas un launcher en el mezclador, el juego que abriste desde él se sigue grabando.",
-    ),
-    (
-        "library",
-        "Pistas más claras",
-        "Al ver un clip, cada pista indica si el audio es del juego, del launcher o de otra aplicación.",
     ),
     (
         "library",
@@ -59,19 +59,19 @@ const ITEMS: [(&str, &str, &str); 11] = [
         "Cut pausa las animaciones de fondo al cambiar a otra ventana y deja de actualizar las miniaturas al minimizarse.",
     ),
     (
-        "library",
-        "Biblioteca al frente",
-        "Corregimos un problema que hacía que la Biblioteca se abriera detrás de la ventana principal.",
-    ),
-    (
-        "wave",
-        "Prioridad para la captura",
-        "Si la captura se retrasa, Cut pausa las animaciones y espacia la carga de miniaturas sin bajar la calidad configurada.",
-    ),
-    (
         "game",
         "Replay más ligero",
         "Cut reserva menos memoria para organizar los fotogramas sin acortar los clips.",
+    ),
+    (
+        "library",
+        "Pistas más claras",
+        "Al ver un clip, cada pista indica si el audio es del juego, del launcher o de otra aplicación.",
+    ),
+    (
+        "library",
+        "Biblioteca al frente",
+        "Corregimos un problema que hacía que la Biblioteca se abriera detrás de la ventana principal.",
     ),
 ];
 
