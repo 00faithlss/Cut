@@ -17,7 +17,7 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.pages.dev/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
 pub(super) const REPORT_PAGE: &str = "https://cutreplay.pages.dev/reportar/";
 
-const ITEMS: [(&str, &str, &str); 11] = [
+const ITEMS: [(&str, &str, &str); 12] = [
     (
         "game",
         "Juegos con launcher",
@@ -72,6 +72,11 @@ const ITEMS: [(&str, &str, &str); 11] = [
         "library",
         "Biblioteca al frente",
         "Corregimos un problema que hacía que la Biblioteca se abriera detrás de la ventana principal.",
+    ),
+    (
+        "game",
+        "Filtro de juegos",
+        "El menú se ajusta a los bordes de la Biblioteca y puedes desplazarte por la lista si hay muchos juegos.",
     ),
 ];
 

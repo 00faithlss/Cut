@@ -1863,17 +1863,23 @@ impl Studio {
                         })),
                 );
             }
+            let menu = menu
+                .id("lib-games-menu")
+                .max_h(px(320.))
+                .overflow_y_scroll()
+                .on_mouse_down_out(
+                    cx.listener(|this, _, _, cx| this.dismiss_menu(Menu::Games, cx)),
+                );
             games = games.child(
-                deferred(
-                    div()
-                        .absolute()
-                        .top(px(52.))
-                        .left_0()
-                        .child(menu.on_mouse_down_out(
-                            cx.listener(|this, _, _, cx| this.dismiss_menu(Menu::Games, cx)),
-                        )),
-                )
-                .with_priority(2),
+                div().absolute().top(px(52.)).right_0().child(
+                    deferred(
+                        anchored()
+                            .anchor(Corner::TopRight)
+                            .snap_to_window_with_margin(px(8.))
+                            .child(menu),
+                    )
+                    .with_priority(2),
+                ),
             );
         }
 

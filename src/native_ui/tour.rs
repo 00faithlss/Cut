@@ -77,7 +77,7 @@ const STEPS: [Step; 6] = [
     Step {
         name: "Rendimiento",
         title: "Una Biblioteca más ágil",
-        body: "Las vistas previas y la selección son más ágiles. Cut pausa las animaciones de fondo al cambiar de ventana y las miniaturas al minimizarse. La Biblioteca pasa al frente al abrirla.",
+        body: "Las vistas previas y la selección son más ágiles. Al cambiar de ventana se pausan las animaciones de fondo y al minimizar, las miniaturas. La Biblioteca se abre al frente y el filtro de juegos se ajusta a la ventana.",
         action: "Abrir la Biblioteca",
         go: Go::Tab(Tab::Library),
         art: library_art,

@@ -13,6 +13,7 @@
 - **Replay más ligero.** Cut reserva menos memoria para organizar los fotogramas sin acortar los clips.
 - **Pistas más claras.** Al ver un clip, cada pista indica si el audio es del juego, del launcher o de otra aplicación.
 - **Biblioteca al frente.** Corregimos un problema que hacía que la Biblioteca se abriera detrás de la ventana principal.
+- **Filtro de juegos.** El menú se ajusta a los bordes de la Biblioteca y puedes desplazarte por la lista si hay muchos juegos.
 
 ## 0.6.2
 
