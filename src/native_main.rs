@@ -57,6 +57,8 @@ mod mp4;
 #[cfg(windows)]
 mod native_ui;
 #[cfg(windows)]
+mod photo;
+#[cfg(windows)]
 mod priority;
 #[cfg(windows)]
 mod recording;
@@ -64,6 +66,8 @@ mod recording;
 mod replay;
 #[cfg(windows)]
 mod scale;
+#[cfg(windows)]
+mod screenshot;
 #[cfg(windows)]
 mod service;
 #[cfg(windows)]
@@ -79,7 +83,7 @@ fn main() {
         let directory = args
             .next()
             .map(std::path::PathBuf::from)
-            .unwrap_or_else(export_folder::load);
+            .unwrap_or_else(|| export_folder::load(export_folder::Folder::Clips));
         if let Err(error) = native_ui::editor::run(light, directory, args.next().map(Into::into)) {
             log_error!("Cut Editor terminó con un error: {error}");
             logs::flush();

@@ -66,13 +66,14 @@ enum Grab {
     },
 }
 
-type Area = Rc<Cell<Bounds<Pixels>>>;
+pub(super) type Area = Rc<Cell<Bounds<Pixels>>>;
 
 /// Distancia, a cada lado de la línea blanca, desde la que se puede tomar.
 const PLAYHEAD_REACH: f32 = 6.;
 
 pub(super) struct Viewer {
     entry: Arc<Entry>,
+    source: Arc<Clip>,
     /// El mismo clip con sus paquetes de audio, que la Biblioteca no guarda.
     clip: Option<Arc<Clip>>,
     light: bool,
@@ -144,7 +145,7 @@ fn track_switch(th: &Theme, id: impl Into<ElementId>, on: bool) -> Stateful<Div>
         )
 }
 
-fn measure(area: &Area) -> impl IntoElement {
+pub(super) fn measure(area: &Area) -> impl IntoElement {
     let area = area.clone();
     canvas(move |bounds, _, _| area.set(bounds), |_, _, _, _| ())
         .absolute()
@@ -153,7 +154,7 @@ fn measure(area: &Area) -> impl IntoElement {
         .size_full()
 }
 
-fn keycap(th: &Theme, key: &'static str) -> Div {
+pub(super) fn keycap(th: &Theme, key: &'static str) -> Div {
     div()
         .font_family(theme::mono())
         .text_size(px(11.))
@@ -170,6 +171,7 @@ fn keycap(th: &Theme, key: &'static str) -> Div {
 impl Viewer {
     pub(super) fn new(
         entry: Arc<Entry>,
+        source: Arc<Clip>,
         mode: Mode,
         light: bool,
         _directory: PathBuf,
@@ -184,10 +186,10 @@ impl Viewer {
         let a = (dur * 0.18 * 10.).round() / 10.;
         let b = ((dur * 0.53 * 10.).round() / 10.).max(a + 1.).min(dur);
         super::playback_events(cx, |this| this.last, Self::tick);
-        job::open(entry.clip.path.clone(), tx.clone());
+        job::open(source.path.clone(), tx.clone());
         Self {
             clip: None,
-            muted: vec![false; entry.clip.tracks.len()],
+            muted: vec![false; source.tracks.len()],
             light,
             focus: cx.focus_handle(),
             t: if trim { a } else { 0. },
@@ -226,6 +228,7 @@ impl Viewer {
             last: Instant::now(),
             today: Local::now(),
             entry,
+            source,
         }
     }
 
@@ -316,10 +319,10 @@ impl Viewer {
         self.request_picture();
         if self.trimming && !self.strip_asked {
             self.strip_asked = true;
-            let r = self.entry.clip.recorded;
+            let r = self.source.recorded;
             let shots = (0..STRIP)
                 .map(|i| Shot {
-                    path: self.entry.clip.path.clone(),
+                    path: self.source.path.clone(),
                     time: (i as f64 + 0.5) / STRIP as f64 * self.dur(),
                     view: View::on_canvas(&Framing::default(), (r.w, r.h), STRIP_SIZE),
                     size: STRIP_SIZE,
@@ -382,7 +385,7 @@ impl Viewer {
 
     fn wanted(&self) -> Option<Shot> {
         let b = self.video.get();
-        let r = self.entry.clip.recorded;
+        let r = self.source.recorded;
         let w = (f32::from(b.size.width) * self.scale).round() as u32;
         let h = (f32::from(b.size.height) * self.scale).round() as u32;
         if w < 16 || h < 16 {
@@ -405,7 +408,7 @@ impl Viewer {
             .as_ref()
             .map_or(time, |clip| clip.frame_time(time));
         Some(Shot {
-            path: self.entry.clip.path.clone(),
+            path: self.source.path.clone(),
             time,
             view: View::on_canvas(&Framing::default(), (r.w, r.h), size),
             size,
@@ -597,7 +600,7 @@ impl Viewer {
         for track in &mut edit.tracks {
             track.segs = vec![seg];
         }
-        let stem = self.entry.clip.stem();
+        let stem = self.source.stem();
         let base = stem.split("_recorte").next().unwrap_or(&stem).to_string();
         let request = Request {
             edit,
@@ -609,7 +612,7 @@ impl Viewer {
         self.playing = false;
         self.saving = Some(0.);
         self.cancel = Some(job::export(
-            self.entry.clip.clone(),
+            self.source.clone(),
             Vec::new(),
             request,
             directory,
@@ -761,7 +764,7 @@ impl Viewer {
     // ---------- dibujo ----------
 
     fn track_rows(&self, th: &Theme, compact: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let clip = &self.entry.clip;
+        let clip = &self.source;
         let mix = clip.tracks.len() == 1 && clip.tracks[0].is_mix;
         clip.tracks
             .iter()
@@ -776,11 +779,17 @@ impl Viewer {
                     )
                 } else {
                     match track.kind {
-                        TrackKind::Game => (
-                            "game",
-                            track_name(track, &self.entry.game),
-                            "Audio del juego",
-                        ),
+                        TrackKind::Game => {
+                            let name = track_name(track, &self.entry.game);
+                            let (icon, sub) = if crate::clip_folder::is_launcher(&name) {
+                                ("sound", "Audio del launcher")
+                            } else if crate::clip_folder::is_desktop_app(&name) {
+                                ("sound", "Audio de la aplicación")
+                            } else {
+                                ("game", "Audio del juego")
+                            };
+                            (icon, name, sub)
+                        }
                         TrackKind::Discord => ("discord", "Discord".into(), "Chat de voz"),
                         TrackKind::Spotify => ("spotify", "Spotify".into(), "Música"),
                         TrackKind::Mic => ("mic", "Micrófono".into(), "Tu voz"),
@@ -894,7 +903,7 @@ impl Viewer {
                     cx.notify();
                 }),
             );
-        let tracks = &self.entry.clip.tracks;
+        let tracks = &self.source.tracks;
         let live = self.muted.iter().filter(|m| !**m).count();
         let mix = tracks.len() == 1 && tracks[0].is_mix;
         let tracks_label = if tracks.is_empty() {
@@ -1176,8 +1185,7 @@ impl Viewer {
                 .child(keycap(th, key))
         };
         let names: Vec<String> = self
-            .entry
-            .clip
+            .source
             .tracks
             .iter()
             .enumerate()
@@ -1204,7 +1212,7 @@ impl Viewer {
             )
         };
         let tracks = self.track_rows(th, true, cx);
-        let mix = self.entry.clip.tracks.len() == 1 && self.entry.clip.tracks[0].is_mix;
+        let mix = self.source.tracks.len() == 1 && self.source.tracks[0].is_mix;
         let saving = self.saving;
         div()
             .flex()
@@ -1298,7 +1306,7 @@ impl Viewer {
                                     .font_weight(FontWeight::MEDIUM)
                                     .pb(px(6.)),
                             )
-                            .when(self.entry.clip.tracks.is_empty(), |d| {
+                            .when(self.source.tracks.is_empty(), |d| {
                                 d.child(
                                     div()
                                         .text_size(px(12.))
@@ -1404,7 +1412,7 @@ impl Render for Viewer {
         self.scale = window.scale_factor();
         let th = self.th();
         let entry = self.entry.clone();
-        let r = entry.clip.recorded;
+        let r = self.source.recorded;
         let aspect = r.w as f32 / r.h.max(1) as f32;
         let full = self.full;
         let trim = self.trimming;
@@ -1559,10 +1567,10 @@ impl Render for Viewer {
         let meta = format!(
             "{} · {}p · {} FPS · {} · {}",
             library::when_label(entry.when, self.today),
-            entry.lines(),
-            entry.fps(),
+            r.short(),
+            r.fps,
             library::size(entry.bytes),
-            match entry.clip.tracks.len() {
+            match self.source.tracks.len() {
                 0 => "sin audio".to_string(),
                 1 => "audio en una pista".to_string(),
                 n => format!("audio en {n} pistas"),

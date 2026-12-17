@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.3
+
+- **Juegos con launcher.** Corregimos un error que dejaba sin sonido los clips de algunos juegos que se abren desde un launcher.
+- **Launcher desactivado, juego con sonido.** Si desactivas un launcher en el mezclador, el juego que abriste desde él se sigue grabando.
+- **Pantallazos.** Saca un pantallazo del juego o de la pantalla con un atajo. Se guarda como PNG en Imágenes › Cut y puedes cambiar la carpeta en Clips. Actívalo en Ajustes › Atajos.
+- **Pantallazos en la Biblioteca.** Aparecen junto a tus clips, con su propio filtro. Ábrelos para recortarlos y copiarlos; el recorte se guarda como una imagen nueva.
+- **Prioridad para la captura.** Si la captura se retrasa, Cut pausa las animaciones y espacia la carga de miniaturas sin bajar la calidad configurada.
+- **El juego, en su propia pista.** El audio del juego se guarda con su nombre y separado del launcher, con su propio volumen en el mezclador.
+- **Biblioteca más ágil.** En bibliotecas grandes, puedes recorrer las vistas previas y seleccionar muchos archivos con menos demoras.
+- **Menos actividad en segundo plano.** Cut pausa las animaciones de fondo al cambiar a otra ventana y deja de actualizar las miniaturas al minimizarse.
+- **Replay más ligero.** Cut reserva menos memoria para organizar los fotogramas sin acortar los clips.
+- **Pistas más claras.** Al ver un clip, cada pista indica si el audio es del juego, del launcher o de otra aplicación.
+- **Biblioteca al frente.** Corregimos un problema que hacía que la Biblioteca se abriera detrás de la ventana principal.
+- **Filtro de juegos.** El menú se ajusta a los bordes de la Biblioteca y puedes desplazarte por la lista si hay muchos juegos.
+
 ## 0.6.2
 
 - **Solución de FPS.** Corregimos un error que impedía guardar los clips con los fotogramas por segundo elegidos.

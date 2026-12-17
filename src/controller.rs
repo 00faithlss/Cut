@@ -1,5 +1,6 @@
 use crate::{
     audio,
+    export_folder::Folder,
     mixer_cache::MixerCache,
     replay::{Profile, Replay, Snapshot},
 };
@@ -166,9 +167,12 @@ fn validate_shortcuts(
         save,
         short,
         record,
+        shot,
     } = keys;
     let taken = |key: crate::hotkey::Binding| !key.valid() || key == save || Some(key) == talk;
-    if short.is_some_and(taken) || record.is_some_and(taken) || short.is_some() && short == record {
+    let extra: Vec<_> = [short, record, shot].into_iter().flatten().collect();
+    let repeated = (1..extra.len()).any(|i| extra[..i].contains(&extra[i]));
+    if repeated || extra.into_iter().any(taken) {
         return Err("Elige un atajo válido y distinto a los demás.");
     }
     if !save.valid() {
@@ -220,6 +224,8 @@ pub struct State {
     pub game: Option<String>,
     pub notice: String,
     pub directory: PathBuf,
+    /// Dónde se guardan los pantallazos.
+    pub photos: PathBuf,
     pub hotkey: crate::hotkey::Binding,
     pub startup: bool,
     pub update: Option<crate::updates::Update>,
@@ -253,10 +259,15 @@ pub enum Command {
     Game(Option<String>),
     /// Grabar aunque no haya un juego, o volver a esperarlo.
     Force(bool),
-    /// Atajos que se pueden desactivar: clip corto y grabación manual.
+    /// Saca un pantallazo de lo que se captura.
+    Screenshot,
+    #[serde(skip)]
+    ScreenshotSaved(Result<PathBuf, String>),
+    /// Atajos que se pueden desactivar: clip corto, grabación manual y pantallazo.
     ExtraKeys {
         short: Option<crate::hotkey::Binding>,
         record: Option<crate::hotkey::Binding>,
+        shot: Option<crate::hotkey::Binding>,
     },
     /// Inicia la grabación manual o la detiene y la guarda.
     Record,
@@ -266,15 +277,15 @@ pub enum Command {
     Sources,
     Hotkey(crate::hotkey::Binding),
     Shortcuts {
-        keys: crate::hotkey::Keys,
+        keys: Box<crate::hotkey::Keys>,
         talk: Option<crate::hotkey::Binding>,
     },
     Editing(bool),
     MicPreview(bool),
     #[serde(skip)]
     MicPreviewSample(u64, crate::mic_preview::Event),
-    Directory,
-    ChooseDirectory(isize),
+    Directory(Folder),
+    ChooseDirectory(Folder, isize),
     Startup(bool),
     CheckUpdates,
     InstallUpdate,
@@ -289,11 +300,23 @@ pub enum Command {
     Progress(u64),
     #[serde(skip)]
     Download(Result<crate::updates::Download, String>),
-    Picked(Result<Option<PathBuf>, String>),
+    Picked(Folder, Result<Option<PathBuf>, String>),
     /// Abre la carpeta de registros de diagnóstico.
     Logs,
     /// Un aviso para la ventana, sin anotarlo en el registro.
     Notice(String),
+}
+
+fn folder_path(folder: Folder) -> PathBuf {
+    if std::env::var_os("CUT_NATIVE_VALIDATION").is_none() {
+        return crate::export_folder::load(folder);
+    }
+    std::env::temp_dir()
+        .join("CutNativeValidation")
+        .join(match folder {
+            Folder::Clips => "clips",
+            Folder::Photos => "pantallazos",
+        })
 }
 
 fn release_command(pending: &mut Option<Profile>) -> Option<Command> {
@@ -352,13 +375,8 @@ impl Controller {
             recorded: String::new(),
             game: None,
             notice: "Preparando captura…".into(),
-            directory: if std::env::var_os("CUT_NATIVE_VALIDATION").is_some() {
-                std::env::temp_dir()
-                    .join("CutNativeValidation")
-                    .join("clips")
-            } else {
-                crate::export_folder::load()
-            },
+            directory: folder_path(Folder::Clips),
+            photos: folder_path(Folder::Photos),
             hotkey: crate::hotkey::Binding::load(),
             startup: startup_value(),
             update: None,
@@ -427,6 +445,7 @@ impl Controller {
             save: self.read(|s| s.hotkey),
             short: prefs.short_key.filter(|key| key.valid()),
             record: prefs.record_key.filter(|key| key.valid()),
+            shot: prefs.shot_key.filter(|key| key.valid()),
         }));
         let editing = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let key_tx = self.tx.clone();
@@ -436,6 +455,7 @@ impl Controller {
                     crate::hotkey::Action::Save => Command::Save,
                     crate::hotkey::Action::SaveShort => Command::SaveShort,
                     crate::hotkey::Action::Record => Command::Record,
+                    crate::hotkey::Action::Screenshot => Command::Screenshot,
                 });
             });
         crate::hotkey::configure_talk(self.read(|s| s.settings.push_to_talk));
@@ -449,6 +469,8 @@ impl Controller {
         let mut pending: Option<Profile> = None;
         let mut saving = false;
         let mut queued: Option<(Snapshot, PathBuf)> = None;
+        // Pantallazos que todavía se están escribiendo.
+        let mut shots = 0_usize;
         let mut exiting = false;
         let mut visible = true;
         let mut persist_at: Option<Instant> = None;
@@ -736,12 +758,17 @@ impl Controller {
                         }
                         self.change(|s| s.forced = forced);
                     }
-                    Command::ExtraKeys { short, record } => {
+                    Command::ExtraKeys {
+                        short,
+                        record,
+                        shot,
+                    } => {
                         let (save, talk) = self.read(|s| (s.hotkey, s.settings.push_to_talk));
                         let next = crate::hotkey::Keys {
                             save,
                             short,
                             record,
+                            shot,
                         };
                         // El atajo de voz no cambia aquí: solo se compara con él.
                         if let Err(error) = validate_shortcuts(next, talk, true) {
@@ -848,7 +875,7 @@ impl Controller {
                         keys: next_keys,
                         talk,
                     } => {
-                        if let Err(error) = validate_shortcuts(next_keys, talk, registered) {
+                        if let Err(error) = validate_shortcuts(*next_keys, talk, registered) {
                             self.notice(error);
                             continue;
                         }
@@ -874,7 +901,7 @@ impl Controller {
                             continue;
                         }
                         *settings.lock().unwrap() = Arc::new(next.clone());
-                        *keys.lock().unwrap() = next_keys;
+                        *keys.lock().unwrap() = *next_keys;
                         crate::hotkey::refresh_mouse_hook();
                         crate::hotkey::configure_talk(talk);
                         persist_at = None;
@@ -1012,6 +1039,50 @@ impl Controller {
                             self.export(snapshot, path);
                         }
                     }
+                    Command::Screenshot if !exiting => {
+                        match self.read(|s| s.profile.target()) {
+                            Ok(target) => {
+                                shots += 1;
+                                // Se pide antes que nada: la imagen es la de este momento.
+                                let stream = replay.as_ref().and_then(Replay::screenshot);
+                                let directory = self.folder(Folder::Photos);
+                                let tx = self.tx.clone();
+                                thread::spawn(move || {
+                                    let take = std::panic::AssertUnwindSafe(|| {
+                                        crate::screenshot::save(target, stream, &directory)
+                                            .map_err(|error| error.to_string())
+                                    });
+                                    let result =
+                                        std::panic::catch_unwind(take).unwrap_or_else(|_| {
+                                            Err("La captura se interrumpió.".into())
+                                        });
+                                    let _ = tx.send(Command::ScreenshotSaved(result));
+                                });
+                            }
+                            Err(_) => {
+                                self.notice("Elige qué capturar para sacar un pantallazo.");
+                            }
+                        }
+                    }
+                    Command::ScreenshotSaved(result) => {
+                        shots = shots.saturating_sub(1);
+                        match result {
+                            Ok(path) => {
+                                crate::log_info!(
+                                    "Pantallazo guardado: {}",
+                                    path.file_name().unwrap_or_default().to_string_lossy()
+                                );
+                                if crate::native_ui::preferences::Preferences::load().sound {
+                                    play_saved();
+                                }
+                                self.notice(format!("Pantallazo guardado en {}", path.display()));
+                            }
+                            Err(error) => {
+                                crate::log_error!("No se pudo guardar el pantallazo: {error}");
+                                self.notice(format!("No se pudo guardar el pantallazo. {error}"));
+                            }
+                        }
+                    }
                     Command::Sources => self.refresh_sources(),
                     Command::Devices(value) => self.change(|s| s.devices = value),
                     Command::Tracks(value) => self.change(|s| s.tracks = value),
@@ -1025,32 +1096,29 @@ impl Controller {
                             self.notice(format!("No se pudo abrir la carpeta de registros: {e}"));
                         }
                     }
-                    Command::Directory => {
-                        if let Err(e) =
-                            crate::export_folder::open(&self.read(|s| s.directory.clone()))
-                        {
+                    Command::Directory(folder) => {
+                        if let Err(e) = crate::export_folder::open(&self.folder(folder)) {
                             self.notice(e.to_string());
                         }
                     }
-                    Command::ChooseDirectory(owner) if !choosing => {
+                    Command::ChooseDirectory(folder, owner) if !choosing => {
                         choosing = true;
                         let tx = self.tx.clone();
-                        let path = self.read(|s| s.directory.clone());
+                        let path = self.folder(folder);
                         thread::spawn(move || {
-                            let result = crate::export_folder::choose(
-                                owner,
-                                &path,
-                                crate::export_folder::CLIPS_TITLE,
-                            )
-                            .map_err(|e| e.to_string());
-                            let _ = tx.send(Command::Picked(result));
+                            let result = crate::export_folder::choose(owner, &path, folder.title())
+                                .map_err(|e| e.to_string());
+                            let _ = tx.send(Command::Picked(folder, result));
                         });
                     }
-                    Command::Picked(result) => {
+                    Command::Picked(folder, result) => {
                         choosing = false;
                         match result {
-                            Ok(Some(path)) => match crate::export_folder::remember(&path) {
-                                Ok(()) => self.change(|s| s.directory = path),
+                            Ok(Some(path)) => match crate::export_folder::remember(folder, &path) {
+                                Ok(()) => self.change(|s| match folder {
+                                    Folder::Clips => s.directory = path,
+                                    Folder::Photos => s.photos = path,
+                                }),
                                 Err(e) => self.notice(e.to_string()),
                             },
                             Err(e) => self.notice(e),
@@ -1197,6 +1265,7 @@ impl Controller {
             if ready.is_some()
                 && !exiting
                 && !saving
+                && shots == 0
                 && recording.is_none()
                 && Instant::now() >= next_install_check
             {
@@ -1216,7 +1285,7 @@ impl Controller {
                     }
                 }
             }
-            if exiting && !retiring && !saving && recording.is_none() {
+            if exiting && !retiring && !saving && shots == 0 && recording.is_none() {
                 self.change(|s| s.exit_ready = true);
                 break;
             }
@@ -1456,6 +1525,13 @@ impl Controller {
             }
         });
     }
+    fn folder(&self, folder: Folder) -> PathBuf {
+        self.read(|s| match folder {
+            Folder::Clips => s.directory.clone(),
+            Folder::Photos => s.photos.clone(),
+        })
+    }
+
     fn export(&self, snapshot: Snapshot, directory: PathBuf) {
         self.notice("Guardando clip…");
         let tx = self.tx.clone();
@@ -1492,6 +1568,11 @@ impl Controller {
     }
     fn refresh_sources(&self) {
         let (monitors, windows) = capture_sources();
+        // Sin cambios no se avisa: evita copiar y reenviar el estado a las ventanas
+        // cada vez que se reintenta la fuente.
+        if self.read(|s| s.monitors == monitors && s.windows == windows) {
+            return;
+        }
         self.change(|s| {
             s.monitors = monitors;
             s.windows = windows;
@@ -1872,6 +1953,7 @@ mod tests {
                 save,
                 short,
                 record,
+                shot: None,
             };
             validate_shortcuts(keys, Some(talk), registered).is_ok()
         };
@@ -1886,6 +1968,19 @@ mod tests {
         assert!(!check(f9, Some(a), None, a, true));
         assert!(!check(f9, f10, f10, a, true));
         assert!(!check(f9, None, Some(a), a, true));
+        let with_shot = |shot| {
+            let keys = crate::hotkey::Keys {
+                save: f9,
+                short: f10,
+                record: f8,
+                shot,
+            };
+            validate_shortcuts(keys, Some(a), true).is_ok()
+        };
+        assert!(with_shot(Some(crate::hotkey::Binding::SHOT_DEFAULT)));
+        for taken in [Some(f9), f10, f8, Some(a)] {
+            assert!(!with_shot(taken));
+        }
     }
 
     #[test]

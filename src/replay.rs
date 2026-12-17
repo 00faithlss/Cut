@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -16,6 +16,7 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
         Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12},
+        System::SystemInformation::GetTickCount64,
         System::Threading::{
             CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, INFINITE,
             SYNCHRONIZATION_SYNCHRONIZE, SetWaitableTimer, TIMER_MODIFY_STATE, WaitForSingleObject,
@@ -33,6 +34,7 @@ use crate::{
     gpu::Encoder,
     mp4,
     scale::Scaler,
+    screenshot,
 };
 
 #[path = "replay_store.rs"]
@@ -107,7 +109,7 @@ impl Profile {
         Ok((self.height * 16 / 9, self.height))
     }
 
-    fn target(&self) -> Result<CaptureTarget> {
+    pub fn target(&self) -> Result<CaptureTarget> {
         if self.monitor {
             Ok(CaptureTarget::Monitor(self.id.parse()?))
         } else {
@@ -192,6 +194,7 @@ pub struct Replay {
     meters: Arc<AtomicBool>,
     notices: audio::Notices,
     settings: audio::SharedSettings,
+    shots: mpsc::Sender<screenshot::Request>,
     worker: Option<JoinHandle<()>>,
     audio_worker: Option<JoinHandle<()>>,
 }
@@ -233,6 +236,7 @@ impl Replay {
         let notices: audio::Notices = Default::default();
         let retain = Duration::from_secs(profile.seconds);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let (shots, shot_requests) = mpsc::channel();
         let worker = thread::Builder::new().name("cut-capture".into()).spawn({
             let data = Arc::clone(&data);
             let stop = Arc::clone(&stop);
@@ -250,6 +254,7 @@ impl Replay {
                         include_cursor,
                         codec,
                         force_software,
+                        shots: shot_requests,
                     },
                     &stop,
                     &data,
@@ -318,6 +323,7 @@ impl Replay {
             meters,
             notices,
             settings,
+            shots,
             worker: Some(worker),
             audio_worker: Some(audio_worker),
         })
@@ -442,6 +448,14 @@ impl Replay {
             .inspect_err(|_| self.stop_recording())
     }
 
+    /// Pide la siguiente imagen de la captura; `None` si está detenida.
+    pub fn screenshot(
+        &self,
+    ) -> Option<mpsc::Receiver<std::result::Result<screenshot::Pending, String>>> {
+        let (request, answer) = screenshot::request();
+        (self.active() && self.shots.send(request).is_ok()).then_some(answer)
+    }
+
     /// Cierra el archivo con lo grabado hasta ahora.
     pub fn stop_recording(&self) {
         self.data.lock().unwrap().sink = None;
@@ -553,6 +567,7 @@ struct RecordingRequest {
     include_cursor: bool,
     codec: Codec,
     force_software: bool,
+    shots: mpsc::Receiver<screenshot::Request>,
 }
 
 fn record(
@@ -564,7 +579,10 @@ fn record(
 ) -> Result<()> {
     // Una espera breve del historial no debe consumir el tiempo del siguiente fotograma.
     thread::scope(|scope| {
-        let (tx, rx) = mpsc::sync_channel::<(EncodedSample, Option<Parameters>)>(8);
+        // Absorbe hasta un cuarto de segundo de escritura lenta sin bloquear
+        // al codificador. Solo se encolan paquetes ya comprimidos.
+        let capacity = request.config.fps.div_ceil(4).clamp(8, 60) as usize;
+        let (tx, rx) = mpsc::sync_channel::<(EncodedSample, Option<Parameters>)>(capacity);
         let (retain, disk) = (request.retain, request.disk);
         let history = thread::Builder::new()
             .name("cut-replay-history".into())
@@ -588,6 +606,18 @@ fn record(
     })
 }
 
+// El servicio y la interfaz viven en procesos distintos. El servicio solo
+// comunica los cambios de estado, nunca bloquea la captura por la interfaz.
+static PRESSURE_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+fn signal_pressure() {
+    PRESSURE_UNTIL.store(unsafe { GetTickCount64() } + 3000, Ordering::Relaxed);
+}
+
+pub fn under_pressure() -> bool {
+    (unsafe { GetTickCount64() }) < PRESSURE_UNTIL.load(Ordering::Relaxed)
+}
+
 fn record_frames(
     request: RecordingRequest,
     stop: &AtomicBool,
@@ -604,6 +634,7 @@ fn record_frames(
         include_cursor,
         codec,
         force_software,
+        shots,
     } = request;
     // El hilo posee la sesión de captura, las texturas y el codificador.
     let _apartment = crate::com::Mta::enter()?;
@@ -618,6 +649,7 @@ fn record_frames(
         Encoder::select(capture.device(), config, codec, force_software)?;
     let codec = encoder.parameters.codec;
     let source_size = capture.size();
+    let turns = capture.turns();
     crate::log_info!(
         "Captura abierta: {} de {}x{} → {}x{} a {} FPS",
         match target {
@@ -693,10 +725,12 @@ fn record_frames(
                 .map_err(|error| format!("Entrada del codificador {}: {error}", codec.name()))?;
         }
         let now = clock.now()?;
+        let mut advanced = false;
         if now >= next && prepared.len() < capacity {
             let Some(input) = encoder.input_frame()? else {
                 // Deja que el codificador recupere todas las superficies si se saturó.
                 stats.busy += 1;
+                signal_pressure();
                 last_frame = None;
                 timer.wait(Duration::from_millis(1));
                 continue;
@@ -705,6 +739,7 @@ fn record_frames(
                 Some((bgra, target, cursor)) => {
                     // Conserva el cursor como capa independiente durante la captura del monitor.
                     capture.with_frame(clock, Some(cursor), |frame, cursor| {
+                        screenshot::serve(&shots, frame, turns);
                         if let Some(cursor) = cursor.filter(|cursor| cursor.needs_composition()) {
                             bgra.stretch(frame, target, 0)?;
                             nv12.stretch_texture(
@@ -721,6 +756,7 @@ fn record_frames(
                     })
                 }
                 None => capture.with_frame(clock, None, |frame, _| {
+                    screenshot::serve(&shots, frame, turns);
                     Ok(nv12.stretch(frame, &input.texture, input.index)?)
                 }),
             };
@@ -746,6 +782,7 @@ fn record_frames(
                     // No contar el arranque del dispositivo como fotogramas perdidos.
                     next = now;
                 } else if behind >= interval {
+                    signal_pressure();
                     let missed = behind.as_nanos() / interval.as_nanos();
                     stats.late += missed as u64;
                     next += Duration::from_nanos((missed * interval.as_nanos()) as u64);
@@ -765,9 +802,18 @@ fn record_frames(
                     prepared.push_back((input, next));
                 }
                 next += interval;
+                advanced = true;
             }
         }
+        if prepared.len() == capacity {
+            signal_pressure();
+        }
         let until_frame = next.saturating_sub(clock.now()?);
+        // Si ya vence el siguiente cuadro, vuelve a consultar al codificador.
+        // Sin imagen o con la cola llena se mantiene la espera para no girar en vacío.
+        if advanced && until_frame.is_zero() && prepared.len() < capacity {
+            continue;
+        }
         timer.wait(if until_frame.is_zero() {
             Duration::from_millis(1)
         } else if !prepared.is_empty() {

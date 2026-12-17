@@ -12,7 +12,10 @@ use windows::{
                 CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
                 CoTaskMemFree, CoUninitialize,
             },
-            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+            DataExchange::{
+                CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW,
+                SetClipboardData,
+            },
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
             Threading::CreateMutexW,
         },
@@ -147,32 +150,59 @@ pub fn copy_many(owner: HWND, paths: &[PathBuf]) -> Result<()> {
     };
     // CF_HDROP passes an absolute file path so Explorer and other applications
     // receive a file from the clipboard, with no copy of the video in memory.
+    let mut data = vec![0u8; size_of::<DROPFILES>()];
+    // SAFETY: `data` mide lo mismo que la cabecera, que no guarda punteros.
+    unsafe {
+        data.as_mut_ptr()
+            .cast::<DROPFILES>()
+            .write_unaligned(header)
+    };
+    data.extend(filename.iter().flat_map(|unit| unit.to_le_bytes()));
+    fill_clipboard(owner, &[(CF_HDROP, &data)])
+}
+
+/// Una imagen, en PNG para los programas que lo leen y como mapa de bits para el resto.
+pub fn copy_image(owner: HWND, image: &crate::photo::Copied) -> Result<()> {
+    let png = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+    let formats = [(png, &*image.png), (CF_DIB, &*image.dib)];
+    // Sin el formato registrado queda el mapa de bits.
+    fill_clipboard(owner, &formats[usize::from(png == 0)..])
+}
+
+const CF_DIB: u32 = 8;
+const CF_HDROP: u32 = 15;
+
+/// Reemplaza el contenido del portapapeles por estos formatos.
+fn fill_clipboard(owner: HWND, formats: &[(u32, &[u8])]) -> Result<()> {
     unsafe {
         OpenClipboard(Some(owner))?;
-        let result = (|| {
-            EmptyClipboard()?;
-            let memory = GlobalAlloc(
-                GMEM_MOVEABLE,
-                size_of::<DROPFILES>() + filename.len() * size_of::<u16>(),
-            )?;
-            let data = GlobalLock(memory);
-            if data.is_null() {
-                let _ = windows::Win32::Foundation::GlobalFree(Some(memory));
-                return Err(windows::core::Error::from_thread().into());
-            }
-            data.cast::<DROPFILES>().write(header);
-            data.cast::<u8>()
-                .add(size_of::<DROPFILES>())
-                .cast::<u16>()
-                .copy_from_nonoverlapping(filename.as_ptr(), filename.len());
-            let _ = GlobalUnlock(memory);
-            let result = SetClipboardData(15, Some(HANDLE(memory.0)));
-            if result.is_err() {
-                let _ = windows::Win32::Foundation::GlobalFree(Some(memory));
-            }
-            Ok(result.map(|_| ())?)
-        })();
+        let result = EmptyClipboard().map_err(Into::into).and_then(|()| {
+            formats
+                .iter()
+                .try_for_each(|(format, data)| put(*format, data))
+        });
         let _ = CloseClipboard();
         result
+    }
+}
+
+/// Llamar con el portapapeles abierto: Windows se queda con la memoria.
+unsafe fn put(format: u32, bytes: &[u8]) -> Result<()> {
+    unsafe {
+        let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
+        let data = GlobalLock(memory);
+        if data.is_null() {
+            let error = windows::core::Error::from_thread();
+            let _ = windows::Win32::Foundation::GlobalFree(Some(memory));
+            return Err(error.into());
+        }
+        data.cast::<u8>()
+            .copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+        let _ = GlobalUnlock(memory);
+        let result = SetClipboardData(format, Some(HANDLE(memory.0)));
+        if result.is_err() {
+            let _ = windows::Win32::Foundation::GlobalFree(Some(memory));
+        }
+        Ok(result.map(|_| ())?)
     }
 }

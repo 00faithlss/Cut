@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use windows::Win32::{
     Foundation::{HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation},
     System::Console::{GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle},
+    UI::WindowsAndMessaging::AllowSetForegroundWindow,
 };
 
 use crate::{
@@ -27,6 +28,7 @@ use crate::{
 pub const WINDOW: &str = "--ventana";
 /// Argumento que abre la Biblioteca en su propio proceso.
 pub const LIBRARY: &str = "--biblioteca";
+pub const SERVICE_PID: &str = "CUT_SERVICE_PID";
 
 /// Abrir desde la bandeja conserva la página. Los enlaces de la Biblioteca
 /// llevan al lugar indicado, incluso si Cut ya estaba abierto en otra pestaña.
@@ -41,6 +43,7 @@ pub enum Page {
 #[derive(Serialize, Deserialize)]
 pub enum ToWindow {
     State(Box<State>),
+    CapturePressure(bool),
     /// Traer la ventana al frente: se pidió abrir Cut otra vez.
     Show(Page),
     /// La tecla elegida al cambiar un atajo.
@@ -72,6 +75,12 @@ pub fn write<T: Serialize>(out: &mut impl Write, message: &T) -> io::Result<()> 
 /// Lo que la ventana conoce del proceso de fondo.
 #[derive(Clone)]
 pub struct Remote(Arc<Shared>);
+
+static CAPTURE_PRESSURE: AtomicBool = AtomicBool::new(false);
+
+pub fn capture_pressure() -> bool {
+    CAPTURE_PRESSURE.load(Ordering::Relaxed)
+}
 
 struct Shared {
     out: Mutex<File>,
@@ -137,6 +146,9 @@ impl Remote {
                         *reader.state.lock().unwrap() = *state;
                         reader.revision.fetch_add(1, Ordering::SeqCst);
                     }
+                    Ok(ToWindow::CapturePressure(busy)) => {
+                        CAPTURE_PRESSURE.store(busy, Ordering::Relaxed);
+                    }
                     Ok(ToWindow::Show(page)) => *reader.show.lock().unwrap() = Some(page),
                     Ok(ToWindow::Captured(binding)) => {
                         *reader.captured.lock().unwrap() = Some(binding);
@@ -153,6 +165,18 @@ impl Remote {
     }
 
     fn post(&self, message: ToService) {
+        // Solo la ventana que recibió el clic puede ceder el foco al proceso
+        // de fondo para que este lo pase a la ventana que va a mostrar.
+        if matches!(message, ToService::OpenLibrary | ToService::OpenMain(_))
+            && let Ok(value) = std::env::var(SERVICE_PID)
+            && let Ok(pid) = value.parse::<u32>()
+            && pid != 0
+            && pid != u32::MAX
+        {
+            unsafe {
+                let _ = AllowSetForegroundWindow(pid);
+            }
+        }
         let _ = write(&mut *self.0.out.lock().unwrap(), &message);
     }
 

@@ -156,6 +156,22 @@ pub fn renamed_cuts() -> impl Fn(&Path) -> bool {
     move |path| marks.renamed_cut(path)
 }
 
+/// Los archivos de Cut, aunque ya no se llamen "Cut_…". Una sola lectura de las marcas.
+pub fn own_files() -> impl Fn(&Path) -> bool {
+    let marks = marks().unwrap_or_default();
+    move |path| marks.own(path)
+}
+
+/// Marca como de Cut un archivo que guardó con el nombre de uno renombrado.
+pub fn adopt(path: &Path) -> std::io::Result<()> {
+    if marks()?.own(path) {
+        return Ok(());
+    }
+    change(|marks| {
+        marks.renamed.insert(key(path));
+    })
+}
+
 pub fn set_favorite(path: &Path, on: bool) -> std::io::Result<()> {
     change(|marks| {
         if on {
@@ -166,9 +182,17 @@ pub fn set_favorite(path: &Path, on: bool) -> std::io::Result<()> {
     })
 }
 
+/// El mismo archivo con otro nombre: conserva la carpeta y la extensión.
+pub fn renamed(path: &Path, stem: &str) -> PathBuf {
+    let mut name = std::ffi::OsString::from(stem);
+    name.push(".");
+    name.push(path.extension().unwrap_or("mp4".as_ref()));
+    path.with_file_name(name)
+}
+
 /// Cambia el nombre del archivo, sin reemplazar otro, y conserva su marca de favorito.
 pub fn rename(from: &Path, stem: &str) -> std::io::Result<PathBuf> {
-    let to = from.with_file_name(format!("{stem}.mp4"));
+    let to = renamed(from, stem);
     // Primero la marca nueva: si algo falla en medio, el favorito sigue protegido.
     let before = marks()?;
     let mut next = before.clone();

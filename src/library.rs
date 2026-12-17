@@ -1,4 +1,4 @@
-//! Biblioteca: los clips de la carpeta de Cut, con lo que la página necesita para
+//! Biblioteca: los clips y los pantallazos, cada uno en su carpeta, con lo que la página necesita para
 //! mostrarlos (juego, fecha local, tamaño y forma del video) y las operaciones de
 //! archivo que ofrece (papelera, portapapeles y explorador).
 use std::{
@@ -36,6 +36,7 @@ use windows::{
 
 use crate::{
     editor::{clip::Clip, job::is_mp4},
+    photo::{self, is_photo},
     replay::Result,
 };
 
@@ -105,7 +106,14 @@ impl Local {
     }
 }
 
-/// Un clip de la biblioteca.
+/// Lo que hay en un archivo de la biblioteca.
+pub enum Media {
+    Clip(Arc<Clip>),
+    /// Un pantallazo, con su ancho y su alto.
+    Photo(u32, u32),
+}
+
+/// Un clip o un pantallazo de la biblioteca.
 pub struct Entry {
     pub path: PathBuf,
     pub file: String,
@@ -117,19 +125,29 @@ pub struct Entry {
     pub modified: SystemTime,
     pub when: Local,
     pub bytes: u64,
-    pub clip: Arc<Clip>,
+    pub media: Media,
 }
 
 impl Entry {
+    pub fn clip(&self) -> Option<&Arc<Clip>> {
+        match &self.media {
+            Media::Clip(clip) => Some(clip),
+            Media::Photo(..) => None,
+        }
+    }
+    pub fn is_photo(&self) -> bool {
+        matches!(self.media, Media::Photo(..))
+    }
+    /// Duración en segundos; un pantallazo no tiene.
     pub fn dur(&self) -> f64 {
-        self.clip.dur
+        self.clip().map_or(0., |clip| clip.dur)
     }
-    /// Lado corto del video: 1080 en un 1920 × 1080.
-    pub fn lines(&self) -> u32 {
-        self.clip.recorded.short()
-    }
-    pub fn fps(&self) -> u32 {
-        self.clip.recorded.fps
+    /// "1080p · 60" en un clip, "1920 × 1080" en un pantallazo.
+    pub fn quality(&self) -> String {
+        match &self.media {
+            Media::Clip(clip) => format!("{}p · {}", clip.recorded.short(), clip.recorded.fps),
+            Media::Photo(width, height) => format!("{width} × {height}"),
+        }
     }
     pub fn seconds(&self) -> u64 {
         self.modified
@@ -204,42 +222,96 @@ impl Drop for Watch {
     }
 }
 
+/// De dónde salen los clips y los pantallazos. Pueden ser la misma carpeta.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Folders {
+    pub clips: PathBuf,
+    pub photos: PathBuf,
+}
+
+/// Una carpeta vigilada, que puede no existir todavía.
+struct Watched {
+    root: PathBuf,
+    watch: Option<Watch>,
+}
+
+impl Watched {
+    fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            watch: Watch::new(root),
+        }
+    }
+
+    /// Sin cambios desde la última consulta.
+    fn quiet(&mut self) -> bool {
+        match &self.watch {
+            Some(watch) if watch.quiet() => true,
+            Some(watch) => {
+                if unsafe { FindNextChangeNotification(watch.0) }.is_err() {
+                    self.watch = None;
+                }
+                false
+            }
+            None => {
+                self.watch = Watch::new(&self.root);
+                self.watch.is_none() && !self.root.exists()
+            }
+        }
+    }
+}
+
 /// Solo recibe consultas mientras se muestran clips. Windows avisa de cambios
 /// en las subcarpetas y se hace una pasada de respaldo por si se perdió un aviso.
-pub fn scanner(recent: bool, tx: Sender<Scan>) -> Sender<(PathBuf, bool)> {
-    let (ask, requests) = mpsc::channel::<(PathBuf, bool)>();
+pub fn scanner(recent: bool, tx: Sender<Scan>) -> Sender<(Folders, bool)> {
+    let (ask, requests) = mpsc::channel::<(Folders, bool)>();
     std::thread::spawn(move || {
+        crate::priority::raise_thread(
+            windows::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL,
+        );
         let _com = crate::com::Mta::enter();
-        let mut root = PathBuf::new();
-        let mut watch = None;
+        let mut current = Folders::default();
+        let mut watched: Vec<Watched> = Vec::new();
         let mut signature = None;
         let mut checked = Instant::now();
         let mut settling = false;
         let mut known = HashMap::<PathBuf, Arc<Entry>>::new();
-        for (directory, force) in requests {
-            if root != directory || checked.elapsed() >= Duration::from_secs(30) {
-                if root != directory {
-                    root.clone_from(&directory);
+        for (folders, force) in requests {
+            let moved = current != folders;
+            if moved || checked.elapsed() >= Duration::from_secs(30) {
+                if moved {
+                    current = folders;
                     signature = None;
                     known.clear();
                 }
-                watch = Watch::new(&directory);
-            } else if let Some(w) = &watch {
-                if w.quiet() {
-                    if !force && !settling {
-                        if tx.send(Scan::Unchanged).is_err() {
-                            return;
-                        }
-                        continue;
-                    }
-                } else if unsafe { FindNextChangeNotification(w.0) }.is_err() {
-                    watch = None;
+                watched = vec![Watched::new(&current.clips)];
+                if !recent && current.photos != current.clips {
+                    watched.push(Watched::new(&current.photos));
                 }
             } else {
-                watch = Watch::new(&directory);
+                // Se consultan todas: cada aviso recibido hay que volver a pedirlo.
+                let changed = watched
+                    .iter_mut()
+                    .map(Watched::quiet)
+                    .filter(|quiet| !quiet);
+                let quiet = changed.count() == 0;
+                if quiet && !force && !settling {
+                    if tx.send(Scan::Unchanged).is_err() {
+                        return;
+                    }
+                    continue;
+                }
             }
             checked = Instant::now();
-            let mut files = clip_files(&directory);
+            let mut files = clip_files(&current.clips);
+            // La página Captura solo muestra los últimos clips. En Imágenes puede haber de
+            // todo: de ahí salen solo los pantallazos de Cut.
+            if !recent {
+                let own = crate::clip_space::own_files();
+                files.extend(files_in(&current.photos, |path| {
+                    is_photo(path) && own(path)
+                }));
+            }
             let count = files.len();
             files.retain(|file| !file.settling());
             settling = files.len() != count;
@@ -278,17 +350,30 @@ pub fn scanner(recent: bool, tx: Sender<Scan>) -> Sender<(PathBuf, bool)> {
                     modified,
                     bytes,
                 } = file;
-                let Ok(clip) = std::path::absolute(&path)
-                    .map_err(Into::into)
-                    .and_then(|absolute| Clip::for_library(&absolute))
-                else {
+                let photo = is_photo(&path);
+                let root = if photo {
+                    &current.photos
+                } else {
+                    &current.clips
+                };
+                let media = if photo {
+                    photo::size(&path).map(|(width, height)| Media::Photo(width, height))
+                } else {
+                    std::path::absolute(&path)
+                        .map_err(Into::into)
+                        .and_then(|absolute| Clip::for_library(&absolute))
+                        .map(|clip| Media::Clip(Arc::new(clip)))
+                };
+                let Ok(media) = media else {
                     continue;
                 };
-                let stem = clip.stem();
-                let (named, cut) = describe(&stem);
-                let cut = cut || renamed_cut(&path);
-                let game = folder_game(&directory, &path).unwrap_or(named);
-                let file = clip.file_name();
+                let name = |part: Option<&std::ffi::OsStr>| {
+                    part.unwrap_or_default().to_string_lossy().into_owned()
+                };
+                let (named, cut) = describe(&name(path.file_stem()));
+                let cut = !photo && (cut || renamed_cut(&path));
+                let game = folder_game(root, &path).unwrap_or(named);
+                let file = name(path.file_name());
                 list.push(Arc::new(Entry {
                     search: format!("{game} {file}").to_lowercase(),
                     file,
@@ -298,7 +383,7 @@ pub fn scanner(recent: bool, tx: Sender<Scan>) -> Sender<(PathBuf, bool)> {
                     modified,
                     when: Local::of(modified),
                     bytes,
-                    clip: Arc::new(clip),
+                    media,
                 }));
                 // Una primera pantalla rápida. Reenviar todo cada ocho archivos
                 // multiplicaba el trabajo en las bibliotecas grandes.
@@ -316,7 +401,7 @@ pub fn scanner(recent: bool, tx: Sender<Scan>) -> Sender<(PathBuf, bool)> {
     ask
 }
 
-/// Un MP4 de la carpeta de clips, con la fecha y el tamaño que da el directorio.
+/// Un clip o un pantallazo en su carpeta, con la fecha y el tamaño que da el directorio.
 #[derive(Hash)]
 pub struct ClipFile {
     pub path: PathBuf,
@@ -325,19 +410,33 @@ pub struct ClipFile {
 }
 
 impl ClipFile {
-    /// Recién escrito: puede que Cut o el editor todavía no lo hayan cerrado.
+    /// Recién escrito: puede que Cut o el editor todavía no lo hayan cerrado. Los
+    /// pantallazos aparecen en la carpeta ya terminados.
     fn settling(&self) -> bool {
-        self.modified
-            .elapsed()
-            .is_ok_and(|age| age < Duration::from_secs(2))
+        !is_photo(&self.path)
+            && self
+                .modified
+                .elapsed()
+                .is_ok_and(|age| age < Duration::from_secs(2))
     }
 }
 
-/// Los MP4 de la carpeta de clips y de sus subcarpetas (una por juego y "Escritorio"),
-/// sin los `.partial.mp4` que se están guardando. En Windows la fecha y el tamaño
-/// llegan con la lectura del directorio, sin abrir cada archivo.
+/// Los MP4 de la carpeta de clips y de sus subcarpetas. Son los que cuentan para el
+/// límite de espacio: los pantallazos no se borran solos.
 pub fn clip_files(directory: &Path) -> Vec<ClipFile> {
-    fn read(folder: &Path, files: &mut Vec<ClipFile>, nested: bool) {
+    files_in(directory, is_mp4)
+}
+
+/// Los archivos que acepta `wanted` en la carpeta y en sus subcarpetas (una por juego y
+/// "Escritorio"), sin los `.partial` que se están guardando. En Windows la fecha y el
+/// tamaño llegan con la lectura del directorio, sin abrir cada archivo.
+fn files_in(directory: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<ClipFile> {
+    fn read(
+        folder: &Path,
+        files: &mut Vec<ClipFile>,
+        nested: bool,
+        wanted: &impl Fn(&Path) -> bool,
+    ) {
         for entry in std::fs::read_dir(folder)
             .into_iter()
             .flatten()
@@ -347,12 +446,14 @@ pub fn clip_files(directory: &Path) -> Vec<ClipFile> {
                 continue;
             };
             if kind.is_dir() && !nested {
-                read(&entry.path(), files, true);
+                read(&entry.path(), files, true, wanted);
                 continue;
             }
             let path = entry.path();
-            if !kind.is_file() || !is_mp4(&path) || path.to_string_lossy().ends_with(".partial.mp4")
-            {
+            let partial = path
+                .file_stem()
+                .is_some_and(|stem| stem.to_string_lossy().ends_with(".partial"));
+            if !kind.is_file() || partial || !wanted(&path) {
                 continue;
             }
             if let Ok(meta) = entry.metadata()
@@ -367,7 +468,7 @@ pub fn clip_files(directory: &Path) -> Vec<ClipFile> {
         }
     }
     let mut files = Vec::new();
-    read(directory, &mut files, false);
+    read(directory, &mut files, false, &wanted);
     files
 }
 
@@ -428,6 +529,11 @@ fn recycle_with(paths: &[PathBuf], extra: u32) -> Result<()> {
 /// Pone los archivos en el portapapeles (CF_HDROP) para pegarlos en Discord o WhatsApp.
 pub fn copy(owner: isize, paths: &[PathBuf]) -> Result<()> {
     crate::editor::shell::copy_many(HWND(owner as _), paths)
+}
+
+/// Pone una imagen en el portapapeles para pegarla en un chat o en otro programa.
+pub fn copy_image(owner: isize, image: &photo::Copied) -> Result<()> {
+    crate::editor::shell::copy_image(HWND(owner as _), image)
 }
 
 /// Abre la carpeta con los archivos marcados.
@@ -529,7 +635,7 @@ const MONTHS: [&str; 12] = [
     "diciembre",
 ];
 
-fn capital(text: &str) -> String {
+pub fn capital(text: &str) -> String {
     let mut chars = text.chars();
     chars
         .next()
@@ -581,6 +687,20 @@ mod tests {
             describe("Cut_FiveM_06-12-2026_manual_02"),
             ("FiveM".into(), false)
         );
+    }
+
+    #[test]
+    fn los_pantallazos_no_cuentan_como_clips() {
+        let directory = std::env::temp_dir().join(format!("cut-lista-{}", std::process::id()));
+        let game = directory.join("Juego");
+        std::fs::create_dir_all(&game).unwrap();
+        for name in ["a.mp4", "a.partial.mp4", "b.PNG", "b.partial.png", "c.txt"] {
+            std::fs::write(game.join(name), b"x").unwrap();
+        }
+        assert_eq!(clip_files(&directory).len(), 1);
+        let all = files_in(&directory, |path| is_mp4(path) || is_photo(path));
+        assert_eq!(all.len(), 2);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

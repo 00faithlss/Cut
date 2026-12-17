@@ -7,6 +7,7 @@ pub(crate) mod editor;
 pub(crate) mod fonts;
 mod gallery;
 mod overlays;
+mod photo;
 pub(crate) mod preferences;
 pub(crate) mod recorder;
 mod sea;
@@ -76,17 +77,25 @@ enum Shortcut {
     Save,
     Short,
     Record,
+    Shot,
     Talk,
 }
 
 impl Shortcut {
-    const ALL: [Self; 4] = [Self::Save, Self::Short, Self::Record, Self::Talk];
+    const ALL: [Self; 5] = [
+        Self::Save,
+        Self::Short,
+        Self::Record,
+        Self::Shot,
+        Self::Talk,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Self::Save => "Guardar clip",
             Self::Short => "Guardar clip corto",
             Self::Record => "Grabación manual",
+            Self::Shot => "Sacar pantallazo",
             Self::Talk => "Pulsar para hablar",
         }
     }
@@ -96,6 +105,7 @@ impl Shortcut {
             Self::Save => "save",
             Self::Short => "clock",
             Self::Record => "film",
+            Self::Shot => "camera",
             Self::Talk => "mic",
         }
     }
@@ -272,6 +282,9 @@ impl Studio {
         if let Some(viewer) = self.gallery.viewer.clone() {
             viewer.update(cx, |v, cx| v.set_light(light, cx));
         }
+        if let Some(photo) = self.gallery.photo.clone() {
+            photo.update(cx, |v, cx| v.set_light(light, cx));
+        }
         cx.notify();
     }
 
@@ -414,6 +427,7 @@ impl Studio {
             Shortcut::Save => Some(self.state.hotkey),
             Shortcut::Short => self.prefs.short_key,
             Shortcut::Record => self.prefs.record_key,
+            Shortcut::Shot => self.prefs.shot_key,
             Shortcut::Talk => self.state.settings.push_to_talk,
         }
     }
@@ -430,6 +444,7 @@ impl Studio {
         let (current, last) = match shortcut {
             Shortcut::Short => (&mut self.prefs.short_key, &mut self.prefs.short_last),
             Shortcut::Record => (&mut self.prefs.record_key, &mut self.prefs.record_last),
+            Shortcut::Shot => (&mut self.prefs.shot_key, &mut self.prefs.shot_last),
             _ => return,
         };
         if let Some(used) = key.or(*current) {
@@ -443,6 +458,7 @@ impl Studio {
         self.controller.send(C::ExtraKeys {
             short: self.prefs.short_key,
             record: self.prefs.record_key,
+            shot: self.prefs.shot_key,
         });
     }
 
@@ -463,7 +479,7 @@ impl Studio {
         self.flash = "".into();
         match target {
             Shortcut::Save => self.controller.send(C::Hotkey(binding)),
-            Shortcut::Short | Shortcut::Record => {
+            Shortcut::Short | Shortcut::Record | Shortcut::Shot => {
                 self.set_extra(target, Some(binding));
                 self.send_extra();
             }
@@ -502,11 +518,13 @@ impl Studio {
             save: key(Shortcut::Save).unwrap_or(self.state.hotkey),
             short: key(Shortcut::Short),
             record: key(Shortcut::Record),
+            shot: key(Shortcut::Shot),
         };
         let talk = key(Shortcut::Talk);
         for (shortcut, next) in [
             (Shortcut::Short, keys.short),
             (Shortcut::Record, keys.record),
+            (Shortcut::Shot, keys.shot),
         ] {
             if next != self.key_of(shortcut) {
                 self.set_extra(shortcut, next);
@@ -515,11 +533,14 @@ impl Studio {
         if talk.is_some() {
             self.last_talk = talk;
         }
-        self.controller.send(C::Shortcuts { keys, talk });
+        self.controller.send(C::Shortcuts {
+            keys: Box::new(keys),
+            talk,
+        });
         self.flash = "".into();
     }
 
-    /// Interruptor del clip corto o de la grabación manual.
+    /// Interruptor del clip corto, de la grabación manual o del pantallazo.
     fn toggle_extra(&mut self, shortcut: Shortcut) {
         if self.key_of(shortcut).is_some() {
             self.set_extra(shortcut, None);
@@ -529,6 +550,7 @@ impl Studio {
         }
         let key = match shortcut {
             Shortcut::Record => self.prefs.record_last.unwrap_or(Binding::RECORD_DEFAULT),
+            Shortcut::Shot => self.prefs.shot_last.unwrap_or(Binding::SHOT_DEFAULT),
             _ => self.prefs.short_last.unwrap_or(Binding::SHORT_DEFAULT),
         };
         if key.valid() && self.key_owner(shortcut, key).is_none() {
@@ -635,6 +657,7 @@ impl Studio {
             // La cinta vacía actualiza su propio dibujo. Cambiar el contador
             // del replay no requiere reconstruir la cuadrícula de clips.
             let changed = old.directory != fresh.directory
+                || old.photos != fresh.photos
                 || old.active != fresh.active
                 || old.paused != fresh.paused
                 || old.waiting != fresh.waiting
@@ -674,7 +697,8 @@ impl Studio {
             || old.mic_preview != fresh.mic_preview
             || old.mic_preview_ready != fresh.mic_preview_ready
             || (old.mic_preview_level * 40.).round() != (fresh.mic_preview_level * 40.).round()
-            || old.directory != fresh.directory;
+            || old.directory != fresh.directory
+            || old.photos != fresh.photos;
         let changed = changed
             || old.seconds != fresh.seconds
             || (self.tab == Tab::Clips && old.fresh_fps != fresh.fresh_fps)
@@ -983,7 +1007,10 @@ impl Studio {
     /// It floats at the bottom of the page so appearing never pushes the layout around.
     fn notice_toast(&self, th: &Theme) -> Option<AnyElement> {
         let text = self.state.notice.clone();
-        if text.is_empty() || text.starts_with("Clip guardado") {
+        if text.is_empty()
+            || text.starts_with("Clip guardado")
+            || text.starts_with("Pantallazo guardado")
+        {
             return None;
         }
         let bad = text.starts_with("No se pudo")
@@ -1395,7 +1422,7 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                     .await;
                                 let alive = this.update(cx, |this, cx| {
                                     shown = this.gallery_shown() && this.visible;
-                                    if this.gallery_shown() && this.gallery_poll(this.visible) {
+                                    if shown && this.gallery_poll() {
                                         cx.notify();
                                     }
                                 });
@@ -1445,7 +1472,8 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                             return;
                                         }
                                         let visible = tray::visible(this.hwnd);
-                                        if !tray::active(this.hwnd) {
+                                        let active = tray::active(this.hwnd);
+                                        if !active {
                                             this.stop_talk_preview();
                                             if this.state.mic_preview && !this.library {
                                                 this.controller.send(C::MicPreview(false));
@@ -1460,6 +1488,9 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                         let restored = visible && !this.visible;
                                         if this.visible != visible {
                                             this.visible = visible;
+                                            if !visible {
+                                                this.suspend_posters();
+                                            }
                                             if this.closing.get()
                                                 && let Some(viewer) = &this.gallery.viewer
                                             {
@@ -1529,7 +1560,9 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                                 cx.notify();
                                             }
                                             s.paused = paused;
-                                            s.visible = visible;
+                                            s.visible = visible
+                                                && active
+                                                && !crate::link::capture_pressure();
                                             s.light = light;
                                         });
                                         this.tape.update(cx, |t, cx| {
@@ -1665,7 +1698,8 @@ impl Shell {
                 prev = now;
                 let alive = this.update(cx, |shell, cx| {
                     let mut running = false;
-                    let show_tape = shell.studio.read(cx).tape_visible();
+                    let show_tape =
+                        shell.sea.read(cx).visible && shell.studio.read(cx).tape_visible();
                     shell.sea.update(cx, |s, cx| {
                         if s.advance(dt.min(0.1)) {
                             running = true;
@@ -1704,7 +1738,10 @@ impl Render for Shell {
         let tape = self.slot.get().filter(|_| studio.tape_visible());
         // El reproductor va en su propia capa: sus 60 cuadros por segundo no redibujan
         // la página de la biblioteca que queda debajo.
-        let viewer = studio.gallery.viewer.clone();
+        let viewer = match (&studio.gallery.viewer, &studio.gallery.photo) {
+            (Some(viewer), _) => Some(AnyView::from(viewer.clone())),
+            (None, photo) => photo.clone().map(AnyView::from),
+        };
         let waiting = studio.state.waiting;
         // The title bar is drawn here, outside the cached page: GPUI does not carry the
         // drag and caption areas over when it reuses a cached view, so inside the page
@@ -1747,7 +1784,7 @@ impl Render for Shell {
                         .top_0()
                         .left_0()
                         .size_full()
-                        .child(AnyView::from(v).cached(StyleRefinement::default().size_full())),
+                        .child(v.cached(StyleRefinement::default().size_full())),
                 )
             })
             .child(div().absolute().top_0().left_0().w_full().child(titlebar))
