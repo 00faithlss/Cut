@@ -17,66 +17,16 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.pages.dev/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
 pub(super) const REPORT_PAGE: &str = "https://cutreplay.pages.dev/reportar/";
 
-const ITEMS: [(&str, &str, &str); 12] = [
+const ITEMS: [(&str, &str, &str); 2] = [
     (
-        "game",
-        "Juegos con launcher",
-        "Corregimos un error que dejaba sin sonido los clips de algunos juegos que se abren desde un launcher.",
+        "monitor",
+        "Replay al cambiar de resolución",
+        "Corregimos un fallo que podía reiniciar el historial al abrir o cerrar un juego que cambia la resolución de la pantalla.",
     ),
     (
-        "sound",
-        "Launcher desactivado, juego con sonido",
-        "Si desactivas un launcher en el mezclador, el juego que abriste desde él se sigue grabando.",
-    ),
-    (
-        "camera",
-        "Pantallazos",
-        "Saca un pantallazo del juego o de la pantalla con un atajo. Se guarda como PNG en Imágenes › Cut y puedes cambiar la carpeta en Clips. Actívalo en Ajustes › Atajos.",
-    ),
-    (
-        "library",
-        "Pantallazos en la Biblioteca",
-        "Aparecen junto a tus clips, con su propio filtro. Ábrelos para recortarlos y copiarlos; el recorte se guarda como una imagen nueva.",
-    ),
-    (
-        "wave",
-        "Prioridad para la captura",
-        "Si la captura se retrasa, Cut pausa las animaciones y espacia la carga de miniaturas sin bajar la calidad configurada.",
-    ),
-    (
-        "wave",
-        "El juego, en su propia pista",
-        "El audio del juego se guarda con su nombre y separado del launcher, con su propio volumen en el mezclador.",
-    ),
-    (
-        "library",
-        "Biblioteca más ágil",
-        "En bibliotecas grandes, puedes recorrer las vistas previas y seleccionar muchos archivos con menos demoras.",
-    ),
-    (
-        "wave",
-        "Menos actividad en segundo plano",
-        "Cut pausa las animaciones de fondo al cambiar a otra ventana y deja de actualizar las miniaturas al minimizarse.",
-    ),
-    (
-        "game",
-        "Replay más ligero",
-        "Cut reserva menos memoria para organizar los fotogramas sin acortar los clips.",
-    ),
-    (
-        "library",
-        "Pistas más claras",
-        "Al ver un clip, cada pista indica si el audio es del juego, del launcher o de otra aplicación.",
-    ),
-    (
-        "library",
-        "Biblioteca al frente",
-        "Corregimos un problema que hacía que la Biblioteca se abriera detrás de la ventana principal.",
-    ),
-    (
-        "game",
-        "Filtro de juegos",
-        "El menú se ajusta a los bordes de la Biblioteca y puedes desplazarte por la lista si hay muchos juegos.",
+        "folder",
+        "Carpetas a tu gusto",
+        "En Clips, desactiva «Organizar por juego» para guardar los videos y pantallazos nuevos directamente en las carpetas que elijas.",
     ),
 ];
 

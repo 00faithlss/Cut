@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.4
+
+- **Replay al cambiar de resolución.** Corregimos un fallo que podía reiniciar el historial al abrir o cerrar un juego que cambia la resolución de la pantalla.
+- **Carpetas a tu gusto.** En Clips, desactiva «Organizar por juego» para guardar los videos y pantallazos nuevos directamente en las carpetas que elijas.
+
 ## 0.6.3
 
 - **Juegos con launcher.** Corregimos un error que dejaba sin sonido los clips de algunos juegos que se abren desde un launcher.

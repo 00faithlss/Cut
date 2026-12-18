@@ -666,7 +666,35 @@ impl Studio {
                     ),
             )
             .child(self.folder_row(th, Folder::Clips, cx).mt(px(24.)))
-            .child(self.folder_row(th, Folder::Photos, cx).mt(px(20.)));
+            .child(self.folder_row(th, Folder::Photos, cx).mt(px(20.)))
+            .child(
+                self.setting_row(
+                    th,
+                    "game-folders",
+                    "Organizar por juego",
+                    if self.prefs.game_folders {
+                        "Cut crea una subcarpeta por juego y otra para el escritorio."
+                    } else {
+                        "Clips y pantallazos se guardan sin crear subcarpetas."
+                    },
+                    self.prefs.game_folders,
+                    true,
+                )
+                .mt(px(20.))
+                .border_t_1()
+                .border_color(th.line)
+                .pb(px(0.))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.prefs.game_folders = !this.prefs.game_folders;
+                    if let Err(error) = this.prefs.save(this.library) {
+                        this.prefs.game_folders = !this.prefs.game_folders;
+                        this.controller.send(C::Error(format!(
+                            "No se pudo guardar la opción de carpetas: {error}"
+                        )));
+                    }
+                    cx.notify();
+                })),
+            );
 
         let _ = divider;
         vec![

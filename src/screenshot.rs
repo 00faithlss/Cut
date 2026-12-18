@@ -263,7 +263,7 @@ impl Image {
     }
 }
 
-/// Guarda el pantallazo en la carpeta del juego. `stream` es la respuesta pendiente del
+/// Guarda el pantallazo en la carpeta elegida. `stream` es la respuesta pendiente del
 /// replay, si está encendido.
 pub fn save(
     target: CaptureTarget,
@@ -276,7 +276,7 @@ pub fn save(
         CaptureTarget::Monitor(_) => None,
     });
     take(target, stream)?.save(
-        &directory.join(&folder),
+        &crate::native_ui::preferences::Preferences::load().capture_directory(directory, &folder),
         &clip_name::new_name(Some(&folder)),
     )
 }

@@ -116,7 +116,8 @@ fn save(
         folder = clip_folder::current(window);
     }
     let name = format!("{}_manual", clip_name::new_name(Some(&folder)));
-    let folder = directory.join(folder);
+    let folder =
+        crate::native_ui::preferences::Preferences::load().capture_directory(directory, &folder);
     std::fs::create_dir_all(&folder)?;
     Ok(Some(Finished {
         path: clip_name::publish(temporary, &folder, &name)?,

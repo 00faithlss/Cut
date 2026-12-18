@@ -39,6 +39,7 @@ pub struct Preferences {
     pub hover_preview: bool,
     /// El replay solo graba con un juego abierto.
     pub game_only: bool,
+    pub game_folders: bool,
     /// Ejecutables añadidos a mano como juegos.
     pub games: Vec<String>,
     /// Al pasar el límite, los clips antiguos van a la papelera.
@@ -68,6 +69,7 @@ impl Default for Preferences {
             record_overlay: true,
             hover_preview: false,
             game_only: false,
+            game_folders: true,
             games: Vec::new(),
             limit: false,
             limit_gb: 50,
@@ -76,6 +78,14 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    pub fn capture_directory(&self, root: &std::path::Path, game: &str) -> std::path::PathBuf {
+        if self.game_folders {
+            root.join(game)
+        } else {
+            root.to_path_buf()
+        }
+    }
+
     /// Las novedades pendientes solo se reconocen cuando se cierran explícitamente.
     pub fn needs_news(&self, returning: bool, current: &str) -> bool {
         if self.seen_version.is_empty() {
@@ -150,6 +160,21 @@ pub fn system_prefers_light() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn carpetas_por_juego_respetan_preferencias_anteriores_y_guardadas() {
+        let root = std::path::Path::new(r"D:\Mis clips");
+        let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
+        for game in ["FiveM", "Escritorio"] {
+            assert_eq!(prefs.capture_directory(root, game), root.join(game));
+        }
+        prefs.game_folders = false;
+        let saved: Preferences =
+            serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+        for game in ["FiveM", "Escritorio"] {
+            assert_eq!(saved.capture_directory(root, game), root);
+        }
+    }
 
     #[test]
     fn novedades_no_se_pierden_por_reiniciar_sin_reconocer() {

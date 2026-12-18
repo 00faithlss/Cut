@@ -546,7 +546,8 @@ impl Snapshot {
             }
         }
         drop(live);
-        let directory = &directory.join(&self.folder);
+        let directory = &crate::native_ui::preferences::Preferences::load()
+            .capture_directory(directory, &self.folder);
         fs::create_dir_all(directory)?;
         let (temp, file) = clip_name::create_temporary(directory, &self.name)?;
         let result = mp4::write(&temp, file, &self.video, &self.samples, &self.audio)
@@ -648,8 +649,9 @@ fn record_frames(
     let (mut encoder, config, software) =
         Encoder::select(capture.device(), config, codec, force_software)?;
     let codec = encoder.parameters.codec;
-    let source_size = capture.size();
-    let turns = capture.turns();
+    let mut source_size = capture.size();
+    let mut turns = capture.turns();
+    let mut generation = capture.generation();
     crate::log_info!(
         "Captura abierta: {} de {}x{} → {}x{} a {} FPS",
         match target {
@@ -662,29 +664,7 @@ fn record_frames(
         config.height,
         config.fps
     );
-    let mut nv12 = Scaler::new(
-        capture.device(),
-        source_size,
-        config.width,
-        config.height,
-        config.fps,
-        DXGI_FORMAT_NV12,
-    )?;
-    let mut cursor = if include_cursor && matches!(target, CaptureTarget::Monitor(_)) {
-        let bgra = Scaler::new(
-            capture.device(),
-            source_size,
-            config.width,
-            config.height,
-            config.fps,
-            DXGI_FORMAT_B8G8R8A8_UNORM,
-        )?;
-        let target = bgra.create_target()?;
-        let cursor = Cursor::new(capture.device(), &target, config.width, config.height)?;
-        Some((bgra, target, cursor))
-    } else {
-        None
-    };
+    let (mut nv12, mut cursor) = scaling(&capture, source_size, include_cursor, target, &config)?;
     let timer = FrameTimer::new();
     ready
         .send((config, codec, software))
@@ -735,6 +715,23 @@ fn record_frames(
                 timer.wait(Duration::from_millis(1));
                 continue;
             };
+            if capture.generation() != generation {
+                // Windows reabrió la duplicación, quizá con otra resolución o giro: el
+                // codificador, el reloj y el historial siguen; el escalado se rehace.
+                generation = capture.generation();
+                let size = capture.size();
+                (nv12, cursor) = scaling(&capture, size, include_cursor, target, &config)
+                    .map_err(|error| format!("Captura: {error}"))?;
+                crate::log_info!(
+                    "Captura: origen {}x{} → {}x{} tras reabrir la pantalla.",
+                    source_size.0,
+                    source_size.1,
+                    size.0,
+                    size.1
+                );
+                source_size = size;
+                turns = capture.turns();
+            }
             let mut grab = || match &mut cursor {
                 Some((bgra, target, cursor)) => {
                     // Conserva el cursor como capa independiente durante la captura del monitor.
@@ -825,6 +822,47 @@ fn record_frames(
     drop(capture);
     let _ = encoder.finish();
     Ok(())
+}
+
+type CursorLayer = (
+    Scaler,
+    windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+    Cursor,
+);
+
+/// Escalado a NV12 y, si se pide en una pantalla, la capa del cursor, para el tamaño
+/// de origen actual.
+fn scaling(
+    capture: &Capture,
+    source_size: (u32, u32),
+    include_cursor: bool,
+    target: CaptureTarget,
+    config: &VideoConfig,
+) -> Result<(Scaler, Option<CursorLayer>)> {
+    let nv12 = Scaler::new(
+        capture.device(),
+        source_size,
+        config.width,
+        config.height,
+        config.fps,
+        DXGI_FORMAT_NV12,
+    )?;
+    let cursor = if include_cursor && matches!(target, CaptureTarget::Monitor(_)) {
+        let bgra = Scaler::new(
+            capture.device(),
+            source_size,
+            config.width,
+            config.height,
+            config.fps,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+        )?;
+        let target = bgra.create_target()?;
+        let cursor = Cursor::new(capture.device(), &target, config.width, config.height)?;
+        Some((bgra, target, cursor))
+    } else {
+        None
+    };
+    Ok((nv12, cursor))
 }
 
 /// Cuenta lo que realmente entra al replay para el registro de diagnóstico: un clip
@@ -1218,22 +1256,43 @@ mod tests {
     #[test]
     #[ignore = "Requiere Windows interactivo, GPU y más de diez minutos de captura real"]
     fn retiene_y_exporta_diez_minutos_reales() -> Result<()> {
+        let codec = match std::env::var("CUT_TEST_CODEC").as_deref() {
+            Ok("hevc") => Codec::Hevc,
+            Ok("av1") => Codec::Av1,
+            Ok("h264") | Err(_) => Codec::H264,
+            _ => return Err("CUT_TEST_CODEC debe ser h264, hevc o av1".into()),
+        };
         let replay = Replay::start(
             Profile {
                 id: "0".into(),
                 monitor: true,
                 height: 720,
                 fps: 30,
-                bitrate: 10,
+                bitrate: 20,
                 seconds: 600,
-                cursor: false,
-                codec: Codec::H264,
-                storage: Storage::Memory,
+                cursor: true,
+                codec,
+                storage: if codec == Codec::H264 {
+                    Storage::Memory
+                } else {
+                    Storage::Auto
+                },
             },
             Default::default(),
         )?;
+        assert_eq!(replay.profile.codec, codec);
+        println!("Replay largo {codec:?}, disco={}", replay.profile.on_disk());
         espera_frames(&replay, 600)?;
+        let before = replay.snapshot(None)?;
+        let last = before.samples.last().unwrap().timestamp;
+        drop(before);
+        let recovered = crate::capture_gpu::RECOVERED.load(Ordering::Relaxed);
+        crate::capture_gpu::SIMULATE_ACCESS_LOST.store(true, Ordering::Relaxed);
+        thread::sleep(Duration::from_secs(4));
+        assert!(crate::capture_gpu::RECOVERED.load(Ordering::Relaxed) > recovered);
         let snapshot = replay.snapshot(None)?;
+        assert!(snapshot.samples.iter().any(|f| f.timestamp == last));
+        assert!(snapshot.samples.last().unwrap().timestamp >= last + Duration::from_secs(3));
         let elapsed = snapshot
             .samples
             .last()
@@ -1244,16 +1303,23 @@ mod tests {
             elapsed >= Duration::from_secs(598),
             "Historial incompleto: {elapsed:?}"
         );
-        let path = snapshot.save(&std::env::temp_dir().join("cut-verificacion"))?;
+        drop(replay);
+        let root = std::env::temp_dir().join(format!("cut-long-{}", std::process::id()));
+        let path = snapshot.save(&root)?;
+        let written = mp4::parameters(&path).map(|p| p.codec);
         let file = fs::File::open(&path)?;
         let length = file.metadata()?.len();
-        let reader = ::mp4::Mp4Reader::read_header(std::io::BufReader::new(file), length)?;
-        assert!(reader.duration() >= Duration::from_secs(598));
-        println!(
-            "Replay real de diez minutos: {} ({:?})",
-            path.display(),
-            reader.duration()
-        );
+        let duration = ::mp4::Mp4Reader::read_header(std::io::BufReader::new(file), length)
+            .map(|r| r.duration());
+        fs::remove_file(&path)?;
+        if path.parent() != Some(root.as_path()) {
+            let _ = fs::remove_dir(path.parent().unwrap());
+        }
+        let _ = fs::remove_dir(root);
+        let duration = duration?;
+        assert_eq!(written, (codec != Codec::H264).then_some(codec));
+        assert!((Duration::from_secs(598)..Duration::from_secs(603)).contains(&duration));
+        println!("Replay real de diez minutos: {codec:?} {duration:?}");
         Ok(())
     }
 
@@ -1492,6 +1558,173 @@ mod tests {
         let second = capture.snapshot(None)?.save(&output)?;
         assert_ne!(first, second);
         println!("{}\n{}", first.display(), second.display());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Requiere una sesión interactiva de Windows con la pantalla 0"]
+    fn pantalla_perdida_se_retoma_sin_reiniciar_el_replay() -> Result<()> {
+        for codec in Codec::ALL {
+            let support = crate::codec::support(codec);
+            println!("{codec:?} {support:?}");
+            if !support.records {
+                println!("Sin codificador {codec:?}, se comprueba el respaldo por separado");
+            }
+            prueba_recuperacion(codec, support.records)?;
+        }
+        Ok(())
+    }
+
+    fn prueba_recuperacion(codec: Codec, supported: bool) -> Result<()> {
+        use std::sync::atomic::Ordering;
+        for (storage, cursor, seconds, fps, bitrate, cpu) in [
+            (Storage::Memory, false, 15, 30, 10, false),
+            (Storage::Memory, true, 15, 30, 10, true),
+            (Storage::Disk, false, 15, 30, 10, true),
+            (Storage::Disk, true, 15, 30, 10, false),
+            (Storage::Auto, false, 15, 30, 10, false),
+            (Storage::Auto, true, 600, 120, 20, false),
+        ] {
+            // El codificador de respaldo por CPU solo produce H.264.
+            if cpu && codec != Codec::H264 {
+                continue;
+            }
+            let settings = audio::Settings {
+                clip_audio: audio::ClipAudio::Mixed,
+                ..Default::default()
+            };
+            let replay = Replay::start_with_encoder(
+                Profile {
+                    id: "0".into(),
+                    monitor: true,
+                    height: 720,
+                    fps,
+                    bitrate,
+                    seconds,
+                    cursor,
+                    codec,
+                    storage,
+                },
+                Arc::new(Mutex::new(Arc::new(settings))),
+                cpu,
+            )?;
+            let actual = replay.profile.codec;
+            if supported {
+                assert_eq!(actual, codec, "El codificador solicitado no se abrió");
+            }
+            let disk = replay.profile.on_disk();
+            println!(
+                "Pedido={codec:?} efectivo={actual:?} {storage:?} disco={disk} cursor={cursor} CPU={} fps={fps}",
+                replay.software_encoding
+            );
+            espera_frames(&replay, 2)?;
+            let before = replay.snapshot(None)?;
+            let first = before.samples.first().unwrap().timestamp;
+            let last = before.samples.last().unwrap().timestamp;
+            let recovered = crate::capture_gpu::RECOVERED.load(Ordering::Relaxed);
+            crate::capture_gpu::SIMULATE_ACCESS_LOST.store(true, Ordering::Relaxed);
+            espera_frames(&replay, 5)?;
+            assert!(
+                crate::capture_gpu::RECOVERED.load(Ordering::Relaxed) > recovered,
+                "La pantalla no se reabrió (cursor={cursor})"
+            );
+            assert!(
+                !crate::capture_gpu::SIMULATE_ACCESS_LOST.load(Ordering::Relaxed),
+                "La captura no pasó por la pérdida simulada"
+            );
+            assert!(replay.active() && !replay.stalled());
+            let after = replay.snapshot(None)?;
+            assert!(after.samples.len() > before.samples.len());
+            for (old, new) in before.samples.iter().zip(&after.samples) {
+                assert_eq!(old.timestamp, new.timestamp);
+                assert!(old.bytes()? == new.bytes()?, "Cambió un fotograma anterior");
+            }
+            for frame in [&after.samples[0], after.samples.last().unwrap()] {
+                assert_eq!(matches!(frame.bytes()?, std::borrow::Cow::Owned(_)), disk);
+            }
+            let mp4::Audio::Mixed(Some(track)) = &after.audio else {
+                return Err("Falta el historial de audio".into());
+            };
+            assert!(track.packets.front().unwrap().timestamp < last);
+            assert!(track.packets.back().unwrap().timestamp > last + Duration::from_secs(1));
+            assert_eq!(
+                after.samples.first().unwrap().timestamp,
+                first,
+                "Se perdió el historial anterior al corte"
+            );
+            assert!(after.samples.last().unwrap().timestamp >= last + Duration::from_secs(2));
+            assert!(
+                replay.metrics().1.is_some_and(|fps| fps > 0),
+                "Sin video nuevo tras la recuperación (cursor={cursor})"
+            );
+            drop(before);
+            // Con el historial lleno solo deben salir los grupos que ya caducaron.
+            let after = if !cpu && storage != Storage::Auto {
+                drop(after);
+                espera_frames(&replay, seconds)?;
+                let full = replay.snapshot(None)?;
+                let previous = full.samples.last().unwrap();
+                let recovered = crate::capture_gpu::RECOVERED.load(Ordering::Relaxed);
+                crate::capture_gpu::SIMULATE_ACCESS_LOST.store(true, Ordering::Relaxed);
+                thread::sleep(Duration::from_secs(3));
+                let rolling = replay.snapshot(None)?;
+                assert!(crate::capture_gpu::RECOVERED.load(Ordering::Relaxed) > recovered);
+                assert!(rolling.samples[0].timestamp > full.samples[0].timestamp);
+                let kept = rolling
+                    .samples
+                    .iter()
+                    .find(|f| f.timestamp == previous.timestamp)
+                    .ok_or("Se perdió el último fotograma anterior al segundo corte")?;
+                assert!(kept.bytes()? == previous.bytes()?);
+                assert!(
+                    rolling.samples.last().unwrap().timestamp
+                        > previous.timestamp + Duration::from_secs(2)
+                );
+                rolling
+            } else {
+                after
+            };
+            let count = after.samples.len();
+            let expected = after.samples.last().unwrap().timestamp - after.samples[0].timestamp
+                + Duration::from_secs_f64(1. / fps as f64);
+            if !cpu && storage != Storage::Auto {
+                assert!((Duration::from_secs(14)..Duration::from_secs(17)).contains(&expected));
+            }
+            drop(replay);
+            let root = std::env::temp_dir().join(format!("cut-recovery-{}", std::process::id()));
+            let path = after.save(&root)?;
+            let written = mp4::parameters(&path).map(|p| p.codec);
+            let file = fs::File::open(&path)?;
+            let len = file.metadata()?.len();
+            let reader = ::mp4::Mp4Reader::read_header(std::io::BufReader::new(file), len);
+            let tracks = reader.map(|r| {
+                r.tracks()
+                    .values()
+                    .map(|t| (t.track_type().unwrap(), t.sample_count(), t.duration()))
+                    .collect::<Vec<_>>()
+            });
+            fs::remove_file(&path)?;
+            if path.parent() != Some(root.as_path()) {
+                let _ = fs::remove_dir(path.parent().unwrap());
+            }
+            let _ = fs::remove_dir(root);
+            let tracks = tracks?;
+            assert_eq!(written, (actual != Codec::H264).then_some(actual));
+            println!("{tracks:?}");
+            assert!(tracks.iter().any(
+                |(kind, n, _)| matches!(kind, ::mp4::TrackType::Video) && *n as usize == count
+            ));
+            assert!(
+                tracks
+                    .iter()
+                    .any(|(kind, _, _)| matches!(kind, ::mp4::TrackType::Audio))
+            );
+            assert!(
+                tracks
+                    .iter()
+                    .all(|(_, _, duration)| duration.abs_diff(expected) < Duration::from_millis(50))
+            );
+        }
         Ok(())
     }
 
