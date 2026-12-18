@@ -94,58 +94,300 @@ pub struct ScreenFrame<'a> {
     pub height: u32,
 }
 
+fn duplicate(device: &ID3D11Device, monitor: Monitor) -> Result<IDXGIOutputDuplication> {
+    unsafe {
+        let adapter = device.cast::<IDXGIDevice>()?.GetAdapter()?;
+        let mut index = 0;
+        let output = loop {
+            let output = adapter
+                .EnumOutputs(index)
+                .map_err(|_| "La GPU principal no muestra la pantalla elegida.")?;
+            if output.GetDesc()?.Monitor.0 == monitor.as_raw_hmonitor() {
+                break output.cast::<IDXGIOutput5>()?;
+            }
+            index += 1;
+        };
+        Ok(output.DuplicateOutput1(
+            device,
+            0,
+            &[
+                DXGI_FORMAT_R16G16B16A16_FLOAT,
+                DXGI_FORMAT_R8G8B8A8_UNORM,
+                DXGI_FORMAT_B8G8R8A8_UNORM,
+            ],
+        )?)
+    }
+}
+
+/// Windows invalida la duplicación al cambiar la resolución, la rotación o el modo de
+/// pantalla completa de un juego (`DXGI_ERROR_ACCESS_LOST`).
+fn access_lost(error: &(dyn std::error::Error + 'static)) -> bool {
+    error
+        .downcast_ref::<windows::core::Error>()
+        .is_some_and(|error| error.code() == DXGI_ERROR_ACCESS_LOST)
+}
+
+/// Reabre la duplicación sin soltar el dispositivo, con un límite de tiempo por corte
+/// y de cortes seguidos para no quedar reintentando para siempre.
+struct AccessRecovery {
+    lost_since: Option<Instant>,
+    next_attempt: Instant,
+    attempts: u32,
+    without_frame: usize,
+}
+
+impl AccessRecovery {
+    /// Entre intentos: un cambio de modo tarda en asentarse.
+    const RETRY: Duration = Duration::from_millis(200);
+    /// Tras este tiempo sin poder reabrir, la captura vuelve a iniciarse desde cero.
+    const DEADLINE: Duration = Duration::from_secs(10);
+    /// Solo cuentan las reaperturas que no han entregado ninguna imagen.
+    const MAX_RECOVERIES: usize = 6;
+
+    fn new(now: Instant) -> Self {
+        Self {
+            lost_since: None,
+            next_attempt: now,
+            attempts: 0,
+            without_frame: 0,
+        }
+    }
+
+    fn lost(&self) -> bool {
+        self.lost_since.is_some()
+    }
+
+    /// Registra un corte; falla si se repiten demasiado.
+    fn lose(&mut self, now: Instant) -> Result<()> {
+        if self.without_frame >= Self::MAX_RECOVERIES {
+            return Err(format!(
+                "La pantalla se reabrió {} veces sin entregar video (DXGI_ERROR_ACCESS_LOST).",
+                self.without_frame
+            )
+            .into());
+        }
+        if self.lost_since.is_none() {
+            self.lost_since = Some(now);
+            self.next_attempt = now;
+            self.attempts = 0;
+        }
+        Ok(())
+    }
+
+    /// Si toca reintentar ahora; falla al agotar el plazo.
+    fn due(&self, now: Instant) -> Result<bool> {
+        let Some(since) = self.lost_since else {
+            return Ok(false);
+        };
+        if now.duration_since(since) >= Self::DEADLINE {
+            return Err(format!(
+                "No se pudo retomar la captura de la pantalla tras {} intentos (DXGI_ERROR_ACCESS_LOST).",
+                self.attempts
+            )
+            .into());
+        }
+        Ok(now >= self.next_attempt)
+    }
+
+    fn failed(&mut self, now: Instant) {
+        self.attempts += 1;
+        self.next_attempt = now + Self::RETRY;
+    }
+
+    fn recovered(&mut self) {
+        self.lost_since = None;
+        self.attempts = 0;
+        self.without_frame += 1;
+    }
+
+    fn received_frame(&mut self) {
+        self.without_frame = 0;
+    }
+}
+
+#[cfg(test)]
+pub(crate) static SIMULATE_ACCESS_LOST: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+pub(crate) static RECOVERED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// Duplicación del escritorio de una pantalla.
 pub struct ScreenCapture {
-    duplication: IDXGIOutputDuplication,
+    duplication: Option<IDXGIOutputDuplication>,
     size: (u32, u32),
     wait_ms: u32,
     holding: bool,
+    /// Windows puede cambiar el identificador y reordenar la lista de pantallas.
+    device_name: Option<String>,
+    monitor: Monitor,
+    recovery: AccessRecovery,
+    /// Cambia cada vez que se reabre la duplicación.
+    generation: u32,
     device: Device,
 }
 
 impl ScreenCapture {
     fn open(monitor: Monitor, fps: u32) -> Result<Self> {
         let device = Device::take(None, || Ok(d3d11::create_d3d_device()?.0))?;
+        // Sin esto Windows no ofrece la duplicación con todos los formatos; si el
+        // proceso ya lo tiene activado, el error no importa.
         unsafe {
-            // Sin esto Windows no ofrece la duplicación con todos los formatos; si el
-            // proceso ya lo tiene activado, el error no importa.
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            let adapter = device.device.cast::<IDXGIDevice>()?.GetAdapter()?;
-            let mut index = 0;
-            let output = loop {
-                let output = adapter
-                    .EnumOutputs(index)
-                    .map_err(|_| "La GPU principal no muestra la pantalla elegida.")?;
-                if output.GetDesc()?.Monitor.0 == monitor.as_raw_hmonitor() {
-                    break output.cast::<IDXGIOutput5>()?;
+        }
+        let duplication = duplicate(&device.device, monitor)?;
+        let mode = unsafe { duplication.GetDesc() }.ModeDesc;
+        Ok(Self {
+            duplication: Some(duplication),
+            size: (mode.Width, mode.Height),
+            // Dar margen a una presentación tardía sin gastar un intervalo
+            // completo ni consultar en bucle cuando el escritorio está quieto.
+            wait_ms: (1000 / fps.max(1) / 3).min(6),
+            holding: false,
+            device_name: monitor.device_name().ok(),
+            monitor,
+            recovery: AccessRecovery::new(Instant::now()),
+            generation: 0,
+            device,
+        })
+    }
+
+    /// Vuelve a duplicar la pantalla con el mismo dispositivo, del que dependen el
+    /// codificador y el escalado.
+    fn reopen(&mut self) -> Result<()> {
+        unsafe { self.device.device.GetDeviceRemovedReason() }
+            .map_err(|error| format!("Se perdió el dispositivo de la GPU: {error}"))?;
+        let duplication = match duplicate(&self.device.device, self.monitor) {
+            Ok(duplication) => duplication,
+            Err(first) => {
+                // Un cambio de modo puede dar un identificador nuevo a la pantalla.
+                let Some(name) = self.device_name.as_deref() else {
+                    return Err(first);
+                };
+                let monitor = Monitor::enumerate()?
+                    .into_iter()
+                    .find(|candidate| candidate.device_name().is_ok_and(|id| id == name))
+                    .ok_or("La pantalla ya no está conectada.")?;
+                if monitor.as_raw_hmonitor() == self.monitor.as_raw_hmonitor() {
+                    return Err(first);
                 }
-                index += 1;
-            };
-            let duplication = output.DuplicateOutput1(
-                &device.device,
-                0,
-                &[
-                    DXGI_FORMAT_R16G16B16A16_FLOAT,
-                    DXGI_FORMAT_R8G8B8A8_UNORM,
-                    DXGI_FORMAT_B8G8R8A8_UNORM,
-                ],
-            )?;
-            let mode = duplication.GetDesc().ModeDesc;
-            Ok(Self {
-                duplication,
-                size: (mode.Width, mode.Height),
-                // Dar margen a una presentación tardía sin gastar un intervalo
-                // completo ni consultar en bucle cuando el escritorio está quieto.
-                wait_ms: (1000 / fps.max(1) / 3).min(6),
-                holding: false,
-                device,
-            })
+                let duplication = duplicate(&self.device.device, monitor)?;
+                self.monitor = monitor;
+                duplication
+            }
+        };
+        let mode = unsafe { duplication.GetDesc() }.ModeDesc;
+        self.duplication = Some(duplication);
+        self.size = (mode.Width, mode.Height);
+        self.generation = self.generation.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Suelta la duplicación inválida y reintenta dentro del límite.
+    fn recover(&mut self) -> Result<()> {
+        let now = Instant::now();
+        if !self.recovery.due(now)? {
+            return Ok(());
+        }
+        match self.reopen() {
+            Ok(()) => {
+                crate::log_info!(
+                    "Captura de pantalla retomada en {}x{} tras {} intentos.",
+                    self.size.0,
+                    self.size.1,
+                    self.recovery.attempts + 1
+                );
+                self.recovery.recovered();
+                #[cfg(test)]
+                RECOVERED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            }
+            Err(error) => {
+                // Sin dispositivo no se puede seguir con el mismo codificador.
+                if unsafe { self.device.device.GetDeviceRemovedReason() }.is_err() {
+                    return Err(error);
+                }
+                self.recovery.failed(Instant::now());
+                Ok(())
+            }
         }
     }
 
+    fn lose(&mut self, error: &(dyn std::error::Error + 'static)) -> Result<()> {
+        crate::log_warn!("Windows interrumpió la captura de la pantalla ({error}); se reabre.");
+        // DXGI solo admite una duplicación por salida y proceso.
+        let _ = self.release();
+        self.duplication = None;
+        self.recovery.lose(Instant::now())
+    }
+
+    fn with_frame(
+        &mut self,
+        clock: &Clock,
+        cursor: Option<&mut Cursor>,
+        run: impl FnOnce(&CapturedFrame, Option<&Cursor>) -> Result<()>,
+    ) -> Result<bool> {
+        #[cfg(test)]
+        if SIMULATE_ACCESS_LOST.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            let error: Box<dyn std::error::Error> =
+                windows::core::Error::from(DXGI_ERROR_ACCESS_LOST).into();
+            self.lose(error.as_ref())?;
+        }
+        if self.recovery.lost() {
+            self.recover()?;
+            // El escalado debe adaptarse al tamaño nuevo antes de la próxima imagen.
+            return Ok(false);
+        }
+        match self.grab(clock, cursor, run) {
+            Ok(true) => {
+                self.recovery.received_frame();
+                Ok(true)
+            }
+            Err(error) if access_lost(error.as_ref()) => {
+                self.lose(error.as_ref())?;
+                Ok(false)
+            }
+            result => result,
+        }
+    }
+
+    fn grab(
+        &mut self,
+        clock: &Clock,
+        cursor: Option<&mut Cursor>,
+        run: impl FnOnce(&CapturedFrame, Option<&Cursor>) -> Result<()>,
+    ) -> Result<bool> {
+        let Some(frame) = self.next()? else {
+            return Ok(false);
+        };
+        let cursor = if let Some(cursor) = cursor {
+            cursor.update(&frame)?;
+            Some(&*cursor)
+        } else if frame.info.LastPresentTime == 0 {
+            self.release()?;
+            return Ok(false);
+        } else {
+            None
+        };
+        run(
+            &CapturedFrame {
+                texture: frame.texture.clone(),
+                width: frame.width,
+                height: frame.height,
+                timestamp: clock.counter_time(frame.info.LastPresentTime)?,
+            },
+            cursor,
+        )?;
+        // Devolver la superficie tras enviar el trabajo a la GPU.
+        // Así DXGI dispone de todo el intervalo hasta la próxima consulta.
+        self.release()?;
+        Ok(true)
+    }
+
     fn release(&mut self) -> Result<()> {
-        if std::mem::take(&mut self.holding) {
-            unsafe { self.duplication.ReleaseFrame()? };
+        if std::mem::take(&mut self.holding)
+            && let Some(duplication) = &self.duplication
+        {
+            unsafe { duplication.ReleaseFrame()? };
         }
         Ok(())
     }
@@ -155,10 +397,11 @@ impl ScreenCapture {
         self.release()?;
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource = None;
-        match unsafe {
-            self.duplication
-                .AcquireNextFrame(self.wait_ms, &mut info, &mut resource)
-        } {
+        let duplication = self
+            .duplication
+            .as_ref()
+            .ok_or("Pantalla en recuperación.")?;
+        match unsafe { duplication.AcquireNextFrame(self.wait_ms, &mut info, &mut resource) } {
             Ok(()) => self.holding = true,
             Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
             Err(error) => return Err(error.into()),
@@ -169,7 +412,7 @@ impl ScreenCapture {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { texture.GetDesc(&mut desc) };
         Ok(Some(ScreenFrame {
-            duplication: &self.duplication,
+            duplication,
             info,
             texture,
             width: desc.Width,
@@ -218,12 +461,24 @@ impl Capture {
     /// de una pantalla girada sin girar.
     pub fn turns(&self) -> u8 {
         match self {
-            Self::Monitor(screen) => match unsafe { screen.duplication.GetDesc() }.Rotation {
-                DXGI_MODE_ROTATION_ROTATE90 => 1,
-                DXGI_MODE_ROTATION_ROTATE180 => 2,
-                DXGI_MODE_ROTATION_ROTATE270 => 3,
+            Self::Monitor(screen) => match screen
+                .duplication
+                .as_ref()
+                .map(|d| unsafe { d.GetDesc() }.Rotation)
+            {
+                Some(DXGI_MODE_ROTATION_ROTATE90) => 1,
+                Some(DXGI_MODE_ROTATION_ROTATE180) => 2,
+                Some(DXGI_MODE_ROTATION_ROTATE270) => 3,
                 _ => 0,
             },
+            Self::Window(_) => 0,
+        }
+    }
+
+    /// Cambia cuando la captura se reabrió y el tamaño o el giro pueden ser otros.
+    pub fn generation(&self) -> u32 {
+        match self {
+            Self::Monitor(screen) => screen.generation,
             Self::Window(_) => 0,
         }
     }
@@ -246,33 +501,7 @@ impl Capture {
         run: impl FnOnce(&CapturedFrame, Option<&Cursor>) -> Result<()>,
     ) -> Result<bool> {
         match self {
-            Self::Monitor(screen) => match screen.next()? {
-                Some(frame) => {
-                    let cursor = if let Some(cursor) = cursor {
-                        cursor.update(&frame)?;
-                        Some(&*cursor)
-                    } else if frame.info.LastPresentTime == 0 {
-                        screen.release()?;
-                        return Ok(false);
-                    } else {
-                        None
-                    };
-                    run(
-                        &CapturedFrame {
-                            texture: frame.texture.clone(),
-                            width: frame.width,
-                            height: frame.height,
-                            timestamp: clock.counter_time(frame.info.LastPresentTime)?,
-                        },
-                        cursor,
-                    )?;
-                    // Devolver la superficie tras enviar el trabajo a la GPU.
-                    // Así DXGI dispone de todo el intervalo hasta la próxima consulta.
-                    screen.release()?;
-                    Ok(true)
-                }
-                None => Ok(false),
-            },
+            Self::Monitor(screen) => screen.with_frame(clock, cursor, run),
             Self::Window(window) => window.with_frame(clock, |frame| run(frame, None)),
         }
     }
@@ -521,6 +750,95 @@ mod tests {
         let rate = f64::from(fresh) / start.elapsed().as_secs_f64();
         println!("Ventana: {rate:.1} imágenes nuevas por segundo");
         assert!(rate > 70., "{rate:.1} imágenes/s");
+        Ok(())
+    }
+
+    #[test]
+    fn reconoce_solo_la_perdida_de_acceso_de_dxgi() {
+        let lost: Box<dyn std::error::Error> =
+            windows::core::Error::from(DXGI_ERROR_ACCESS_LOST).into();
+        assert!(access_lost(lost.as_ref()));
+        let other: Box<dyn std::error::Error> =
+            windows::core::Error::from(DXGI_ERROR_DEVICE_REMOVED).into();
+        assert!(!access_lost(other.as_ref()));
+        let text: Box<dyn std::error::Error> = "DXGI_ERROR_ACCESS_LOST".into();
+        assert!(!access_lost(text.as_ref()));
+    }
+
+    #[test]
+    fn la_recuperacion_reintenta_con_pausa_y_se_rinde_a_tiempo() {
+        let start = Instant::now();
+        let mut recovery = AccessRecovery::new(start);
+        assert!(!recovery.lost());
+        assert!(!recovery.due(start).unwrap());
+        recovery.lose(start).unwrap();
+        assert!(
+            recovery.due(start).unwrap(),
+            "El primer intento es inmediato"
+        );
+        recovery.failed(start);
+        assert!(!recovery.due(start + Duration::from_millis(50)).unwrap());
+        assert!(recovery.due(start + AccessRecovery::RETRY).unwrap());
+        // Otro error durante el mismo corte no reinicia el plazo.
+        recovery.lose(start + Duration::from_secs(5)).unwrap();
+        let error = recovery.due(start + AccessRecovery::DEADLINE).unwrap_err();
+        assert!(error.to_string().contains("ACCESS_LOST"), "{error}");
+    }
+
+    #[test]
+    fn la_recuperacion_limita_los_cortes_seguidos() {
+        let start = Instant::now();
+        let mut recovery = AccessRecovery::new(start);
+        for second in 0..AccessRecovery::MAX_RECOVERIES as u64 {
+            let at = start + Duration::from_secs(second);
+            recovery.lose(at).unwrap();
+            recovery.recovered();
+            assert!(!recovery.lost());
+        }
+        let at = start + Duration::from_secs(AccessRecovery::MAX_RECOVERIES as u64);
+        assert!(
+            recovery.lose(at).is_err(),
+            "Debe dejar paso al reinicio completo"
+        );
+        // Cambiar de resolución repetidamente es válido si llega video entre cambios.
+        for _ in 0..20 {
+            recovery.received_frame();
+            recovery.lose(at).unwrap();
+            recovery.recovered();
+        }
+    }
+
+    #[test]
+    #[ignore = "Requiere una sesión interactiva de Windows con la pantalla 0"]
+    fn pantalla_se_reabre_con_el_mismo_dispositivo() -> Result<()> {
+        let _com = crate::com::Mta::enter()?;
+        let mut capture = Capture::open(CaptureTarget::Monitor(0), false, 60)?;
+        let device = capture.device().clone();
+        let clock = Clock::new()?;
+        let Capture::Monitor(screen) = &mut capture else {
+            unreachable!()
+        };
+        screen.lose(&windows::core::Error::from(DXGI_ERROR_ACCESS_LOST))?;
+        assert!(screen.duplication.is_none());
+        screen.recover()?;
+        assert_eq!(screen.generation, 1);
+        assert_eq!(
+            capture.device(),
+            &device,
+            "El codificador depende del dispositivo"
+        );
+        let start = Instant::now();
+        let mut frames = 0;
+        while frames < 3 && start.elapsed() < Duration::from_secs(5) {
+            if capture.with_frame(&clock, None, |_, _| Ok(()))? {
+                frames += 1;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            frames > 0,
+            "No llegó una imagen nueva tras recuperar la pantalla"
+        );
         Ok(())
     }
 
