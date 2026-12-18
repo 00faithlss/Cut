@@ -37,7 +37,7 @@ Los atajos funcionan con Cut en segundo plano o en la bandeja, también dentro d
 - Mantén las teclas y los botones de la combinación juntos y suelta para asignarla.
 - Con **pulsar para hablar** activo, tu voz entra al clip mientras mantienes el atajo. Puedes pulsar otras teclas o guardar un clip mientras hablas.
 - **Guardar clip corto** guarda solo los últimos segundos que elijas, hasta la duración del replay.
-- **Sacar pantallazo** guarda un PNG de la pantalla o la ventana elegida en **Clips**, a su tamaño original. Van a **Imágenes\Cut**, en una carpeta por juego, y puedes elegir otra en **Clips → Carpeta de pantallazos**. También funciona con la captura en pausa.
+- **Sacar pantallazo** guarda un PNG de la pantalla o la ventana elegida en **Clips**, a su tamaño original. La carpeta predeterminada es **Imágenes\Cut** y puedes cambiarla en **Clips → Carpeta de pantallazos**. También funciona con la captura en pausa.
 - Si eliges una tecla que ya usa otro atajo, Cut te ofrece intercambiarlos o elegir otra.
 
 ## Calidad y duración
@@ -47,6 +47,7 @@ En **Clips** eliges:
 - **Fuente:** pantalla completa o una ventana (ver [Ventana o pantalla completa](#ventana-o-pantalla-completa)).
 - **Video:** de 720p a 2160p, de 30 a 120 FPS y de 10 a 80 Mb/s. La salida es 16:9; las fuentes 4:3 se estiran para llenar el cuadro.
 - **Duración del replay:** 15 s, 30 s, 1, 2, 5 o 10 minutos.
+- **Organizar por juego** crea una subcarpeta por juego y otra para el escritorio. Desactívalo para guardar los clips, las grabaciones manuales y los pantallazos directamente en las carpetas elegidas. Los archivos anteriores se quedan donde están.
 
 Cut codifica por hardware con tu GPU. Si no lo consigue, usa el codificador de Windows por CPU, limitado a 1080p, 30 FPS y 20 Mb/s. La interfaz y el MP4 muestran siempre el perfil real.
 

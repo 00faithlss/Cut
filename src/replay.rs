@@ -546,7 +546,8 @@ impl Snapshot {
             }
         }
         drop(live);
-        let directory = &directory.join(&self.folder);
+        let directory = &crate::native_ui::preferences::Preferences::load()
+            .capture_directory(directory, &self.folder);
         fs::create_dir_all(directory)?;
         let (temp, file) = clip_name::create_temporary(directory, &self.name)?;
         let result = mp4::write(&temp, file, &self.video, &self.samples, &self.audio)
