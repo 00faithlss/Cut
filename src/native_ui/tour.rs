@@ -33,7 +33,23 @@ struct Step {
     art: fn(&Theme) -> Div,
 }
 
-const STEPS: [Step; 6] = [
+const STEPS: [Step; 8] = [
+    Step {
+        name: "Replay",
+        title: "De la partida al escritorio",
+        body: "Corregimos un fallo que podía reiniciar el historial al abrir o cerrar un juego que cambia la resolución de la pantalla.",
+        action: "Ver el replay",
+        go: Go::Tab(Tab::Clips),
+        art: |th| {
+            rows(
+                th,
+                &[
+                    ("game", "Partida", "En el historial", true),
+                    ("monitor", "Escritorio", "Continúa el replay", true),
+                ],
+            )
+        },
+    },
     Step {
         name: "Juegos",
         title: "Tus juegos vuelven a sonar",
@@ -57,6 +73,14 @@ const STEPS: [Step; 6] = [
         action: "Abrir la Biblioteca",
         go: Go::Tab(Tab::Library),
         art: crop_art,
+    },
+    Step {
+        name: "Carpetas",
+        title: "Elige cómo guardar tus clips",
+        body: "En Clips, desactiva «Organizar por juego» para guardar los videos y pantallazos nuevos directamente en las carpetas que elijas. Los archivos anteriores se quedan donde están.",
+        action: "Ver las carpetas",
+        go: Go::Tab(Tab::Clips),
+        art: |th| rows(th, &[("folder", "Organizar por juego", "Opcional", true)]),
     },
     Step {
         name: "Captura",
@@ -285,7 +309,7 @@ impl Studio {
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .h(px(42.))
+                .h(px(38.))
                 .px(px(12.))
                 .rounded(px(12.))
                 .cursor_pointer()

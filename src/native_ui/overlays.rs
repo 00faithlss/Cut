@@ -17,7 +17,12 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.pages.dev/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
 pub(super) const REPORT_PAGE: &str = "https://cutreplay.pages.dev/reportar/";
 
-const ITEMS: [(&str, &str, &str); 12] = [
+const ITEMS: [(&str, &str, &str); 14] = [
+    (
+        "monitor",
+        "Replay al cambiar de resolución",
+        "Corregimos un fallo que podía reiniciar el historial al abrir o cerrar un juego que cambia la resolución de la pantalla.",
+    ),
     (
         "game",
         "Juegos con launcher",
@@ -37,6 +42,11 @@ const ITEMS: [(&str, &str, &str); 12] = [
         "library",
         "Pantallazos en la Biblioteca",
         "Aparecen junto a tus clips, con su propio filtro. Ábrelos para recortarlos y copiarlos; el recorte se guarda como una imagen nueva.",
+    ),
+    (
+        "folder",
+        "Carpetas a tu gusto",
+        "En Clips, desactiva «Organizar por juego» para guardar los videos y pantallazos nuevos directamente en las carpetas que elijas.",
     ),
     (
         "wave",
