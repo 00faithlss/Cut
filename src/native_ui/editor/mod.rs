@@ -32,6 +32,7 @@ use crate::{
         export, items,
         job::{self, Event},
         model::{self, Doc, Edit, Framing, Lane, Preset, Sel, Settings, Side},
+        overlay::Show,
         player::{Play, Screen, Shot, Sound, Thumbs},
         shell,
     },
@@ -152,6 +153,14 @@ impl Open {
     fn medium(&self, t: f64) -> &Clip {
         self.video_at(t)
             .map_or(&*self.clip, |i| self.media(self.doc.edit.video[i].media))
+    }
+
+    /// Algún clip del montaje trae las teclas de la partida.
+    fn has_keys(&self) -> bool {
+        let video = &self.doc.edit.video;
+        video
+            .iter()
+            .any(|seg| !self.media(seg.media).presses.is_empty())
     }
 
     fn kind(&self, lane: usize) -> Kind {
@@ -293,6 +302,8 @@ pub(super) enum Add {
     Slow,
     Freeze,
     Marker,
+    /// Muestra o quita el teclado y el mouse.
+    Keys,
 }
 
 pub(super) struct Context2 {
@@ -913,6 +924,12 @@ impl Editor {
                 }
                 texts
             },
+            keys: open
+                .doc
+                .edit
+                .keys
+                .at(medium, seg.shown(t))
+                .filter(|_| !self.adjusting(open)),
             soon: self.coming(open, t),
         })
     }
@@ -1070,7 +1087,23 @@ impl Editor {
         }
     }
 
+    fn toggle_keys(&mut self, cx: &mut Context<Self>) {
+        self.act(cx, |doc| {
+            doc.change(|edit| {
+                edit.keys.show = match edit.keys.show {
+                    Show::On => Show::Off,
+                    _ => Show::On,
+                };
+            });
+        });
+    }
+
     fn add(&mut self, kind: Add, cx: &mut Context<Self>) {
+        if kind == Add::Keys {
+            self.select(Sel::None, cx);
+            self.toggle_keys(cx);
+            return;
+        }
         self.playing = false;
         self.act(cx, |doc| match kind {
             Add::Text => doc.add_text(),
@@ -1078,6 +1111,7 @@ impl Editor {
             Add::Slow => doc.add_slow(),
             Add::Freeze => doc.freeze(),
             Add::Marker => doc.toggle_marker(),
+            Add::Keys => {}
         });
         self.write = kind == Add::Text;
         if kind != Add::Marker {

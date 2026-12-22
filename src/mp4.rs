@@ -12,6 +12,7 @@ use ::mp4::{
 use crate::{
     audio::History,
     codec::{Codec, Parameters},
+    keys::{self, Presses},
     replay::{Result, storage::Frame},
 };
 
@@ -24,6 +25,8 @@ pub(crate) const MOVIE_CLOCK: u32 = 720_000;
 // AAC-LC silencioso a 48 kHz, sin cabecera ADTS.
 const SILENCE_MONO: &[u8] = &[0x00, 0x00, 0x20, 0x07];
 const SILENCE_STEREO: &[u8] = &[0x21, 0x10, 0x00, 0x00, 0x00, 0x1c];
+/// Identifica las pulsaciones dentro del índice; los demás programas la pasan por alto.
+const KEYS: [u8; 16] = *b"Cut:pulsaciones\0";
 
 pub struct Video {
     pub width: u32,
@@ -48,6 +51,7 @@ pub struct Mux {
     names: Vec<String>,
     /// Descripción de HEVC o AV1, que la librería no sabe escribir.
     record: Option<(Codec, Vec<u8>)>,
+    keys: Presses,
 }
 
 impl Mux {
@@ -91,6 +95,7 @@ impl Mux {
             path: path.to_path_buf(),
             names: Vec::new(),
             record,
+            keys: Vec::new(),
         };
         for (name, channels) in audio {
             mux.add_audio(name, channels)?;
@@ -173,6 +178,11 @@ impl Mux {
         Ok(())
     }
 
+    /// Teclas y botones del clip, para poder mostrarlos encima.
+    pub fn keys(&mut self, presses: Presses) {
+        self.keys = presses;
+    }
+
     pub fn finish(mut self) -> Result<()> {
         self.writer.write_end()?;
         self.writer.into_writer().flush()?;
@@ -180,9 +190,31 @@ impl Mux {
             &self.path,
             self.names.iter().map(String::as_str),
             self.record.as_ref(),
+            &self.keys,
         )?;
         Ok(())
     }
+}
+
+/// Las teclas y botones guardados con un clip; vacío si no tiene.
+pub fn presses(path: &Path) -> Presses {
+    let Ok(movie) = movie(path) else {
+        return Vec::new();
+    };
+    let mut rest = &movie[..];
+    while rest.len() >= 8 {
+        let size = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
+        let Some(contents) = rest.get(8..size) else {
+            break;
+        };
+        if &rest[4..8] == b"uuid"
+            && let Some(data) = contents.strip_prefix(&KEYS)
+        {
+            return keys::decode(data);
+        }
+        rest = &rest[size..];
+    }
+    Vec::new()
 }
 
 /// Parámetros de la pista HEVC o AV1 de un archivo, si la primera de video es una de ellas.
@@ -305,6 +337,7 @@ pub fn write(
     video: &Video,
     frames: &[Frame],
     audio: &Audio,
+    keys: &[(f64, u32)],
 ) -> Result<()> {
     let origin = frames
         .first()
@@ -373,6 +406,7 @@ pub fn write(
         write_audio_block(&mut mux, &mut audio, block)?;
         block += 1;
     }
+    mux.keys(keys.to_vec());
     mux.finish()
 }
 
@@ -433,6 +467,7 @@ fn label_tracks<'a>(
     path: &Path,
     mut names: impl Iterator<Item = &'a str>,
     record: Option<&(Codec, Vec<u8>)>,
+    keys: &[(f64, u32)],
 ) -> io::Result<()> {
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
     let length = file.metadata()?.len();
@@ -459,7 +494,12 @@ fn label_tracks<'a>(
             }
             let mut movie = vec![0; (size - header_size) as usize];
             file.read_exact(&mut movie)?;
-            let movie = rewrite_tracks(&movie, &mut names, &mut 0, None, record)?;
+            let mut movie = rewrite_tracks(&movie, &mut names, &mut 0, None, record)?;
+            if !keys.is_empty() {
+                let mut data = KEYS.to_vec();
+                data.extend(keys::encode(keys));
+                movie.extend(atom(b"uuid", &data)?);
+            }
             if names.next().is_some() {
                 return Err(invalid_atoms());
             }

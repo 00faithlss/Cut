@@ -309,6 +309,7 @@ fn shot(entry: &Entry, time: f64) -> Shot {
         view: View::on_canvas(&Framing::default(), size, POSTER),
         size: POSTER,
         texts: Vec::new(),
+        keys: None,
         soon: None,
     }
 }

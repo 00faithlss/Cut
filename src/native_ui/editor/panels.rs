@@ -10,6 +10,7 @@ use crate::editor::{
     items::{CLOSER, COLORS, Font as Letter, MOTIONS, SIZES},
     job,
     model::{self, Bars, CROP_ZOOMS, Doc, Fit, RATIOS, Sel, TONES, Tone},
+    overlay::{SPOTS, Show, UNITS},
 };
 use gpui::{prelude::*, *};
 
@@ -34,6 +35,11 @@ fn summary(open: &Open) -> String {
 impl Editor {
     pub(super) fn rail(&self, cx: &mut Context<Self>) -> Div {
         let th = self.th;
+        let keys = self
+            .open
+            .as_ref()
+            .filter(|open| open.has_keys())
+            .map(|open| open.doc.edit.keys.show == Show::On);
         let item = |id: &'static str,
                     name: &str,
                     lines: &[&'static str],
@@ -41,6 +47,8 @@ impl Editor {
                     kind: Add,
                     cx: &mut Context<Self>| {
             let (hover, text) = (th.nav_on, th.text);
+            let lit = kind == Add::Keys && keys == Some(true);
+            let ink = if lit { th.accent } else { pale(&th) };
             div()
                 .id(id)
                 .flex()
@@ -56,10 +64,10 @@ impl Editor {
                 .text_size(px(11.))
                 .line_height(relative(1.15))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(pale(&th))
+                .text_color(ink)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover).text_color(text))
-                .child(icon(name, 20., pale(&th)))
+                .child(icon(name, 20., ink))
                 .child(
                     div()
                         .flex()
@@ -124,6 +132,16 @@ impl Editor {
                 Add::Marker,
                 cx,
             ))
+            .when_some(keys, |d, _| {
+                d.child(item(
+                    "ed-add-keys",
+                    "keyboard",
+                    &["Teclas"],
+                    "Muestra o quita el teclado y el mouse de la partida",
+                    Add::Keys,
+                    cx,
+                ))
+            })
     }
 
     /// Un título con su control debajo.
@@ -269,9 +287,11 @@ impl Editor {
                     }))
             })
             .collect();
+        let has_keys = open.has_keys();
         let untouched = open.doc.untouched() && !framing.changed();
         let frame = framing.changed().then(|| self.framing_block(cx));
         let tone = self.tone_block(cx);
+        let keys = has_keys.then(|| self.keys_block(cx));
         let fades = [
             self.fade(
                 "ed-vfade-in",
@@ -304,6 +324,7 @@ impl Editor {
                     .text_color(th.muted)
                     .child("Nada seleccionado"),
             )
+            .children(keys.map(|keys| Self::block("Teclado y mouse", keys).mt(px(22.))))
             .child(
                 Self::block(
                     "Proporción",
@@ -371,6 +392,91 @@ impl Editor {
                             ),
                     ),
             )
+    }
+
+    fn keys_block(&mut self, cx: &mut Context<Self>) -> Div {
+        let th = self.th;
+        let Some(keys) = self.open.as_ref().map(|o| o.doc.edit.keys) else {
+            return div();
+        };
+        let on = keys.show == Show::On;
+        let show = self
+            .switch_row(
+                "ed-keys-show",
+                "Mostrar en el video",
+                "Las teclas y los clics que hiciste en la partida.",
+                on,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_keys(cx)));
+        if !on {
+            return div().child(show);
+        }
+        let mut shape = Segments::new(
+            "ed-keys-shape",
+            vec!["Completo".into(), "Compacto".into()],
+            usize::from(keys.compact),
+        );
+        shape.text = 12.;
+        let shape = self.segments(shape, cx, |this, i, cx| {
+            this.act(cx, |doc| doc.change(|edit| edit.keys.compact = i == 1));
+        });
+        let sizes = UNITS.iter().map(|unit| unit.1.into()).collect();
+        let mut size = Segments::new("ed-keys-size", sizes, keys.size);
+        size.text = 12.;
+        let size = self.segments(size, cx, |this, i, cx| {
+            this.act(cx, |doc| doc.change(|edit| edit.keys.size = i));
+        });
+        let hover = veil(&th, 0.05);
+        let spots = SPOTS.into_iter().enumerate().map(|(i, name)| {
+            let on = keys.spot == i;
+            div()
+                .id(("ed-keys-spot", i))
+                .relative()
+                .w(relative(0.316))
+                .h(px(34.))
+                .rounded(px(9.))
+                .border_1()
+                .border_color(if on { th.accent } else { veil(&th, 0.08) })
+                .bg(if on {
+                    hexa(super::theme::ACCENT, 0.08)
+                } else {
+                    sunk(&th, 0.25)
+                })
+                .when(!on, |d| d.hover(move |s| s.bg(hover)))
+                .cursor_pointer()
+                .tooltip(hint(&th, name))
+                .flex()
+                .p(px(6.))
+                .map(|d| match i % 3 {
+                    0 => d.justify_start(),
+                    1 => d.justify_center(),
+                    _ => d.justify_end(),
+                })
+                .map(|d| {
+                    if i < 3 {
+                        d.items_start()
+                    } else {
+                        d.items_end()
+                    }
+                })
+                .child(div().w(px(20.)).h(px(8.)).rounded(px(3.)).bg(if on {
+                    th.accent
+                } else {
+                    soft(&th)
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.act(cx, |doc| doc.change(|edit| edit.keys.spot = i));
+                }))
+        });
+        let spots: Vec<_> = spots.collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(show)
+            .child(shape)
+            .child(size)
+            .child(div().flex().flex_wrap().gap(px(7.)).children(spots))
     }
 
     fn tone_block(&mut self, cx: &mut Context<Self>) -> Div {

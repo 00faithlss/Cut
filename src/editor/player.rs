@@ -20,6 +20,7 @@ use super::{
     helper,
     items::Text,
     model::Edit,
+    overlay::Overlay,
     video::{self, Picture, Reader},
 };
 use crate::replay::Result;
@@ -41,6 +42,9 @@ pub struct Shot {
     pub view: View,
     pub size: (u32, u32),
     pub texts: Vec<Text>,
+    /// Las teclas pulsadas y cómo mostrarlas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys: Option<(Overlay, u32)>,
     /// Adónde salta la reproducción enseguida, para tener lista esa imagen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soon: Option<(PathBuf, f64)>,
@@ -296,6 +300,9 @@ impl Painter {
             &shot.view,
             shot.size,
         )?;
+        if let Some(keys) = shot.keys {
+            self.compositor.keys(keys, shot.view.black)?;
+        }
         let boxes = self.compositor.write(&shot.texts, shot.view.black)?;
         let (width, height, data) = self.compositor.pixels()?;
         // Si no se puede preparar, el corte se ve igual, con una pequeña espera.
@@ -639,7 +646,7 @@ mod cache {
     }
 
     fn file(shot: &Shot) -> Option<PathBuf> {
-        if !shot.texts.is_empty() {
+        if !shot.texts.is_empty() || shot.keys.is_some() {
             return None;
         }
         let meta = fs::metadata(&shot.path).ok()?;

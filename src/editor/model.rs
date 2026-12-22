@@ -3,6 +3,7 @@
 //! (`start..end`). The space between two fragments of a track is a gap of that track
 //! only: closing it slides the rest of THAT track left; the other tracks don't move.
 
+use super::overlay::{Overlay, Show};
 use crate::codec::Codec;
 
 pub const MIN_FRAGMENT: f64 = 0.5;
@@ -207,6 +208,9 @@ pub struct Edit {
     pub markers: Vec<f64>,
     #[serde(default)]
     pub tone: Tone,
+    /// Las teclas y el mouse, si se grabaron con el clip.
+    #[serde(default)]
+    pub keys: Overlay,
 }
 
 impl Edit {
@@ -221,6 +225,7 @@ impl Edit {
             zooms: Vec::new(),
             markers: Vec::new(),
             tone: Tone::default(),
+            keys: Overlay::default(),
         }
     }
 
@@ -543,6 +548,7 @@ impl Doc {
             zooms,
             markers: _,
             tone,
+            keys,
         } = &self.edit;
         let clean = &self.clean;
         *video != clean.video
@@ -552,6 +558,7 @@ impl Doc {
             || *texts != clean.texts
             || *zooms != clean.zooms
             || *tone != clean.tone
+            || *keys != clean.keys
     }
 
     pub fn mark_exported(&mut self, edit: &Edit) {
@@ -581,6 +588,13 @@ impl Doc {
         }
         if !self.edit.tone.neutral() {
             out.push("Color ajustado".into());
+        }
+        if self.edit.keys != Overlay::default() {
+            out.push(if self.edit.keys.show == Show::On {
+                "Teclado y mouse ajustados".into()
+            } else {
+                "Teclado y mouse ocultos".into()
+            });
         }
         if fragments > 1 {
             out.push(format!(

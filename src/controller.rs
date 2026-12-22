@@ -255,6 +255,8 @@ pub enum Command {
     Toggle,
     /// Cambió "Grabar solo con un juego abierto".
     GameOnly(bool),
+    /// Cambió "Mostrar teclado y mouse".
+    Keys(bool),
     /// El juego abierto ahora, si hay alguno.
     Game(Option<String>),
     /// Grabar aunque no haya un juego, o volver a esperarlo.
@@ -428,6 +430,7 @@ impl Controller {
         let settings = Arc::new(Mutex::new(Arc::new(self.read(|s| s.settings.clone()))));
         let prefs = crate::native_ui::preferences::Preferences::load();
         crate::clip_folder::set_added(&prefs.games);
+        crate::keys::set_enabled(prefs.keys);
         let mut watch = GameWatch {
             enabled: prefs.game_only,
             ..GameWatch::default()
@@ -730,6 +733,7 @@ impl Controller {
                             self.send(Command::StartCurrent);
                         }
                     }
+                    Command::Keys(enabled) => crate::keys::set_enabled(enabled),
                     Command::GameOnly(enabled) => {
                         watch.enabled = enabled;
                         watch.forced = false;

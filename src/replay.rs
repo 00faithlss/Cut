@@ -32,7 +32,7 @@ use crate::{
     codec::{Codec, Parameters},
     cursor::Cursor,
     gpu::Encoder,
-    mp4,
+    keys, mp4,
     scale::Scaler,
     screenshot,
 };
@@ -195,6 +195,7 @@ pub struct Replay {
     notices: audio::Notices,
     settings: audio::SharedSettings,
     shots: mpsc::Sender<screenshot::Request>,
+    keys: keys::Shared,
     worker: Option<JoinHandle<()>>,
     audio_worker: Option<JoinHandle<()>>,
 }
@@ -218,6 +219,7 @@ impl Replay {
         if matches!(target, CaptureTarget::Window(_)) {
             crate::compat::Capabilities::current()?.check_window_capture(profile.cursor)?;
         }
+        let watched = profile.target()?;
         let window = match target {
             CaptureTarget::Window(handle) => Some(handle),
             CaptureTarget::Monitor(_) => None,
@@ -285,6 +287,10 @@ impl Replay {
         profile.fps = effective.fps;
         profile.bitrate = effective.bitrate / 1_000_000;
         profile.codec = codec;
+        // Sin las teclas, el clip se graba igual.
+        // El margen cubre el fotograma clave anterior al historial, donde empieza el clip.
+        let kept = retain + Duration::from_secs(5);
+        let keys = keys::watch(watched, clock.clone(), stop.clone(), kept).unwrap_or_default();
         let meters = Arc::new(AtomicBool::new(false));
         let audio_start = thread::Builder::new().name("cut-audio".into()).spawn({
             let meters = Arc::clone(&meters);
@@ -324,6 +330,7 @@ impl Replay {
             notices,
             settings,
             shots,
+            keys,
             worker: Some(worker),
             audio_worker: Some(audio_worker),
         })
@@ -404,6 +411,7 @@ impl Replay {
                     ),
                 }
             },
+            keys: self.keys.lock().unwrap().since(origin),
             audio_history: Arc::clone(&self.audio),
             audio_ready_at: std::time::Instant::now() + Duration::from_millis(250),
         })
@@ -441,6 +449,7 @@ impl Replay {
             },
             audio: Arc::clone(&self.audio),
             settings: Arc::clone(&self.settings),
+            keys: Arc::clone(&self.keys),
             window: self.window,
         };
         crate::recording::start(source, directory, done)
@@ -505,6 +514,7 @@ pub struct Snapshot {
     video: mp4::Video,
     samples: Vec<Frame>,
     audio: mp4::Audio,
+    keys: keys::Record,
     audio_history: audio::Tracks,
     audio_ready_at: std::time::Instant,
 }
@@ -550,7 +560,8 @@ impl Snapshot {
             .capture_directory(directory, &self.folder);
         fs::create_dir_all(directory)?;
         let (temp, file) = clip_name::create_temporary(directory, &self.name)?;
-        let result = mp4::write(&temp, file, &self.video, &self.samples, &self.audio)
+        let keys = self.keys.presses(end - origin);
+        let result = mp4::write(&temp, file, &self.video, &self.samples, &self.audio, &keys)
             .and_then(|_| clip_name::publish(&temp, directory, &self.name).map_err(Into::into));
         if result.is_err() {
             let _ = fs::remove_file(&temp);
@@ -1019,7 +1030,14 @@ mod tests {
                 std::process::id()
             ));
             let result = (|| -> Result<_> {
-                mp4::write(&path, fs::File::create(&path)?, &video, &frames, &audio)?;
+                mp4::write(
+                    &path,
+                    fs::File::create(&path)?,
+                    &video,
+                    &frames,
+                    &audio,
+                    &[],
+                )?;
                 assert!(
                     fs::read(&path)?
                         .windows(15)
@@ -1085,13 +1103,16 @@ mod tests {
             "cut-duration-regression-{}.mp4",
             std::process::id()
         ));
+        let pressed = [(0., 1), (0.25, 3), (0.5, 0)];
         mp4::write(
             &path,
             fs::File::create(&path)?,
             &video,
             &frames,
             &mp4::Audio::Mixed(None),
+            &pressed,
         )?;
+        assert_eq!(mp4::presses(&path), pressed);
         let file = fs::File::open(&path)?;
         let reader = ::mp4::Mp4Reader::read_header(
             std::io::BufReader::new(file),
@@ -1198,6 +1219,7 @@ mod tests {
             &video,
             &frames,
             &mp4::Audio::Mixed(Some(history)),
+            &[],
         )?;
         let file = fs::File::open(&path)?;
         let reader = ::mp4::Mp4Reader::read_header(

@@ -39,6 +39,8 @@ pub struct Preferences {
     pub hover_preview: bool,
     /// El replay solo graba con un juego abierto.
     pub game_only: bool,
+    /// Registrar las teclas y el mouse del juego para mostrarlos en los clips.
+    pub keys: bool,
     pub game_folders: bool,
     /// Ejecutables añadidos a mano como juegos.
     pub games: Vec<String>,
@@ -69,6 +71,7 @@ impl Default for Preferences {
             record_overlay: true,
             hover_preview: false,
             game_only: false,
+            keys: false,
             game_folders: true,
             games: Vec::new(),
             limit: false,

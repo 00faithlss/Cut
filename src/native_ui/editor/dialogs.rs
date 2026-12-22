@@ -10,6 +10,7 @@ use super::{Editor, Leave, Status};
 use crate::editor::{
     job,
     model::{self, AudioOut, BITRATES, FPS, Fit, Lane, MAX_MB, Preset, RES},
+    overlay::Show,
     shell,
 };
 use gpui::{prelude::*, *};
@@ -369,6 +370,9 @@ impl Editor {
         }
         if !edit.tone.neutral() {
             reasons.push("ajustaste el color");
+        }
+        if edit.keys.show == Show::On && open.has_keys() {
+            reasons.push("muestras el teclado y el mouse");
         }
         if edit.fade_in > 0. || edit.fade_out > 0. {
             reasons.push("agregaste un fundido");

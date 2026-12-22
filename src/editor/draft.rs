@@ -9,6 +9,7 @@ use std::{
 use super::{
     clip::Clip,
     model::{Edit, Framing, RATIOS, Settings},
+    overlay::Overlay,
 };
 use crate::{mixer_cache::MixerCache, replay::Result};
 
@@ -87,6 +88,11 @@ fn save_in(directory: &Path, clip: &Path, draft: Option<Draft>) -> Result<()> {
 pub fn load(clip: &Clip) -> Option<Draft> {
     let draft = load_in(&directory(), &clip.path)?;
     fits(&draft, clip).then_some(draft)
+}
+
+/// Cómo se eligió mostrar las teclas de un clip en el Editor.
+pub fn keys(clip: &Path) -> Overlay {
+    load_in(&directory(), clip).map_or_else(Overlay::default, |draft| draft.edit.keys)
 }
 
 fn load_in(directory: &Path, clip: &Path) -> Option<Draft> {

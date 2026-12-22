@@ -241,6 +241,7 @@ impl Editor {
                             view: View::plain(0.),
                             size: (THUMB_WIDTH, side),
                             texts: Vec::new(),
+                            keys: None,
                             soon: None,
                         },
                     ));

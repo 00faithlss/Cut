@@ -16,6 +16,7 @@ use super::{
     clip::{Clip, Index, Sample},
     compose::{Compositor, View, WHOLE},
     model::{AudioOut, Edit, Framing, Preset, Seg, Settings},
+    overlay::{self, Show},
     video::{self, Picture, Reader},
 };
 use crate::{
@@ -49,10 +50,11 @@ struct Part<'a> {
     encode: usize,
 }
 
-fn copy_plan<'a>(edit: &Edit, index: &'a Index) -> Option<Vec<Part<'a>>> {
+fn copy_plan<'a>(clip: &Clip, edit: &Edit, index: &'a Index) -> Option<Vec<Part<'a>>> {
     if !edit.texts.is_empty()
         || !edit.zooms.is_empty()
         || !edit.tone.neutral()
+        || edit.keys.at(clip, 0.).is_some()
         || edit.fade_in != 0.
         || edit.fade_out != 0.
         || edit.video.first()?.at > 0.00001
@@ -109,7 +111,7 @@ pub fn copies(clip: &Clip, edit: &Edit, framing: &Framing, settings: &Settings) 
         && clip
             .index
             .as_ref()
-            .and_then(|index| copy_plan(edit, index))
+            .and_then(|index| copy_plan(clip, edit, index))
             .is_some_and(|plan| plan.iter().all(|part| part.encode == 0))
 }
 
@@ -158,7 +160,7 @@ pub fn render(
             .index
             .as_ref()
             .filter(|_| copy)
-            .and_then(|index| copy_plan(edit, index).map(|plan| (index, plan)));
+            .and_then(|index| copy_plan(clip, edit, index).map(|plan| (index, plan)));
         let plan = plan.and_then(|(index, plan)| {
             encode_boundaries(clip, index, &plan, progress)
                 .ok()
@@ -227,6 +229,11 @@ pub fn render(
             progress(0.82 + 0.16 * value)
         })?;
         audio.write(&mut mux, edit)?;
+        if edit.keys.show == Show::Apart {
+            mux.keys(overlay::retimed(edit, |id| {
+                super::clip::media(clip, sources, id)
+            }));
+        }
         mux.finish()?;
         active(progress, 0.99)?;
         if request.settings.preset == Preset::Light
@@ -293,6 +300,9 @@ pub fn frame(
         &view,
         size,
     )?;
+    if let Some(keys) = part.and_then(|_| edit.keys.at(input, source)) {
+        compositor.keys(keys, view.black)?;
+    }
     compositor.write(&edit.texts_at(time), view.black)?;
     compositor.pixels()
 }
@@ -608,6 +618,11 @@ impl<'a> Pictures<'a> {
         view.window = edit.window_at(time);
         view.tone = edit.tone;
         let texts = edit.texts_at(time);
+        let keys = segment.and_then(|i| {
+            let piece = edit.video[i];
+            let input = super::clip::media(self.clip, self.sources, piece.media)?;
+            edit.keys.at(input, piece.shown(time))
+        });
         let picture = self
             .current
             .as_ref()
@@ -619,6 +634,7 @@ impl<'a> Pictures<'a> {
             && view.window == WHOLE
             && view.tone.neutral()
             && texts.is_empty()
+            && keys.is_none()
         {
             return self.reader.copy_to(picture, target, index, self.size);
         }
@@ -630,6 +646,9 @@ impl<'a> Pictures<'a> {
             &view,
             self.size,
         )?;
+        if let Some(keys) = keys {
+            self.compositor.keys(keys, view.black)?;
+        }
         self.compositor.write(&texts, view.black)?;
         self.scaler.stretch_texture(&rgb, w, h, target, index)?;
         Ok(())

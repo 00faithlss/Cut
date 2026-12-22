@@ -796,6 +796,22 @@ impl Studio {
             .child(
                 self.setting_row(
                     th,
+                    "set-keys",
+                    "Mostrar teclado y mouse",
+                    "Tus clips muestran las teclas y los clics de la partida, y en el Editor los puedes quitar. Solo se registran con el juego delante; lo que escribas en su chat también se vería.",
+                    self.prefs.keys,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.prefs.keys = !this.prefs.keys;
+                    this.persist();
+                    this.controller.send(C::Keys(this.prefs.keys));
+                    cx.notify();
+                })),
+            )
+            .child(
+                self.setting_row(
+                    th,
                     "set-sound",
                     "Sonido al guardar",
                     "Un tono breve confirma cada clip, sin nada en pantalla.",

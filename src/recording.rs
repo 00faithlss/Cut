@@ -16,7 +16,7 @@ use win_native_media::audio::EncodedAudio;
 
 use crate::{
     audio::{self, ClipAudio},
-    clip_folder, clip_name, clip_space, mp4,
+    clip_folder, clip_name, clip_space, keys, mp4,
     replay::{Result, storage::Frame},
 };
 
@@ -64,6 +64,7 @@ pub struct Source {
     pub video: mp4::Video,
     pub audio: audio::Tracks,
     pub settings: audio::SharedSettings,
+    pub keys: keys::Shared,
     pub window: Option<isize>,
 }
 
@@ -138,6 +139,7 @@ fn write(
         video,
         audio,
         settings,
+        keys,
         ..
     } = source;
     let frame_time = Duration::from_nanos(1_000_000_000 / u64::from(video.fps));
@@ -148,6 +150,7 @@ fn write(
     let origin = previous.timestamp;
     let mut mux = mp4::Mux::create(temporary, file, &video, std::iter::empty())?;
     let mut sound = Sound::new(&mut mux, origin)?;
+    let mut pressed = keys.lock().unwrap().since(origin);
     let mut bytes = 0;
     let (mut next_audio, mut next_space) = (AUDIO_EVERY, SPACE_EVERY);
     let mut note = None;
@@ -169,6 +172,7 @@ fn write(
             .store(elapsed.as_millis() as u64, Ordering::Relaxed);
         if elapsed >= next_audio {
             next_audio = elapsed + AUDIO_EVERY;
+            pressed.pull(&keys.lock().unwrap());
             bytes += sound.pump(
                 &mut mux,
                 &audio,
@@ -201,6 +205,8 @@ fn write(
     thread::sleep(Duration::from_millis(400));
     sound.end = Some(sound.blocks(length));
     sound.pump(&mut mux, &audio, &settings, length)?;
+    pressed.pull(&keys.lock().unwrap());
+    mux.keys(pressed.presses(length));
     mux.finish()?;
     Ok((length, note))
 }
@@ -365,6 +371,7 @@ mod tests {
                 clip_audio: ClipAudio::Separate,
                 ..Default::default()
             }))),
+            keys: Default::default(),
             window: None,
         };
         let feeder = thread::spawn(move || {

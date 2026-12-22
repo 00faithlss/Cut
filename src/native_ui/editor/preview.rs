@@ -149,6 +149,7 @@ impl Editor {
             .when_some(self.crop_frame(open, medium, fw, aspect, cx), |d, crop| {
                 d.child(crop)
             })
+            .children(self.keys_box(open, t, (w, h), cx))
             .children(self.text_boxes(open, t, fw, fw / aspect, cx))
             .children(self.zoom_frame(open, fw, fw / aspect, cx))
             .child(self.labels(open, t))
@@ -252,6 +253,37 @@ impl Editor {
             });
         }
         cx.notify();
+    }
+
+    /// El teclado viene dibujado en la imagen: un clic encima abre sus ajustes.
+    fn keys_box(
+        &self,
+        open: &Open,
+        t: f64,
+        canvas: (u32, u32),
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        if self.fullscreen || self.adjusting(open) || open.video_at(t).is_none() {
+            return None;
+        }
+        let keys = open.doc.edit.keys;
+        keys.at(open.medium(t), 0.)?;
+        let (x, y, w, h) = keys.area(canvas);
+        Some(
+            div()
+                .id("ed-keys-box")
+                .absolute()
+                .left(relative(x as f32))
+                .top(relative(y as f32))
+                .w(relative(w as f32))
+                .h(relative(h as f32))
+                .cursor_pointer()
+                .tooltip(hint(&self.th, "Ajustar o quitar el teclado y el mouse"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.select(Sel::None, cx);
+                })),
+        )
     }
 
     /// Los textos ya vienen dibujados en la imagen: esto es lo que permite tomarlos.

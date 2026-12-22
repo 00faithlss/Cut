@@ -15,6 +15,7 @@ use windows::{
 use super::model::Recorded;
 use crate::{
     codec::{Codec, Parameters},
+    keys::Presses,
     replay::Result,
 };
 
@@ -104,6 +105,8 @@ pub struct Clip {
     pub tracks: Vec<AudioTrack>,
     /// None when the file can't be copied sample by sample (another codec, B-frames…).
     pub index: Option<Index>,
+    /// Teclas y mouse durante el clip. La Biblioteca no las lee al hacer la lista.
+    pub presses: Presses,
 }
 
 struct Stream {
@@ -207,6 +210,7 @@ impl Clip {
             dur,
             tracks,
             index: None,
+            presses: Presses::new(),
             recorded: Recorded {
                 w: 0,
                 h: 0,
@@ -299,7 +303,26 @@ impl Clip {
             },
             tracks: lanes(tracks),
             index: parsed.ok().and_then(Parsed::index),
+            presses: crate::mp4::presses(path),
         })
+    }
+
+    #[cfg(test)]
+    pub fn blank(dur: f64) -> Self {
+        Self {
+            path: PathBuf::new(),
+            dur,
+            recorded: Recorded {
+                w: 1920,
+                h: 1080,
+                fps: 60,
+                mbps: 20.,
+                codec: Codec::H264,
+            },
+            tracks: Vec::new(),
+            index: None,
+            presses: Presses::new(),
+        }
     }
 
     pub fn file_name(&self) -> String {
@@ -477,6 +500,7 @@ fn cut_summary(path: &Path) -> Option<Clip> {
         },
         tracks: lanes(audio),
         index: None,
+        presses: Presses::new(),
     })
 }
 

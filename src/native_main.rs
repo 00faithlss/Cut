@@ -39,6 +39,8 @@ mod hotkey;
 #[cfg(windows)]
 mod instance;
 #[cfg(windows)]
+mod keys;
+#[cfg(windows)]
 mod library;
 #[cfg(windows)]
 mod link;
