@@ -117,6 +117,20 @@ impl Mux {
 
     /// One picture, already length-prefixed. Times in `VIDEO_CLOCK` ticks.
     pub fn video(&mut self, start: u64, duration: u64, key: bool, bytes: Vec<u8>) -> Result<()> {
+        self.reordered(start, start, duration, key, bytes)
+    }
+
+    /// Un fotograma en el lugar `start` del orden de decodificar, que se ve en `shown`. Con
+    /// fotogramas B puede verse antes: la diferencia negativa es válida en un `ctts` de
+    /// versión 1 y evita una lista de edición, que Windows no tiene en cuenta.
+    pub fn reordered(
+        &mut self,
+        start: u64,
+        shown: u64,
+        duration: u64,
+        key: bool,
+        bytes: Vec<u8>,
+    ) -> Result<()> {
         if bytes.is_empty() {
             return Err("Paquete de video sin datos.".into());
         }
@@ -125,7 +139,7 @@ impl Mux {
             &Mp4Sample {
                 start_time: start,
                 duration: duration.max(1).try_into()?,
-                rendering_offset: 0,
+                rendering_offset: (shown as i64 - start as i64).try_into()?,
                 is_sync: key,
                 bytes: Bytes::from(bytes),
             },
@@ -561,6 +575,12 @@ fn rewrite_tracks<'a>(
                     b"hvcC"
                 };
                 result.extend(atom(kind, record)?);
+            }
+            b"ctts" if !contents.is_empty() => {
+                // La librería escribe la versión 0, que no admite diferencias negativas.
+                let mut offsets = contents.to_vec();
+                offsets[0] = 1;
+                result.extend(atom(kind, &offsets)?);
             }
             b"colr" => {}
             b"tkhd" if selected.is_some() => {

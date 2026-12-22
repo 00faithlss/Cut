@@ -57,6 +57,8 @@ mod mp4;
 #[cfg(windows)]
 mod native_ui;
 #[cfg(windows)]
+mod nvenc;
+#[cfg(windows)]
 mod photo;
 #[cfg(windows)]
 mod priority;
