@@ -53,27 +53,17 @@ pub fn prepare(clip: &Arc<Clip>, progress: &mut dyn FnMut(f64) -> bool) -> Resul
     }
     let folder = folder();
     clean(&folder);
-    // El codificador puede pasarse un poco del bitrate pedido: se baja y se repite.
-    let mut last = None;
-    for max_mb in [20, 17, 14] {
-        let request = Request {
-            edit: Edit::fresh(clip.dur, clip.tracks.len()),
-            framing: Framing::default(),
-            settings: Settings {
-                preset: Preset::Light,
-                max_mb,
-                ..Settings::default()
-            },
-            name: clip.stem(),
-        };
-        match helper::render(clip, &[], &request, &folder, progress) {
-            Ok(done) => {
-                let bytes = std::fs::metadata(&done.path)?.len();
-                return Ok((done.path, bytes));
-            }
-            Err(error) if error.to_string().contains("supera el tamaño") => last = Some(error),
-            Err(error) => return Err(error),
-        }
-    }
-    Err(last.unwrap_or_else(|| "No se pudo comprimir el clip.".into()))
+    let request = Request {
+        edit: Edit::fresh(clip.dur, clip.tracks.len()),
+        framing: Framing::default(),
+        settings: Settings {
+            preset: Preset::Light,
+            max_mb: (MAX_BYTES / 1_000_000) as u32,
+            ..Settings::default()
+        },
+        name: clip.stem(),
+    };
+    let done = helper::render(clip, &[], &request, &folder, progress)?;
+    let bytes = std::fs::metadata(&done.path)?.len();
+    Ok((done.path, bytes))
 }

@@ -15,7 +15,7 @@ use windows::{
 
 use super::{
     items::Text,
-    model::{Bars, Fit, Framing},
+    model::{Bars, Fit, Framing, Tone},
     text::{Look, Writer},
     video::{describe, texture},
 };
@@ -32,6 +32,8 @@ pub struct View {
     pub black: f64,
     /// Grey level of the black (the preview's black is a little lighter).
     pub ground: f64,
+    #[serde(default, skip_serializing_if = "Tone::neutral")]
+    pub tone: Tone,
 }
 
 pub const WHOLE: (f64, f64, f64, f64) = (0., 0., 1., 1.);
@@ -56,6 +58,7 @@ impl View {
             blur: false,
             black: 0.,
             ground,
+            tone: Tone::default(),
         }
     }
 
@@ -109,6 +112,7 @@ struct Constants {
     black: f32,
     ground: f32,
     taps: f32,
+    tone: [f32; 4],
 }
 
 struct Target {
@@ -380,9 +384,17 @@ impl Compositor {
             let label = labels.get(&self.device, Look::new(text, target.size.0))?;
             let (wide, high) = (f64::from(label.size.0), f64::from(label.size.1));
             // En píxeles enteros las letras quedan nítidas.
-            let left = (text.x * w - wide / 2.).round();
-            let top = (text.y * h - high / 2.).round();
-            let halo = f64::from(label.halo);
+            let mut left = (text.x * w - wide / 2.).round();
+            let mut top = (text.y * h - high / 2.).round();
+            let mut halo = f64::from(label.halo);
+            let (mut wide, mut high) = (wide, high);
+            let mut alpha = 1.;
+            if let Some(pose) = text.pose {
+                alpha = pose.alpha;
+                left += wide * (1. - pose.scale) / 2.;
+                top += high * (1. - pose.scale) / 2. + pose.drop * h;
+                (wide, high, halo) = (wide * pose.scale, high * pose.scale, halo * pose.scale);
+            }
             boxes.push((
                 (left + halo) / w,
                 (top + halo) / h,
@@ -400,9 +412,10 @@ impl Compositor {
                 window: [0.; 4],
                 limit: [0.; 4],
                 blur: 0.,
-                black: black as f32,
+                black: (1. - (1. - black) * alpha) as f32,
                 ground: 0.,
                 taps: 1.,
+                tone: [0.; 4],
             };
             unsafe {
                 let context = &self.context;
@@ -498,6 +511,12 @@ impl Compositor {
             black: view.black as f32,
             ground: view.ground as f32,
             taps: reduce.ceil().clamp(1., 16.) as f32,
+            tone: [
+                view.tone.light as f32 / 100.,
+                view.tone.contrast as f32 / 100.,
+                view.tone.color as f32 / 100.,
+                0.,
+            ],
         };
         unsafe {
             let context = &self.context;

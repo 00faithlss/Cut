@@ -90,6 +90,7 @@ impl Editor {
         };
         view.ground = 5. / 255.;
         view.black = open.doc.edit.black_at(t);
+        view.tone = open.doc.edit.tone;
         Some((view, size))
     }
 
@@ -208,9 +209,13 @@ impl Editor {
     }
 
     fn speed_badge(&self, open: &Open, t: f64) -> Option<Div> {
-        let speed = open.doc.edit.video[open.video_at(t)?].speed;
+        let seg = open.doc.edit.video[open.video_at(t)?];
         let color = hex(0xF2F2EF);
-        (speed != 1. && !self.fullscreen).then(|| {
+        let (name, text) = match seg.hold {
+            Some(_) => ("freeze", "Congelado".into()),
+            None => ("clock", model::speed_label(seg.speed)),
+        };
+        ((seg.hold.is_some() || seg.speed != 1.) && !self.fullscreen).then(|| {
             div()
                 .absolute()
                 .top(px(12.))
@@ -224,10 +229,8 @@ impl Editor {
                 .bg(hexa(0x080808, 0.74))
                 .border_1()
                 .border_color(hexa(0xFAFAF7, 0.12))
-                .child(icon("clock", 13., color))
-                .child(
-                    mono(model::speed_label(speed), 11., color).font_weight(FontWeight::SEMIBOLD),
-                )
+                .child(icon(name, 13., color))
+                .child(mono(text, 11., color).font_weight(FontWeight::SEMIBOLD))
         })
     }
 
@@ -425,7 +428,7 @@ impl Editor {
             .when(hole, |d| {
                 d.child(chip().child("Hueco: aquí el video exportado se ve en negro"))
             })
-            .when(self.frame_saved.is_some(), |d| {
+            .when_some(self.notice, |d, (text, _)| {
                 d.child(
                     chip()
                         .flex()
@@ -434,7 +437,7 @@ impl Editor {
                         .bg(hex(0xF2F2EE))
                         .text_color(th.on_accent)
                         .child(icon("check", 13., hex(0x0A0A0B)))
-                        .child("Fotograma guardado como PNG"),
+                        .child(text),
                 )
             })
             .when_some(self.solo, |d, i| {

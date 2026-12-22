@@ -8,7 +8,7 @@ use super::smooth::Pane;
 use super::{Drag, Editor};
 use crate::editor::{
     clip::Kind,
-    model::{self, FADES, Lane, SPEEDS, Sel, Side},
+    model::{self, Doc, FADES, Lane, SPEEDS, Sel, Side},
 };
 use gpui::{prelude::*, *};
 
@@ -145,14 +145,18 @@ impl Editor {
             })
             .collect();
         let head = self.title(
-            "film",
+            if seg.hold.is_some() { "freeze" } else { "film" },
             format!("Fragmento {} de {count}", at + 1),
-            format!(
-                "{} → {} del clip",
-                model::clock(seg.start),
-                model::clock(seg.end)
-            ),
+            match seg.hold {
+                Some(t) => format!("Imagen congelada en {}", model::clock(t)),
+                None => format!(
+                    "{} → {} del clip",
+                    model::clock(seg.start),
+                    model::clock(seg.end)
+                ),
+            },
         );
+        let (back, ahead) = (open.doc.can_move(false), open.doc.can_move(true));
         let trim = |id: &'static str, side: Side, tip: &'static str, cx: &mut Context<Self>| {
             let color = soft(&th);
             ghost(&th, id, 40., 12.)
@@ -222,7 +226,63 @@ impl Editor {
                     })
             })
             .collect();
-        let speed = self.speed_block(at, !rows.is_empty(), cx);
+        let speed = match seg.hold {
+            Some(_) => note(
+                &th,
+                "La imagen se queda quieta y sin el audio del clip. Arrastra sus bordes en la línea de tiempo para que dure más o menos.",
+            )
+            .mt(px(18.)),
+            None => self.speed_block(at, !rows.is_empty(), cx),
+        };
+        let shift = |id: &'static str,
+                     label: &'static str,
+                     name: &'static str,
+                     tip: &'static str,
+                     free: bool,
+                     forward: bool,
+                     cx: &mut Context<Self>| {
+            let arrow = icon(name, 15., soft(&th));
+            ghost(&th, id, 40., 12.)
+                .flex_1()
+                .tooltip(hint(&th, tip))
+                .map(|d| match forward {
+                    false => d.child(arrow).child(label),
+                    true => d.child(label).child(arrow),
+                })
+                .when(!free, |d| d.opacity(0.4).cursor_default())
+                .when(free, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        this.act(cx, |doc| doc.move_fragment(forward));
+                    }))
+                })
+        };
+        let order = (count > 1).then(|| {
+            Self::block(
+                "Mover en el video",
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(shift(
+                        "ed-frag-back",
+                        "Antes",
+                        "frame_prev",
+                        "Cambia de lugar con el fragmento anterior (Ctrl ←)",
+                        back,
+                        false,
+                        cx,
+                    ))
+                    .child(shift(
+                        "ed-frag-ahead",
+                        "Después",
+                        "frame_next",
+                        "Cambia de lugar con el fragmento siguiente (Ctrl →)",
+                        ahead,
+                        true,
+                        cx,
+                    )),
+            )
+            .mt(px(18.))
+        });
         div()
             .child(head)
             .child(
@@ -249,6 +309,7 @@ impl Editor {
                         },
                     )),
             )
+            .children(order)
             .child(speed)
             .when(!rows.is_empty(), |d| {
                 d.child(self.section("Audio en este fragmento"))
@@ -258,7 +319,18 @@ impl Editor {
                 self.section("").child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .gap(px(8.))
+                        .child(
+                            ghost(&th, "ed-frag-copy", 42., 12.)
+                                .w_full()
+                                .child(icon("copy", 16., soft(&th)))
+                                .child("Duplicar")
+                                .child(mono("Ctrl D", 11., th.muted))
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.act(cx, Doc::duplicate)),
+                                ),
+                        )
                         .child(
                             ghost(&th, "ed-frag-split", 42., 12.)
                                 .flex_1()
@@ -281,8 +353,12 @@ impl Editor {
         let seg = open.doc.edit.video[at];
         let pitch = open.doc.edit.pitch;
         let fps = open.media(seg.media).recorded.fps;
-        let index = SPEEDS.iter().position(|s| s.0 == seg.speed).unwrap_or(2);
-        let labels = SPEEDS.iter().map(|s| s.1.into()).collect();
+        let index = SPEEDS.iter().position(|s| s.0 == seg.speed).unwrap_or(3);
+        // Sin el signo caben las siete.
+        let labels = SPEEDS
+            .iter()
+            .map(|s| s.1.trim_end_matches('×').to_owned().into())
+            .collect();
         let mut group = Segments::new("ed-seg-speed", labels, index);
         group.mono = true;
         group.text = 11.;

@@ -1,7 +1,9 @@
 //! Cut Editor: edit a recorded clip in its own window and process.
+mod arrange;
 pub mod audio;
 pub mod clip;
 pub mod compose;
+pub mod draft;
 pub mod export;
 pub mod helper;
 pub mod hevc;

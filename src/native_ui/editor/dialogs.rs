@@ -81,14 +81,14 @@ impl Editor {
                 "La exportación sigue en curso",
                 "Cancelar exportación y salir",
             ),
-            (_, true) => ("¿Abrir otro clip sin exportar?", "Cambiar sin exportar"),
-            _ => ("¿Salir sin exportar?", "Salir sin exportar"),
+            (_, true) => ("No se pudo guardar tu edición", "Cambiar sin exportar"),
+            _ => ("No se pudo guardar tu edición", "Salir sin exportar"),
         };
         let body = if busy {
             "Si sales ahora se cancela y el archivo no se guarda. Faltan unos segundos.".to_owned()
         } else {
             format!(
-                "Tus cortes y ajustes no se guardan en el clip original: solo existen en el archivo que exportas. Si {} ahora, se pierden.",
+                "Cut no pudo escribir en su carpeta de datos, quizá por falta de espacio. Si {} ahora, tus cortes y ajustes se pierden.",
                 if switch { "cambias de clip" } else { "sales" }
             )
         };
@@ -348,7 +348,7 @@ impl Editor {
         );
         let mut reasons = Vec::new();
         if settings.preset == Preset::Light {
-            reasons.push("ajusta la calidad al tamaño máximo");
+            reasons.push("elegiste un tamaño máximo");
         } else if settings.res != 0 || settings.fps != 0 || settings.br != 0 {
             reasons.push("cambiaste la calidad");
         }
@@ -361,10 +361,27 @@ impl Editor {
         if effects {
             reasons.push("agregaste texto o zoom");
         }
+        if edit.video.iter().any(|s| s.speed != 1.) {
+            reasons.push("cambiaste la velocidad");
+        }
+        if edit.video.iter().any(|s| s.hold.is_some()) {
+            reasons.push("congelaste la imagen");
+        }
+        if !edit.tone.neutral() {
+            reasons.push("ajustaste el color");
+        }
+        if edit.fade_in > 0. || edit.fade_out > 0. {
+            reasons.push("agregaste un fundido");
+        }
+        let reasons = match &reasons[..] {
+            [] => String::new(),
+            [one] => (*one).to_owned(),
+            [most @ .., last] => format!("{} y {last}", most.join(", ")),
+        };
         let speed = match (again, reasons.is_empty()) {
             (false, _) => "Todo en Original: el video se copia tal cual, así que se exporta en segundos y sin perder calidad.".to_owned(),
             (_, true) => "Cut vuelve a codificar el video para respetar los cortes y efectos. Tarda más, y puedes seguir jugando mientras tanto.".into(),
-            _ => format!("Como {}, Cut vuelve a codificar el video. Tarda más, y puedes seguir jugando mientras tanto.", reasons.join(" y ")),
+            _ => format!("Como {}, Cut vuelve a codificar el video. Tarda más, y puedes seguir jugando mientras tanto.", reasons),
         };
         let gap_text = match &holes[..] {
             [] => None,
@@ -381,11 +398,8 @@ impl Editor {
             )
         } else {
             format!(
-                "Cut ajusta la calidad para no pasar de {} MB: {} Mb/s · {}p · {} FPS.",
-                settings.max_mb,
-                model::decimal(eff.br),
-                eff.h,
-                eff.fps
+                "Cut busca la mejor imagen que entra en {} MB, hasta {}p · {} FPS. Codifica el clip más de una vez para aprovechar todo el espacio.",
+                settings.max_mb, eff.h, eff.fps
             )
         };
 
@@ -646,7 +660,14 @@ impl Editor {
                     .mt(px(20.))
                     .child(tile("Duración", model::clock(total)))
                     .child(tile("Tamaño estimado", model::size_text(eff.mb)))
-                    .child(tile("Salida MP4", dims)),
+                    .child(tile(
+                        if settings.preset == Preset::Light {
+                            "Salida máxima"
+                        } else {
+                            "Salida MP4"
+                        },
+                        dims,
+                    )),
             )
             .when_some(gap_text, |d, text| {
                 d.child(
@@ -727,6 +748,12 @@ impl Editor {
             let eff = open
                 .settings
                 .effective(open.clip.recorded.as_h264(), open.doc.edit.total());
+            if open.settings.preset == Preset::Light {
+                return format!(
+                    "Buscando la mejor calidad que entra en {} MB. La captura de Cut sigue activa.",
+                    open.settings.max_mb
+                );
+            }
             if open.settings.reencode(&open.framing) || !self.copyable {
                 format!(
                     "Volviendo a codificar a {} · {} FPS · {} Mb/s. La captura de Cut sigue activa.",

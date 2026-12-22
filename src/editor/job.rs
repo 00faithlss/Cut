@@ -20,6 +20,7 @@ use windows::Win32::{
 use super::{
     audio,
     clip::Clip,
+    draft::{self, Draft},
     export::{self, Exported, Request},
     helper,
     player::{Image, Shot},
@@ -34,6 +35,12 @@ pub enum Event {
         clip: Clip,
         epoch: u64,
         video: bool,
+    },
+    /// Los archivos que usaba una edición guardada, o `None` si falta alguno.
+    Restored {
+        epoch: u64,
+        draft: Box<Draft>,
+        sources: Option<Vec<Clip>>,
     },
     Peaks {
         epoch: u64,
@@ -149,6 +156,29 @@ pub fn open(path: PathBuf, tx: Sender<Event>) {
         let _ = tx.send(match read(&path) {
             Ok(clip) => Event::Open(clip),
             Err(error) => Event::Error(format!("No se pudo abrir el clip. {error}")),
+        });
+    });
+}
+
+/// Busca la edición guardada de un clip y abre los archivos que tenía añadidos.
+pub fn restore(clip: Arc<Clip>, epoch: u64, tx: Sender<Event>) {
+    std::thread::spawn(move || {
+        let Some(draft) = draft::load(&clip) else {
+            return;
+        };
+        let open = |(path, audio): &(PathBuf, bool)| {
+            let _com = crate::com::Mta::enter()?;
+            if *audio {
+                Clip::open_audio(path)
+            } else {
+                Clip::open(path)
+            }
+        };
+        let sources = draft.sources.iter().map(open).collect::<Result<_>>().ok();
+        let _ = tx.send(Event::Restored {
+            epoch,
+            draft: Box::new(draft),
+            sources,
         });
     });
 }

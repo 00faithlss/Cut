@@ -73,7 +73,7 @@ pub(super) enum Menu {
 
 enum Msg {
     Poster(PathBuf, Option<Image>),
-    Scrub(Shot, Option<Image>),
+    Scrub(Box<Shot>, Option<Image>),
 }
 
 struct Toast {
@@ -309,6 +309,7 @@ fn shot(entry: &Entry, time: f64) -> Shot {
         view: View::on_canvas(&Framing::default(), size, POSTER),
         size: POSTER,
         texts: Vec::new(),
+        soon: None,
     }
 }
 
@@ -436,7 +437,7 @@ impl Gallery {
                 let _ = poster.send(Msg::Poster(shot.path, image.ok()));
             }),
             scrub: Screen::new(move |shot, image| {
-                let _ = tx.send(Msg::Scrub(shot, image.ok()));
+                let _ = tx.send(Msg::Scrub(Box::new(shot), image.ok()));
             }),
             posters: HashMap::new(),
             wanted: Vec::new(),

@@ -327,6 +327,7 @@ impl Viewer {
                     view: View::on_canvas(&Framing::default(), (r.w, r.h), STRIP_SIZE),
                     size: STRIP_SIZE,
                     texts: Vec::new(),
+                    soon: None,
                 })
                 .collect();
             self.thumbs.want(shots);
@@ -413,6 +414,7 @@ impl Viewer {
             view: View::on_canvas(&Framing::default(), (r.w, r.h), size),
             size,
             texts: Vec::new(),
+            soon: None,
         })
     }
 
