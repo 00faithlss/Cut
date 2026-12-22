@@ -13,9 +13,6 @@ use crate::{
 use gpui::{prelude::*, *};
 use std::time::{Duration, Instant};
 
-/// Posición de la tarjeta en la página de Ajustes.
-pub(super) const SECTION: usize = 4;
-
 #[derive(Default)]
 pub(super) struct Space {
     usage: Option<Usage>,
@@ -168,22 +165,6 @@ impl Studio {
         )
     }
 
-    /// Abre Ajustes y baja hasta una tarjeta cuando la página ya está medida.
-    pub(super) fn open_section(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.set_tab(Tab::Settings, cx);
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(300))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.tab == Tab::Settings {
-                    this.scroll_to_section(index, cx);
-                }
-            });
-        })
-        .detach();
-    }
-
     pub(super) fn space_card(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
         let on = self.prefs.limit;
         let usage = self.space.usage.clone().unwrap_or_default();
@@ -246,7 +227,6 @@ impl Studio {
         card(th)
             .flex_none()
             .p(px(28.))
-            .when(!self.wide, |d| d.max_w(px(760.)))
             .child(
                 div()
                     .flex()
@@ -292,8 +272,7 @@ impl Studio {
                         .child(div().flex_1().min_w(px(0.)).child(limits)),
                 )
             })
-            .child(
-                div()
+            .child(self.lit(th, "space-used", div()
                     .flex()
                     .items_baseline()
                     .justify_between()
@@ -322,7 +301,7 @@ impl Studio {
                                 "sin límite".to_string()
                             })),
                     ),
-            )
+            ))
             .child(
                 div()
                     .h(px(28.))
@@ -474,9 +453,7 @@ impl Studio {
             .flex()
             .flex_col()
             .gap(px(14.))
-            .pb(px(20.))
-            .border_b_1()
-            .border_color(th.line)
+            .pb(px(18.))
             .child(
                 div()
                     .text_size(px(13.))
@@ -532,7 +509,7 @@ impl Studio {
         .detach();
     }
 
-    /// Interruptor con su panel de juegos, en Comportamiento.
+    /// Interruptor con su panel de juegos, en Grabación.
     pub(super) fn game_only_rows(&self, th: &Theme, cx: &mut Context<Self>) -> Div {
         let on = self.prefs.game_only;
         div()
@@ -545,7 +522,7 @@ impl Studio {
                     "Grabar solo con un juego abierto",
                     "El replay se enciende al abrir un juego reconocido y se apaga dos minutos después de cerrarlo.",
                     on,
-                    on,
+                    true,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.prefs.game_only = !this.prefs.game_only;

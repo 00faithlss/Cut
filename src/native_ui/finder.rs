@@ -1,0 +1,684 @@
+//! Las secciones de Ajustes y su buscador, que lleva hasta la opción y la señala.
+use super::theme::px;
+use super::{
+    Studio, Tab,
+    editor::field::Field,
+    theme::Theme,
+    widgets::{card, icon},
+};
+use crate::controller::Command as C;
+use gpui::{prelude::*, *};
+use std::{rc::Rc, sync::LazyLock, time::Duration};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Section {
+    #[default]
+    Shortcuts,
+    Recording,
+    Mic,
+    Space,
+    General,
+    About,
+}
+
+pub(super) const SECTIONS: [(Section, &str); 6] = [
+    (Section::Shortcuts, "Atajos"),
+    (Section::Recording, "Grabación"),
+    (Section::Mic, "Micrófono"),
+    (Section::Space, "Espacio"),
+    (Section::General, "General"),
+    (Section::About, "Acerca de"),
+];
+
+/// Dónde está una opción: en una sección de Ajustes o en la pestaña Clips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    In(Section),
+    Clips,
+}
+
+impl Place {
+    fn name(self) -> &'static str {
+        match self {
+            Place::In(section) => SECTIONS[section as usize].1,
+            Place::Clips => "Pestaña Clips",
+        }
+    }
+}
+
+use Place::{Clips, In};
+use Section::{About, General, Mic, Recording, Shortcuts, Space};
+
+/// Cada opción: su identificador, dónde está, su nombre y otras formas de buscarla.
+const OPTIONS: [(&str, Place, &str, &str); 38] = [
+    (
+        "cap-save",
+        In(Shortcuts),
+        "Guardar clip",
+        "atajo tecla f9 replay duracion segundos minutos",
+    ),
+    (
+        "cap-short",
+        In(Shortcuts),
+        "Guardar clip corto",
+        "atajo tecla f10 duracion segundos",
+    ),
+    (
+        "cap-record",
+        In(Shortcuts),
+        "Grabación manual",
+        "atajo tecla f8 grabar empezar parar",
+    ),
+    (
+        "cap-shot",
+        In(Shortcuts),
+        "Sacar pantallazo",
+        "atajo tecla f7 captura imagen foto png screenshot",
+    ),
+    (
+        "cap-talk",
+        In(Shortcuts),
+        "Pulsar para hablar",
+        "atajo tecla voz microfono ptt push to talk",
+    ),
+    (
+        "set-game-only",
+        In(Recording),
+        "Grabar solo con un juego abierto",
+        "replay automatico juegos reconocidos anadir juego",
+    ),
+    (
+        "set-cursor",
+        In(Recording),
+        "Capturar cursor",
+        "puntero mouse raton flecha",
+    ),
+    (
+        "set-keys",
+        In(Recording),
+        "Mostrar teclado y mouse",
+        "overlay teclas clics raton pulsaciones",
+    ),
+    (
+        "set-sound",
+        In(Recording),
+        "Sonido al guardar",
+        "tono aviso notificacion alerta",
+    ),
+    (
+        "set-record-overlay",
+        In(Recording),
+        "Indicador de grabación",
+        "punto rojo tiempo overlay esquina",
+    ),
+    (
+        "mic-device",
+        In(Mic),
+        "Dispositivo",
+        "entrada audio microfono auriculares",
+    ),
+    (
+        "mic-volume",
+        In(Mic),
+        "Volumen de grabación",
+        "voz ganancia nivel microfono",
+    ),
+    ("mic-mono", In(Mic), "Mono", "voz centrada estereo audio"),
+    (
+        "mic-mute",
+        In(Mic),
+        "Silenciar",
+        "mutear apagar voz microfono",
+    ),
+    (
+        "mic-noise",
+        In(Mic),
+        "Supresión",
+        "reducir ruido fondo voz microfono",
+    ),
+    (
+        "mic-preview",
+        In(Mic),
+        "Prueba de sonido",
+        "escucharme probar voz microfono",
+    ),
+    (
+        "set-limit",
+        In(Space),
+        "Limitar el espacio de los clips",
+        "limite almacenamiento disco gb papelera borrar antiguos",
+    ),
+    (
+        "space-used",
+        In(Space),
+        "Espacio usado",
+        "almacenamiento disco libre peso tamano",
+    ),
+    (
+        "set-startup",
+        In(General),
+        "Iniciar con Windows",
+        "arranque automatico inicio encender",
+    ),
+    (
+        "set-minimize",
+        In(General),
+        "Minimizar al cerrar",
+        "bandeja segundo plano ventana x salir",
+    ),
+    (
+        "set-hover-preview",
+        In(General),
+        "Vista previa al pasar el mouse",
+        "biblioteca miniatura raton",
+    ),
+    (
+        "set-theme",
+        In(General),
+        "Tema",
+        "apariencia oscuro claro sistema color modo",
+    ),
+    (
+        "set-sharks",
+        In(General),
+        "Tiburones animados",
+        "apariencia fondo animacion rendimiento",
+    ),
+    (
+        "check-updates",
+        In(About),
+        "Buscar actualizaciones",
+        "version nueva descargar instalar update",
+    ),
+    (
+        "set-auto-update",
+        In(About),
+        "Actualización automática",
+        "version nueva descargar instalar update",
+    ),
+    (
+        "open-news",
+        In(About),
+        "Novedades",
+        "cambios version presentacion",
+    ),
+    (
+        "open-logs",
+        In(About),
+        "Registros",
+        "logs error fallo diagnostico",
+    ),
+    ("open-website", In(About), "Página web", "sitio ayuda"),
+    (
+        "open-repository",
+        In(About),
+        "Repositorio",
+        "github codigo fuente",
+    ),
+    ("open-license", In(About), "Licencia", "gpl legal"),
+    (
+        "seg-res",
+        Clips,
+        "Resolución",
+        "calidad video 720p 1080p 1440p 4k",
+    ),
+    (
+        "seg-fps",
+        Clips,
+        "Fotogramas",
+        "calidad video fps fluidez 60 120",
+    ),
+    ("seg-codec", Clips, "Códec", "calidad video h264 hevc av1"),
+    ("seg-br", Clips, "Bitrate", "calidad video peso tamano mbps"),
+    (
+        "seg-audio",
+        Clips,
+        "Pistas de audio",
+        "mezcla separadas sonido",
+    ),
+    (
+        "folder-clips",
+        Clips,
+        "Carpeta de clips",
+        "ubicacion ruta guardar directorio",
+    ),
+    (
+        "folder-photos",
+        Clips,
+        "Carpeta de pantallazos",
+        "ubicacion ruta guardar directorio imagenes",
+    ),
+    (
+        "game-folders",
+        Clips,
+        "Organizar por juego",
+        "carpetas subcarpetas ordenar",
+    ),
+];
+
+/// En minúsculas y sin tildes: «microfono» encuentra «Micrófono».
+fn plain(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'á' => 'a',
+            'é' => 'e',
+            'í' => 'i',
+            'ó' => 'o',
+            'ú' | 'ü' => 'u',
+            'ñ' => 'n',
+            other => other,
+        })
+        .collect()
+}
+
+/// Los nombres y las demás palabras, ya sin tildes. Se preparan con la primera búsqueda.
+static INDEX: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
+    OPTIONS
+        .iter()
+        .map(|(_, place, label, words)| {
+            let label = plain(label);
+            let all = format!("{label} {words} {}", plain(place.name()));
+            (label, all)
+        })
+        .collect()
+});
+
+/// Las opciones que tienen el comienzo de todas las palabras buscadas: primero las que lo
+/// llevan en el nombre, luego las de la sección que se llama así.
+fn matches(query: &str) -> Vec<usize> {
+    let query = plain(query);
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let has = |text: &str| {
+        words
+            .iter()
+            .all(|word| text.split_whitespace().any(|other| other.starts_with(word)))
+    };
+    let mut found: Vec<usize> = (0..OPTIONS.len()).filter(|i| has(&INDEX[*i].1)).collect();
+    found.sort_by_key(|i| {
+        let place = || has(&plain(OPTIONS[*i].1.name()));
+        if has(&INDEX[*i].0) {
+            0
+        } else if place() {
+            1
+        } else {
+            2
+        }
+    });
+    found
+}
+
+/// La opción que se acaba de abrir desde el buscador.
+#[derive(Clone)]
+pub(super) struct Found {
+    id: &'static str,
+    generation: usize,
+    bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+}
+
+pub(super) struct Finder {
+    pub(super) section: Section,
+    /// Se eligió una sección: el buscador se vacía al dibujar.
+    pub(super) leave: bool,
+    pub(super) field: Entity<Field>,
+    pub(super) focused: bool,
+    pub(super) found: Option<Found>,
+    generation: usize,
+}
+
+impl Finder {
+    pub(super) fn new(light: bool, cx: &mut Context<Studio>) -> Self {
+        let field = cx.new(|cx| {
+            let mut field = Field::new(String::new(), cx);
+            field.light = light;
+            field.limit = 40;
+            field
+        });
+        cx.observe(&field, |this, field, cx| {
+            // Con los resultados a la vista ya no se ve lo que estaba en marcha.
+            if !field.read(cx).text().is_empty() {
+                this.leave_section();
+            }
+            cx.notify();
+        })
+        .detach();
+        Self {
+            section: Section::default(),
+            leave: false,
+            field,
+            focused: false,
+            found: None,
+            generation: 0,
+        }
+    }
+}
+
+/// Señala la opción si es la que se buscaba y anota dónde quedó.
+pub(super) fn lit<E: Styled + ParentElement>(
+    found: Option<&Found>,
+    th: &Theme,
+    id: &str,
+    el: E,
+) -> E {
+    let Some(found) = found.filter(|found| found.id == id) else {
+        return el;
+    };
+    let slot = found.bounds.clone();
+    el.relative()
+        .child(
+            canvas(move |b, _, _| slot.set(Some(b)), |_, _, _, _| {})
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(2.))
+                .bottom(px(2.))
+                .left(px(-12.))
+                .right(px(-12.))
+                .rounded(px(14.))
+                .border_1()
+                .border_color(th.accent_edge)
+                .bg(th.accent_soft)
+                .with_animation(
+                    ("found", found.generation),
+                    Animation::new(SHOWN),
+                    |el, t| el.opacity(((1. - t) * 3.).min(1.)),
+                ),
+        )
+}
+
+/// Cuánto se ve la señal.
+const SHOWN: Duration = Duration::from_millis(1800);
+
+impl Studio {
+    pub(super) fn lit<E: Styled + ParentElement>(&self, th: &Theme, id: &str, el: E) -> E {
+        lit(self.finder.found.as_ref(), th, id, el)
+    }
+
+    /// Deja lo que solo se puede detener desde la sección que se va a ocultar.
+    pub(super) fn leave_section(&mut self) {
+        if self.editing.is_some() {
+            self.cancel_edit("");
+        }
+        if self.state.mic_preview {
+            self.controller.send(C::MicPreview(false));
+        }
+    }
+
+    pub(super) fn open_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.set_tab(Tab::Settings, cx);
+        self.pick_section(section);
+        cx.notify();
+    }
+
+    pub(super) fn pick_section(&mut self, section: Section) {
+        self.finder.leave = true;
+        self.finder.found = None;
+        if self.finder.section != section {
+            self.leave_section();
+            self.finder.section = section;
+        }
+        self.scroll_target = None;
+        self.scroll.set_offset(Point::default());
+    }
+
+    /// Vacía el buscador. Dice si había algo que cerrar.
+    pub(super) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let field = self.finder.field.clone();
+        let open = !field.read(cx).text().is_empty() || field.read(cx).focused(window);
+        if open {
+            field.update(cx, |field, cx| field.set(String::new(), cx));
+            window.focus(&self.focus);
+        }
+        open
+    }
+
+    pub(super) fn settings_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let field = self.finder.field.clone();
+        let key = event.keystroke.key.as_str();
+        if key == "f" && event.keystroke.modifiers.control {
+            self.scroll_to(0., cx);
+            field.update(cx, |field, cx| field.focus_all(window, cx));
+        } else if key == "enter" && field.read(cx).focused(window) {
+            let first = matches(field.read(cx).text()).first().copied();
+            if let Some(first) = first {
+                window.focus(&self.focus);
+                self.show_option(OPTIONS[first].0, cx);
+            }
+        }
+    }
+
+    /// Abre la sección de una opción, baja hasta ella si no se ve y la señala un momento.
+    pub(super) fn show_option(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some((id, place, ..)) = OPTIONS.iter().find(|option| option.0 == id) else {
+            return;
+        };
+        match place {
+            Place::In(section) => self.open_section(*section, cx),
+            Place::Clips => {
+                self.finder.leave = true;
+                self.set_tab(Tab::Clips, cx);
+            }
+        }
+        self.finder.generation += 1;
+        let found = Found {
+            id,
+            generation: self.finder.generation,
+            bounds: Rc::default(),
+        };
+        self.finder.found = Some(found.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            // La página tiene que medirse antes de saber si la opción quedó a la vista.
+            cx.background_executor()
+                .timer(Duration::from_millis(80))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(item) = found.bounds.get() else {
+                    return;
+                };
+                let page = this.scroll.bounds();
+                let hidden = f32::from(item.bottom() + px(40.) - page.bottom());
+                if hidden > 0. {
+                    let from = f32::from(this.scroll.offset().y);
+                    this.scroll_to(from - hidden, cx);
+                }
+            });
+            cx.background_executor().timer(SHOWN).await;
+            let _ = this.update(cx, |this, cx| {
+                let shown = this.finder.found.as_ref();
+                if shown.is_some_and(|shown| shown.generation == found.generation) {
+                    this.finder.found = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Campo de búsqueda con su lupa y el botón de vaciarlo.
+    pub(super) fn search_box(
+        &self,
+        th: &Theme,
+        id: &'static str,
+        field: &Entity<Field>,
+        focused: bool,
+        hint: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let empty = field.read(cx).text().is_empty();
+        let accent = th.accent;
+        let hover = th.ink(0.06);
+        let (cleared, clicked) = (field.clone(), field.clone());
+        div()
+            .id(id)
+            .flex()
+            .flex_shrink()
+            .items_center()
+            .gap(px(10.))
+            .h(px(44.))
+            .pl(px(14.))
+            .pr(px(8.))
+            .rounded(px(14.))
+            .bg(th.card)
+            .border_1()
+            .border_color(th.ghost_border)
+            .when(focused, move |d| d.border_color(accent))
+            .child(icon("search", 17., th.muted))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h(px(20.))
+                    .text_size(px(13.))
+                    .when(empty, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .text_color(th.muted)
+                                .child(hint),
+                        )
+                    })
+                    .child(field.clone()),
+            )
+            .when(!empty, |d| {
+                d.child(
+                    div()
+                        .id((id, 1usize))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .w(px(28.))
+                        .h(px(28.))
+                        .rounded(px(9.))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .child(icon("x", 14., th.muted))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cleared.update(cx, |f, cx| f.set(String::new(), cx));
+                            cx.notify();
+                        })),
+                )
+            })
+            .on_click(cx.listener(move |_, _, window, cx| {
+                clicked.update(cx, |f, cx| f.focus_all(window, cx));
+            }))
+    }
+
+    /// Lo que encontró el buscador, si se escribió algo.
+    pub(super) fn results(&self, th: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let query = self.finder.field.read(cx).text().trim().to_string();
+        if query.is_empty() {
+            return None;
+        }
+        let found = matches(&query);
+        let list = card(th).p(px(12.));
+        if found.is_empty() {
+            return Some(
+                list.child(
+                    div()
+                        .p(px(16.))
+                        .text_size(px(13.))
+                        .text_color(th.muted)
+                        .child(format!("Ningún ajuste coincide con «{query}».")),
+                ),
+            );
+        }
+        let hover = th.hover;
+        Some(
+            list.children(found.into_iter().enumerate().map(|(row, at)| {
+                let (id, place, label, _) = OPTIONS[at];
+                div()
+                    .id(("option", at))
+                    .tab_stop(true)
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .h(px(46.))
+                    .px(px(16.))
+                    .rounded(px(14.))
+                    .cursor_pointer()
+                    // Enter abre la primera.
+                    .when(row == 0, |d| d.bg(th.nav_on))
+                    .hover(move |s| s.bg(hover))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(th.muted)
+                            .child(place.name()),
+                    )
+                    .child(icon("chevr", 13., th.muted))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&this.focus);
+                        this.show_option(id, cx);
+                    }))
+            })),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OPTIONS, SECTIONS, matches, plain};
+
+    fn names(query: &str) -> Vec<&'static str> {
+        matches(query).into_iter().map(|i| OPTIONS[i].2).collect()
+    }
+
+    #[test]
+    fn busca_sin_tildes_por_nombre_y_por_otras_palabras() {
+        assert_eq!(names("TECLADO")[0], "Mostrar teclado y mouse");
+        assert_eq!(names("códec"), names("codec"));
+        assert_eq!(names("microfono")[0], "Dispositivo");
+        assert_eq!(names("lim esp"), ["Limitar el espacio de los clips"]);
+        // Primero las que lo llevan en el nombre.
+        assert_eq!(names("pantallazo")[0], "Sacar pantallazo");
+        assert!(names("fps").contains(&"Fotogramas"));
+        assert!(names("   ").is_empty());
+        assert!(names("zzz").is_empty());
+    }
+
+    #[test]
+    fn cada_opcion_existe_en_la_pagina_con_ese_nombre() {
+        let pages = [
+            include_str!("settings.rs"),
+            include_str!("space.rs"),
+            include_str!("clips.rs"),
+            include_str!("../export_folder.rs"),
+        ]
+        .concat();
+        for (i, (section, _)) in SECTIONS.iter().enumerate() {
+            assert_eq!(*section as usize, i);
+        }
+        for (at, (id, _, label, words)) in OPTIONS.iter().enumerate() {
+            assert!(pages.contains(&format!("\"{id}\"")), "{id}");
+            assert!(pages.contains(&format!("\"{label}\"")), "{label}");
+            assert_eq!(plain(words), *words);
+            assert!(OPTIONS[..at].iter().all(|other| other.0 != *id), "{id}");
+        }
+    }
+}

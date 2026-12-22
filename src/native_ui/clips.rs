@@ -332,6 +332,7 @@ impl Studio {
         let missing = self
             .codec_tip
             .map(|codec| codec_missing(codec, crate::codec::support(codec)));
+        let found = self.finder.found.clone();
         let video = card(th)
             .p(px(28.))
             .child(h2("Video y audio").mb(px(24.)))
@@ -340,7 +341,7 @@ impl Studio {
                     .flex()
                     .flex_col()
                     .gap(px(20.))
-                    .child(group(
+                    .child(super::finder::lit(found.as_ref(), th, "seg-res", group(
                         self,
                         "Resolución",
                         "seg-res",
@@ -349,8 +350,8 @@ impl Studio {
                         true,
                         set_res,
                         cx,
-                    ))
-                    .child(group(
+                    )))
+                    .child(super::finder::lit(found.as_ref(), th, "seg-fps", group(
                         self,
                         "Fotogramas",
                         "seg-fps",
@@ -359,7 +360,7 @@ impl Studio {
                         true,
                         set_fps,
                         cx,
-                    ))
+                    )))
                     .when_some(
                         self.state.fresh_fps.filter(|_| self.state.active && self.pending_profile.is_none()),
                         |d, fps| d.child(hint(
@@ -383,7 +384,7 @@ impl Studio {
                             )
                         },
                     )
-                    .child(group(
+                    .child(super::finder::lit(found.as_ref(), th, "seg-codec", group(
                         self,
                         "Códec",
                         "seg-codec",
@@ -392,13 +393,13 @@ impl Studio {
                         true,
                         set_codec,
                         cx,
-                    ))
+                    )))
                     .child(hint(codec_text(p.codec).into(), th.muted))
                     .when_some(
                         missing.or(codec_warning(p.codec).map(Into::into)),
                         |d, text| d.child(hint(text, th.warn_text)),
                     )
-                    .child(group(
+                    .child(super::finder::lit(found.as_ref(), th, "seg-br", group(
                         self,
                         "Bitrate",
                         "seg-br",
@@ -407,8 +408,8 @@ impl Studio {
                         true,
                         set_bitrate,
                         cx,
-                    ))
-                    .child(group(
+                    )))
+                    .child(super::finder::lit(found.as_ref(), th, "seg-audio", group(
                         self,
                         "Pistas de audio",
                         "seg-audio",
@@ -417,7 +418,7 @@ impl Studio {
                         false,
                         set_audio_mode,
                         cx,
-                    ))
+                    )))
                     .child(
                         div()
                             .ml(px(132.))
@@ -717,11 +718,11 @@ impl Studio {
 
     /// Una carpeta con su ruta y los botones para abrirla o elegir otra.
     fn folder_row(&self, th: &Theme, folder: Folder, cx: &mut Context<Self>) -> Div {
-        let (name, path) = match folder {
-            Folder::Clips => ("folder", &self.state.directory),
-            Folder::Photos => ("camera", &self.state.photos),
+        let (id, name, path) = match folder {
+            Folder::Clips => ("folder-clips", "folder", &self.state.directory),
+            Folder::Photos => ("folder-photos", "camera", &self.state.photos),
         };
-        div()
+        self.lit(th, id, div())
             .flex()
             .items_center()
             .gap(px(12.))

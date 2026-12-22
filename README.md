@@ -26,6 +26,8 @@ Para cambiar la fuente, la calidad o la duración, entra en **Clips**. Para camb
 
 Los atajos funcionan con Cut en segundo plano o en la bandeja, también dentro del juego. Para cambiarlos, haz clic en el atajo en **Ajustes → Atajos**. Pulsa Esc para cancelar.
 
+Para encontrar cualquier otra opción, usa el buscador de **Ajustes** (Ctrl+F).
+
 | Acción | Qué entradas acepta |
 | --- | --- |
 | **Guardar clip** (F9 por defecto) | Teclas y botones del mouse, solos o combinados, incluidos el teclado numérico y los laterales. |
@@ -84,16 +86,16 @@ Los resultados cambian según el equipo, la GPU y el controlador.
 **Captura → Iniciar grabación** graba desde ese momento hasta que la detengas. El replay sigue funcionando y puedes guardar clips mientras tanto.
 
 - La grabación se escribe en la carpeta de clips, no en la RAM. Si queda menos de 1 GB libre, Cut la cierra y la guarda.
-- Un punto rojo con el tiempo aparece en una esquina de la pantalla y no sale en el video. Puedes ocultarlo en **Ajustes → Comportamiento**.
+- Un punto rojo con el tiempo aparece en una esquina de la pantalla y no sale en el video. Puedes ocultarlo en **Ajustes → Grabación**.
 - Para cambiar la fuente, la calidad o la duración del replay, detén antes la grabación. Si el equipo se apaga de golpe mientras grabas, esa grabación se pierde.
 
 ## Grabar solo con un juego abierto
 
-Activa la opción en **Ajustes → Comportamiento** y el replay esperará apagado hasta que abras un juego. Al cerrarlo, se conserva dos minutos para que guardes lo último. Si Cut no reconoce un juego, agrégalo con **Añadir juego…**. Con la captura de una ventana se graba siempre.
+Activa la opción en **Ajustes → Grabación** y el replay esperará apagado hasta que abras un juego. Al cerrarlo, se conserva dos minutos para que guardes lo último. Si Cut no reconoce un juego, agrégalo con **Añadir juego…**. Con la captura de una ventana se graba siempre.
 
 ## Biblioteca
 
-La Biblioteca se abre en su propia ventana, desde la barra lateral o desde la bandeja, y no ocupa memoria mientras está cerrada. Para recorrer un clip pasando el mouse por su miniatura, activa **Ajustes → Comportamiento → Vista previa al pasar el mouse**.
+La Biblioteca se abre en su propia ventana, desde la barra lateral o desde la bandeja, y no ocupa memoria mientras está cerrada. Para recorrer un clip pasando el mouse por su miniatura, activa **Ajustes → General → Vista previa al pasar el mouse**.
 
 - **Favoritos.** Marca la estrella de un clip o pulsa F. Puedes ver solo los favoritos.
 - **Pantallazos.** Aparecen junto a los clips y tienen su propio filtro. Al abrir uno puedes recortarlo con R, copiar la imagen con Ctrl C o guardar el recorte como un PNG nuevo; el original no cambia.
@@ -103,7 +105,7 @@ La Biblioteca se abre en su propia ventana, desde la barra lateral o desde la ba
 
 ## Teclado y mouse
 
-Activa **Ajustes → Comportamiento → Mostrar teclado y mouse** y tus próximos clips mostrarán las teclas y los clics de la partida.
+Activa **Ajustes → Grabación → Mostrar teclado y mouse** y tus próximos clips mostrarán las teclas y los clics de la partida.
 
 - **Se puede quitar.** Cut guarda las pulsaciones aparte dentro del MP4, sin pegarlas a la imagen. En el Editor, **Teclas** las muestra o las quita, y en **Proyecto** eliges la forma, el tamaño y la posición.
 - **Dónde se ve.** En la Biblioteca, en el Editor, en lo que exportas y en **Copiar para Discord**. Si abres el MP4 original en otro programa no aparece: expórtalo primero.
@@ -144,7 +146,7 @@ Las ediciones LTSB 2015/2016, las primeras versiones de Windows 10 y Windows de 
 
 ## Bandeja, actualizaciones y desinstalación
 
-- **Cerrar la ventana** deja Cut capturando en la bandeja y libera la memoria de la interfaz. Desde su menú puedes abrir Cut o la **Biblioteca**, pausar o reanudar la captura, guardar un clip, iniciar una grabación o **Salir de Cut**. Al iniciar con Windows, Cut arranca directo en la bandeja. Si prefieres que la X minimice la ventana, activa **Ajustes → Comportamiento → Minimizar al cerrar**.
+- **Cerrar la ventana** deja Cut capturando en la bandeja y libera la memoria de la interfaz. Desde su menú puedes abrir Cut o la **Biblioteca**, pausar o reanudar la captura, guardar un clip, iniciar una grabación o **Salir de Cut**. Al iniciar con Windows, Cut arranca directo en la bandeja. Si prefieres que la X minimice la ventana, activa **Ajustes → General → Minimizar al cerrar**.
 - **Editor.** Abre **Editor** desde la barra lateral para recortar un MP4 en su propia ventana. Puedes agregar más videos y audio, escribir textos sobre la imagen, acercarla con zoom, poner un fragmento en cámara lenta o acelerarlo, moverlo, duplicarlo, congelar la imagen, ajustar el color, elegir cómo se ven el teclado y el mouse, revisar el montaje a pantalla completa y exportar mientras Cut sigue capturando. Tu trabajo se guarda solo y sigue ahí al volver a abrir el clip. Pulsa `?` en el Editor para ver sus atajos.
 - **Actualizaciones.** Cut busca versiones nuevas al iniciar y cada seis horas; también puedes buscarlas en **Ajustes → Acerca de**. Cierra Cut Editor antes de instalar. Al aceptar, Cut descarga y verifica el instalador, espera a que terminen los clips pendientes, se actualiza y vuelve a abrirse. Después de cada actualización, una presentación te muestra lo más importante y cómo usarlo; puedes volver a abrirla en **Novedades**.
 - **Desinstalar.** Usa antes **Salir de Cut** en la bandeja. La desinstalación conserva tus clips y los ajustes del mezclador.

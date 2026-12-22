@@ -4,6 +4,7 @@ mod capture;
 mod chrome;
 mod clips;
 pub(crate) mod editor;
+mod finder;
 pub(crate) mod fonts;
 mod gallery;
 mod overlays;
@@ -187,8 +188,8 @@ struct Studio {
     tab_gen: usize,
     /// Ventana ancha: las páginas reparten su contenido en más columnas.
     wide: bool,
-    /// Dónde quedó cada tarjeta de Ajustes.
-    sections: HashMap<usize, Rc<std::cell::Cell<Bounds<Pixels>>>>,
+    /// Secciones y buscador de Ajustes.
+    finder: finder::Finder,
     /// Presentación de lo nuevo, en la función que muestra.
     tour: Option<tour::Tour>,
     news: bool,
@@ -273,12 +274,14 @@ impl Studio {
                 cx.notify();
             }
         });
-        self.gallery.search.update(cx, |field, cx| {
-            if field.light != light {
-                field.light = light;
-                cx.notify();
-            }
-        });
+        for field in [&self.gallery.search, &self.finder.field] {
+            field.update(cx, |field, cx| {
+                if field.light != light {
+                    field.light = light;
+                    cx.notify();
+                }
+            });
+        }
         if let Some(viewer) = self.gallery.viewer.clone() {
             viewer.update(cx, |v, cx| v.set_light(light, cx));
         }
@@ -319,6 +322,8 @@ impl Studio {
             }
             self.cancel_edit("");
             self.stop_talk_preview();
+            self.finder.leave = true;
+            self.finder.found = None;
             self.tab = tab;
             self.tab_gen += 1;
             self.menu = false;
@@ -1195,6 +1200,7 @@ impl Render for Studio {
         for image in self.gallery.trash.drain(..) {
             let _ = window.drop_image(image);
         }
+        self.finder.focused = self.finder.field.read(cx).focused(window);
         self.gallery.search_focused = self.gallery.search.read(cx).focused(window);
         let th = self.theme();
         let tab = self.tab;
@@ -1274,6 +1280,8 @@ impl Render for Studio {
                     s.close_tour(cx);
                 } else if s.menu {
                     s.menu = false;
+                } else if s.tab == Tab::Settings {
+                    s.close_search(window, cx);
                 }
                 cx.notify();
             }))
@@ -1409,6 +1417,7 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                         }
                         let paused = prefs.paused;
                         let gallery = gallery::Gallery::new(light, cx);
+                        let finder = finder::Finder::new(light, cx);
                         let sea = cx.new(|_| sea::SeaView::new(paused, light));
                         let tape = cx.new(|_| tape::TapeView::new(paused, light));
                         // Biblioteca: miniaturas y el cuadro bajo el mouse llegan rápido
@@ -1451,7 +1460,7 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                                     this.set_tab(Tab::Capture, cx)
                                                 }
                                                 Some(Page::Space) => {
-                                                    this.open_section(space::SECTION, cx)
+                                                    this.open_section(finder::Section::Space, cx)
                                                 }
                                                 _ => {}
                                             }
@@ -1616,7 +1625,7 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                             tab: if library { Tab::Library } else { Tab::Capture },
                             tab_gen: 0,
                             wide: false,
-                            sections: HashMap::new(),
+                            finder,
                             tour: updated.then(tour::Tour::default),
                             news: false,
                             news_closing: false,
