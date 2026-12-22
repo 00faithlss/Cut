@@ -25,30 +25,88 @@ struct Step {
     art: fn(&Theme) -> Div,
 }
 
-const STEPS: [Step; 2] = [
+const STEPS: [Step; 5] = [
     Step {
-        name: "Replay",
-        title: "De la partida al escritorio",
-        body: "Corregimos un fallo que podía reiniciar el historial al abrir o cerrar un juego que cambia la resolución de la pantalla.",
-        action: "Ver el replay",
-        go: Tab::Clips,
+        name: "Discord",
+        title: "Tu clip, nítido en 20 MB",
+        body: "«Copiar para Discord» y la opción Liviano del Editor aprovechan mejor el espacio: un clip de 30 segundos suele conservar 1080p y 60 FPS. La copia tarda un poco más en prepararse.",
+        action: "Ir a la Biblioteca",
+        go: Tab::Library,
         art: |th| {
             rows(
                 th,
                 &[
-                    ("game", "Partida", "En el historial", true),
-                    ("monitor", "Escritorio", "Continúa el replay", true),
+                    ("film", "Clip de 30 segundos", "1080p · 60 FPS", false),
+                    ("discord", "Copiar para Discord", "Hasta 20 MB", true),
                 ],
             )
         },
     },
     Step {
-        name: "Carpetas",
-        title: "Elige cómo guardar tus clips",
-        body: "En Clips, desactiva «Organizar por juego» para guardar los videos y pantallazos nuevos directamente en las carpetas que elijas. Los archivos anteriores se quedan donde están.",
-        action: "Ver las carpetas",
-        go: Tab::Clips,
-        art: |th| rows(th, &[("folder", "Organizar por juego", "Opcional", true)]),
+        name: "Guardado",
+        title: "Edita sin miedo a perderlo",
+        body: "El Editor guarda tu trabajo mientras editas. Al volver a abrir el clip, sigues donde lo dejaste.",
+        action: "Ir a la Biblioteca",
+        go: Tab::Library,
+        art: |th| {
+            rows(
+                th,
+                &[
+                    ("pencil", "Cierras el Editor", "Se guarda solo", false),
+                    ("save", "Vuelves a abrir el clip", "Sigues igual", true),
+                ],
+            )
+        },
+    },
+    Step {
+        name: "Fragmentos",
+        title: "Ordena, repite y congela",
+        body: "Cambia el orden de los fragmentos con Ctrl y las flechas, o repite uno con Ctrl+D. El audio, los textos y los zooms se mueven con ellos. Con la tecla H detienes la imagen en el mejor momento.",
+        action: "Ir a la Biblioteca",
+        go: Tab::Library,
+        art: |th| {
+            rows(
+                th,
+                &[
+                    ("swap", "Mover", "Ctrl ← →", false),
+                    ("copy", "Duplicar", "Ctrl D", false),
+                    ("freeze", "Congelar la imagen", "H", true),
+                ],
+            )
+        },
+    },
+    Step {
+        name: "Color y texto",
+        title: "Dale tu estilo",
+        body: "Ajusta la luz, el contraste y el color, o empieza con los estilos Vivo, Cine y B/N. Elige también si el texto aparece, sube o salta al entrar, y usa el nuevo tamaño XL.",
+        action: "Ir a la Biblioteca",
+        go: Tab::Library,
+        art: |th| {
+            rows(
+                th,
+                &[
+                    ("sun", "Color del video", "Vivo, Cine o B/N", true),
+                    ("text", "Textos con entrada", "Hasta XL", true),
+                ],
+            )
+        },
+    },
+    Step {
+        name: "Precisión",
+        title: "Cortes más fluidos y precisos",
+        body: "La vista previa pasa de un fragmento a otro sin la pausa que se notaba en los cortes. Acerca la línea de tiempo hasta 32×, usa las velocidades 0,75× y 4×, y oye al instante si mantienes el tono.",
+        action: "Ir a la Biblioteca",
+        go: Tab::Library,
+        art: |th| {
+            rows(
+                th,
+                &[
+                    ("zoom_in", "Línea de tiempo", "Hasta 32×", true),
+                    ("clock", "Velocidad", "De 0,25× a 4×", false),
+                    ("sound", "Mantener el tono", "Al instante", false),
+                ],
+            )
+        },
     },
 ];
 
