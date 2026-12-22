@@ -16,22 +16,30 @@ pub(super) struct Tour {
     generation: usize,
 }
 
+/// Adónde lleva el botón de un paso.
+#[derive(Clone, Copy)]
+enum Go {
+    To(Tab),
+    /// A una opción de Ajustes, que queda señalada.
+    Show(&'static str),
+}
+
 struct Step {
     name: &'static str,
     title: &'static str,
     body: &'static str,
     action: &'static str,
-    go: Tab,
+    go: Go,
     art: fn(&Theme) -> Div,
 }
 
-const STEPS: [Step; 5] = [
+const STEPS: [Step; 7] = [
     Step {
         name: "Discord",
         title: "Tu clip, nítido en 20 MB",
         body: "«Copiar para Discord» y la opción Liviano del Editor aprovechan mejor el espacio: un clip de 30 segundos suele conservar 1080p y 60 FPS. La copia tarda un poco más en prepararse.",
         action: "Ir a la Biblioteca",
-        go: Tab::Library,
+        go: Go::To(Tab::Library),
         art: |th| {
             rows(
                 th,
@@ -47,7 +55,7 @@ const STEPS: [Step; 5] = [
         title: "Edita sin miedo a perderlo",
         body: "El Editor guarda tu trabajo mientras editas. Al volver a abrir el clip, sigues donde lo dejaste.",
         action: "Ir a la Biblioteca",
-        go: Tab::Library,
+        go: Go::To(Tab::Library),
         art: |th| {
             rows(
                 th,
@@ -59,11 +67,27 @@ const STEPS: [Step; 5] = [
         },
     },
     Step {
+        name: "Teclado y mouse",
+        title: "Que se vea cómo lo hiciste",
+        body: "Muestra las teclas y los clics de la partida sobre el video. Actívalo en Ajustes › Grabación; en el Editor puedes moverlo, cambiar su tamaño o quitarlo.",
+        action: "Ir a Ajustes",
+        go: Go::Show("set-keys"),
+        art: |th| {
+            rows(
+                th,
+                &[
+                    ("keyboard", "Mostrar teclado y mouse", "Activado", true),
+                    ("pencil", "En el Editor", "Lo quitas si quieres", false),
+                ],
+            )
+        },
+    },
+    Step {
         name: "Fragmentos",
         title: "Ordena, repite y congela",
         body: "Cambia el orden de los fragmentos con Ctrl y las flechas, o repite uno con Ctrl+D. El audio, los textos y los zooms se mueven con ellos. Con la tecla H detienes la imagen en el mejor momento.",
         action: "Ir a la Biblioteca",
-        go: Tab::Library,
+        go: Go::To(Tab::Library),
         art: |th| {
             rows(
                 th,
@@ -80,7 +104,7 @@ const STEPS: [Step; 5] = [
         title: "Dale tu estilo",
         body: "Ajusta la luz, el contraste y el color, o empieza con los estilos Vivo, Cine y B/N. Elige también si el texto aparece, sube o salta al entrar, y usa el nuevo tamaño XL.",
         action: "Ir a la Biblioteca",
-        go: Tab::Library,
+        go: Go::To(Tab::Library),
         art: |th| {
             rows(
                 th,
@@ -92,11 +116,27 @@ const STEPS: [Step; 5] = [
         },
     },
     Step {
+        name: "Ajustes",
+        title: "Encuentra cada ajuste",
+        body: "Los ajustes se dividen en secciones y tienen un buscador: escribe lo que quieres cambiar y Cut te lleva a la opción.",
+        action: "Ir a Ajustes",
+        go: Go::To(Tab::Settings),
+        art: |th| {
+            rows(
+                th,
+                &[
+                    ("search", "Buscar un ajuste", "Ctrl F", true),
+                    ("sliders", "Secciones", "Todo más cerca", false),
+                ],
+            )
+        },
+    },
+    Step {
         name: "Precisión",
         title: "Cortes más fluidos y precisos",
         body: "La vista previa pasa de un fragmento a otro sin la pausa que se notaba en los cortes. Acerca la línea de tiempo hasta 32×, usa las velocidades 0,75× y 4×, y oye al instante si mantienes el tono.",
         action: "Ir a la Biblioteca",
-        go: Tab::Library,
+        go: Go::To(Tab::Library),
         art: |th| {
             rows(
                 th,
@@ -165,9 +205,12 @@ impl Studio {
         cx.notify();
     }
 
-    fn tour_go(&mut self, go: Tab, cx: &mut Context<Self>) {
+    fn tour_go(&mut self, go: Go, cx: &mut Context<Self>) {
         self.close_tour(cx);
-        self.set_tab(go, cx);
+        match go {
+            Go::To(tab) => self.set_tab(tab, cx),
+            Go::Show(option) => self.show_option(option, cx),
+        }
     }
 
     pub(super) fn tour_dialog(&mut self, th: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {

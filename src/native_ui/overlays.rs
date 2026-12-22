@@ -17,7 +17,7 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.pages.dev/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
 pub(super) const REPORT_PAGE: &str = "https://cutreplay.pages.dev/reportar/";
 
-const ITEMS: [(&str, &str, &str); 9] = [
+const ITEMS: [(&str, &str, &str); 11] = [
     (
         "discord",
         "20 MB con mucha más calidad",
@@ -27,6 +27,11 @@ const ITEMS: [(&str, &str, &str); 9] = [
         "save",
         "Ediciones que no se pierden",
         "El Editor guarda tu trabajo mientras editas. Al volver a abrir el clip, sigues donde lo dejaste.",
+    ),
+    (
+        "keyboard",
+        "Teclado y mouse en tus clips",
+        "Muestra las teclas y los clics de la partida sobre el video. Actívalo en Ajustes › Grabación; en el Editor puedes moverlo, cambiar su tamaño o quitarlo.",
     ),
     (
         "swap",
@@ -47,6 +52,11 @@ const ITEMS: [(&str, &str, &str); 9] = [
         "text",
         "Textos con entrada",
         "Elige si el texto aparece, sube o salta al entrar, y usa el nuevo tamaño XL.",
+    ),
+    (
+        "sliders",
+        "Ajustes más a mano",
+        "Los ajustes se dividen en secciones y tienen un buscador: escribe lo que quieres cambiar y Cut te lleva a la opción.",
     ),
     (
         "scissors",
