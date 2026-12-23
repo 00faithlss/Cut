@@ -353,7 +353,7 @@ pub fn write(
                 name: "Mezcla".into(),
                 channels: 2,
                 packets: Default::default(),
-                level: 0.0,
+                wave: Default::default(),
             };
             vec![mix.as_ref().unwrap_or(&silence)]
         }

@@ -576,7 +576,7 @@ pub struct History {
     pub name: String,
     pub channels: u16,
     pub packets: VecDeque<Arc<EncodedAudio>>,
-    pub level: f64,
+    pub wave: crate::wave::Wave,
 }
 
 impl History {
@@ -597,7 +597,7 @@ impl History {
         Self {
             name: self.name.clone(),
             channels: self.channels,
-            level: self.level,
+            wave: Default::default(),
             packets: self.pending(origin, None).cloned().collect(),
         }
     }
@@ -605,6 +605,14 @@ impl History {
 
 pub type Tracks = Arc<Mutex<HashMap<String, History>>>;
 pub type Notices = Arc<Mutex<HashMap<String, String>>>;
+
+/// Lo que se mide para dibujarlo en la ventana.
+pub struct Meters {
+    /// Con la ventana abierta también se mide cada fuente por separado.
+    pub live: AtomicBool,
+    /// El audio de la mezcla durante todo el replay.
+    pub tape: Mutex<crate::wave::Wave>,
+}
 
 pub struct Clock {
     frequency: i64,
@@ -953,7 +961,7 @@ impl Group {
 
 pub fn run(
     stop: &AtomicBool,
-    meters: &AtomicBool,
+    meters: &Meters,
     clock: &Clock,
     retain: Duration,
     settings: &SharedSettings,
@@ -1075,11 +1083,6 @@ pub fn run(
             let cutoff = clock.now()?.saturating_sub(retain + Duration::from_secs(3));
             let mut all = history.lock().unwrap();
             all.retain(|id, track| {
-                if (id == SYSTEM_AUDIO_ID && default_covered)
-                    || (id != "mix" && !sources.iter().any(|app| &app.source.id == id))
-                {
-                    track.level = 0.0;
-                }
                 while track
                     .packets
                     .front()
@@ -1101,9 +1104,11 @@ pub fn run(
             mixed.packets.clear();
             mix = Mix::combined()?;
             history.lock().unwrap().remove("mix");
+            mixed.wave.clear();
+            meters.tape.lock().unwrap().clear();
         }
         let separate = preferences.clip_audio == ClipAudio::Separate;
-        let per_track = separate || meters.load(Ordering::Relaxed);
+        let per_track = separate || meters.live.load(Ordering::Relaxed);
         for app in &sources {
             let Source { id, label } = &app.source;
             let gain = preferences.gain(id);
@@ -1269,7 +1274,6 @@ pub fn run(
             group.mix.set_encoding(separate);
             if !per_track {
                 group.mix.discard_pending();
-                group.output.level = 0.;
                 continue;
             }
             group.mix.render(clock.now()?, &mut group.output)?;
@@ -1277,10 +1281,11 @@ pub fn run(
             let track = all
                 .entry(id.clone())
                 .or_insert_with(|| group.mix.new_history(label));
-            track.level = group.output.level;
+            track.wave.follow(&group.output.wave);
             track.packets.append(&mut group.output.packets);
         }
         mix.render(clock.now()?, &mut mixed)?;
+        meters.tape.lock().unwrap().follow(&mixed.wave);
         if !mixed.packets.is_empty() {
             history
                 .lock()
@@ -1604,7 +1609,7 @@ mod tests {
         let sources = group_processes(&tree, HashSet::from([10, 11, 20]), 99, &HashSet::new());
         let output = render_capture_plan(&sources, &Settings::default())?;
         // 1000 + 3000 + 2000; capturing renderer again would produce 9000.
-        assert_eq!(output.level, 6000.0 / 32768.0);
+        assert_eq!(output.wave.loudest(), 6000.0 / 32768.0);
         assert!(!output.packets.is_empty(), "Falta la salida AAC real");
         Ok(())
     }
@@ -1620,7 +1625,7 @@ mod tests {
         }];
         let sources = capture_sources(AudioMode::System, applications, Vec::new());
         let output = render_capture_plan(&sources, &Settings::default())?;
-        assert_eq!(output.level, 4000.0 / 32768.0);
+        assert_eq!(output.wave.loudest(), 4000.0 / 32768.0);
         assert!(!output.packets.is_empty());
         Ok(())
     }
@@ -1644,7 +1649,7 @@ mod tests {
         let output = render_capture_plan(&plan.sources, &settings)?;
         // Windows cannot subtract one child from an INCLUDE tree, so only
         // the independent player(2000) is safe to capture.
-        assert_eq!(output.level, 2000.0 / 32768.0);
+        assert_eq!(output.wave.loudest(), 2000.0 / 32768.0);
         assert!(
             !output.packets.is_empty(),
             "Se perdió la aplicación independiente"
@@ -1673,7 +1678,7 @@ mod tests {
         // can start playing before the next discovery interval.
         let plan = capture_plan(&tree, HashSet::from([10, 20, 30]), 99, &settings);
         let output = render_capture_plan(&plan.sources, &settings)?;
-        assert_eq!(output.level, 2500.0 / 32768.0);
+        assert_eq!(output.wave.loudest(), 2500.0 / 32768.0);
         assert!(!output.packets.is_empty());
         Ok(())
     }

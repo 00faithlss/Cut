@@ -76,6 +76,7 @@ mod screenshot;
 mod service;
 #[cfg(windows)]
 mod updates;
+mod wave;
 
 #[cfg(windows)]
 fn main() {

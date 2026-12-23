@@ -425,7 +425,7 @@ mod tests {
             packets: (from..to)
                 .map(|i| packet(Duration::from_secs(100) + Duration::from_nanos(i * 21_333_333)))
                 .collect(),
-            level: 0.,
+            wave: Default::default(),
         };
         {
             let mut all = tracks.lock().unwrap();

@@ -95,7 +95,7 @@ impl Mix {
             name: name.into(),
             channels: self.channels,
             packets: VecDeque::new(),
-            level: 0.0,
+            wave: Default::default(),
         }
     }
 
@@ -174,7 +174,6 @@ impl Mix {
     }
 
     fn render_before(&mut self, ready: u64, history: &mut History) -> Result<()> {
-        let mut peak = 0;
         let samples = FRAMES * usize::from(self.channels);
         while self
             .pending
@@ -193,6 +192,7 @@ impl Mix {
             let gain_step = (end_gain - start_gain) / (FRAMES - 1) as f32;
             self.limiter_gain = end_gain;
             self.rendered_until = index + 1;
+            let mut peak = 0;
             let mut pcm = [0; FRAMES * 4];
             let channels = usize::from(self.channels);
             for (frame, (input, output)) in block[..samples]
@@ -203,10 +203,11 @@ impl Mix {
                 let gain = start_gain + gain_step * frame as f32;
                 for (sample, bytes) in input.iter().zip(output.as_chunks_mut::<2>().0) {
                     let value = (*sample as f32 * gain).round() as i16;
-                    peak = peak.max(u32::from(value.unsigned_abs()));
+                    peak = peak.max(value.unsigned_abs());
                     bytes.copy_from_slice(&value.to_le_bytes());
                 }
             }
+            history.wave.put(index, f32::from(peak) / 32768.);
             if self.spare.is_none() {
                 block[..samples].fill(0);
                 self.spare = Some(block);
@@ -221,7 +222,7 @@ impl Mix {
                 history.packets.extend(self.encoded.drain(..).map(Arc::new));
             }
         }
-        history.level = (history.level * 0.9).max(f64::from(peak) / 32768.0);
+        history.wave.advance(ready);
         Ok(())
     }
 }
@@ -270,7 +271,7 @@ mod tests {
         mix.render(at + Duration::from_secs(1), &mut history)?;
         // Each source contributes once: a duplicated application would be
         // 4000, and duplicated microphone blocks would be 5000.
-        assert_eq!(history.level, 3000.0 / 32768.0);
+        assert_eq!(history.wave.loudest(), 3000.0 / 32768.0);
         assert!(!history.packets.is_empty(), "Falta audio AAC codificado");
         assert!(
             history
@@ -292,7 +293,7 @@ mod tests {
         mix.add(Duration::from_secs(1), &pcm, 2);
         mix.render(Duration::from_secs(2), &mut history)?;
         assert!(history.packets.is_empty(), "No debe codificar en pausa");
-        assert_eq!(history.level, 1500.0 / 32768.0);
+        assert_eq!(history.wave.loudest(), 1500.0 / 32768.0);
 
         // El bloque AAC que contiene el segundo 3; Media Foundation redondea a 100 ns.
         let resumed = block_time(samples_at(Duration::from_secs(3)) / FRAMES as u64)
@@ -324,7 +325,7 @@ mod tests {
             2,
         );
         mix.render(Duration::from_secs(1), &mut output)?;
-        assert_eq!(output.level, 2300.0 / 32768.0);
+        assert_eq!(output.wave.loudest(), 2300.0 / 32768.0);
         assert!(!output.packets.is_empty(), "Falta audio AAC codificado");
         assert!(
             output

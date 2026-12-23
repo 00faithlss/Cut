@@ -1419,7 +1419,7 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                         let gallery = gallery::Gallery::new(light, cx);
                         let finder = finder::Finder::new(light, cx);
                         let sea = cx.new(|_| sea::SeaView::new(paused, light));
-                        let tape = cx.new(|_| tape::TapeView::new(paused, light));
+                        let tape = cx.new(|_| tape::TapeView::new(light));
                         // Biblioteca: miniaturas y el cuadro bajo el mouse llegan rápido
                         // sin acelerar el resto de la página.
                         // Sin miniaturas a la vista, revisa solo cuatro veces por segundo.
@@ -1578,26 +1578,21 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                             if t.light != light {
                                                 cx.notify();
                                             }
-                                            t.visible = visible && this.tape_visible();
                                             t.light = light;
-                                            t.observe(
+                                            if t.observe(
                                                 this.state.seconds,
                                                 this.state.profile.seconds,
-                                                this.state.active,
-                                            );
-                                            let level = this
-                                                .state
-                                                .levels
-                                                .values()
-                                                .copied()
-                                                .fold(0f64, f64::max);
-                                            t.sample_level(level);
+                                                &this.state.tape,
+                                                visible && this.tape_visible(),
+                                            ) {
+                                                cx.notify();
+                                            }
                                         });
                                         // The page is rebuilt only when something on it changed.
                                         // The meters on Captura animate while there is sound,
                                         // plus one more tick to settle back to silence.
                                         let sounding =
-                                            this.state.levels.values().any(|l| *l > 0.002);
+                                            this.state.waves.values().flatten().any(|v| *v > 0);
                                         let talking = this.talking();
                                         let meters = this.tab == Tab::Capture
                                             && (sounding
@@ -1679,8 +1674,7 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
 }
 
 /// Window root. Three layers, each redrawn on its own: the sea (24 FPS), the page
-/// (only when something on it changes) and the replay tape (24 FPS, on Captura).
-/// One clock drives both animations so they share frames.
+/// (only when something on it changes) and the replay tape (when its audio advances).
 struct Shell {
     studio: Entity<Studio>,
     sea: Entity<sea::SeaView>,
@@ -1707,16 +1701,8 @@ impl Shell {
                 prev = now;
                 let alive = this.update(cx, |shell, cx| {
                     let mut running = false;
-                    let show_tape =
-                        shell.sea.read(cx).visible && shell.studio.read(cx).tape_visible();
                     shell.sea.update(cx, |s, cx| {
                         if s.advance(dt.min(0.1)) {
-                            running = true;
-                            cx.notify();
-                        }
-                    });
-                    shell.tape.update(cx, |t, cx| {
-                        if t.advance(dt) && show_tape {
                             running = true;
                             cx.notify();
                         }

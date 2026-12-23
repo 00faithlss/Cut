@@ -13,7 +13,6 @@ use gpui::{prelude::*, *};
 use std::time::{Duration, Instant};
 
 const RAMP: [char; 8] = ['·', ':', ';', '+', 'x', 'X', '%', '#'];
-const METER_CELLS: usize = 56;
 
 /// "−1:30"-style tick label for a point `back` seconds before now.
 fn tick(back: u64) -> String {
@@ -187,7 +186,6 @@ impl Studio {
         let ptt = self.state.settings.push_to_talk.is_some();
         let included = sources.iter().filter(|s| self.gain(&s.id).include).count();
         let spinning = self.refreshing.is_some();
-        let frame = self.frame as f64;
         let mut rows = div().flex().flex_col();
         for (i, source) in sources.iter().enumerate() {
             let gain = self.gain(&source.id);
@@ -206,28 +204,13 @@ impl Studio {
             let gated = is_mic && ptt && !talking;
             let slider_key = self.track_slider(&source.id);
             let volume = self.slider_value(slider_key);
-            let level = if on {
-                (self
-                    .state
-                    .levels
-                    .get(&source.id)
-                    .copied()
-                    .unwrap_or(0.)
-                    .clamp(0., 1.)
-                    * (volume as f64 / 100.))
-                    .min(1.)
-            } else {
-                0.
-            };
-            let cells: Vec<(char, Hsla)> = (0..METER_CELLS)
+            // Cada tramo es audio medido, con el volumen de la fuente ya aplicado.
+            let wave = self.state.waves.get(&source.id).filter(|_| on);
+            let cells: Vec<(char, Hsla)> = (0..crate::wave::CELLS)
                 .map(|k| {
-                    let phase = k as f64 * 0.31 + i as f64 * 2.6 + frame * 0.55;
-                    let shape = ((0.08
-                        + 0.92
-                            * phase.sin().abs().powi(3)
-                            * (0.35 + 0.65 * super::widgets::rng(k as f64 + frame, i as f64)))
-                        * level)
-                        .min(1.);
+                    let shape = wave
+                        .and_then(|wave| wave.get(k))
+                        .map_or(0., |v| f64::from(*v) / 255.);
                     let idx = ((shape * RAMP.len() as f64) as usize).min(RAMP.len() - 1);
                     let hot = !gated && on && shape > 0.82;
                     let color = if !on {

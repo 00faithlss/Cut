@@ -202,7 +202,11 @@ pub struct State {
     pub settings: audio::Settings,
     pub devices: audio::Catalog,
     pub tracks: Vec<audio::Source>,
-    pub levels: std::collections::HashMap<String, f64>,
+    /// Lo último que sonó en cada fuente y el audio de todo el replay.
+    #[serde(default)]
+    pub waves: std::collections::HashMap<String, Vec<u8>>,
+    #[serde(default)]
+    pub tape: crate::wave::Tape,
     pub mic_preview: bool,
     pub mic_preview_ready: bool,
     pub mic_preview_level: f64,
@@ -360,7 +364,8 @@ impl Controller {
                 .settings,
             devices: audio::Catalog::default(),
             tracks: vec![],
-            levels: Default::default(),
+            waves: Default::default(),
+            tape: Default::default(),
             mic_preview: false,
             mic_preview_ready: false,
             mic_preview_level: 0.,
@@ -1457,11 +1462,12 @@ impl Controller {
             if visible {
                 let (buffer_bytes, fresh_fps) = replay.as_ref().map_or((0, None), Replay::metrics);
                 let (seconds, error) = replay.as_ref().map_or((0, None), Replay::status);
-                let levels = replay
+                let waves = replay
                     .as_ref()
                     .filter(|_| active)
-                    .map(Replay::levels)
+                    .map(Replay::waves)
                     .unwrap_or_default();
+                let tape = replay.as_ref().map(Replay::tape).unwrap_or_default();
                 // Sólo avisa a la interfaz cuando algo cambió.
                 let (changed, shared) = self.read(|s| {
                     let shared = s.seconds != seconds
@@ -1471,7 +1477,8 @@ impl Controller {
                     (
                         shared
                             || s.buffer_bytes != buffer_bytes
-                            || s.levels != levels
+                            || s.waves != waves
+                            || s.tape.end != tape.end
                             || s.fresh_fps != fresh_fps,
                         shared,
                     )
@@ -1482,7 +1489,8 @@ impl Controller {
                         s.buffer_bytes = buffer_bytes;
                         s.fresh_fps = fresh_fps;
                         s.active = active;
-                        s.levels = levels;
+                        s.waves = waves;
+                        s.tape = tape;
                         s.notices = notices;
                         if let Some(error) = error {
                             s.notice = error;

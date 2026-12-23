@@ -35,6 +35,7 @@ use crate::{
     keys, mp4,
     scale::Scaler,
     screenshot,
+    wave::{Tape, Wave},
 };
 
 #[path = "replay_store.rs"]
@@ -191,7 +192,7 @@ pub struct Replay {
     clock: Arc<audio::Clock>,
     data: Arc<Mutex<Buffer>>,
     audio: audio::Tracks,
-    meters: Arc<AtomicBool>,
+    meters: Arc<audio::Meters>,
     notices: audio::Notices,
     settings: audio::SharedSettings,
     shots: mpsc::Sender<screenshot::Request>,
@@ -291,7 +292,10 @@ impl Replay {
         // El margen cubre el fotograma clave anterior al historial, donde empieza el clip.
         let kept = retain + Duration::from_secs(5);
         let keys = keys::watch(watched, clock.clone(), stop.clone(), kept).unwrap_or_default();
-        let meters = Arc::new(AtomicBool::new(false));
+        let meters = Arc::new(audio::Meters {
+            live: AtomicBool::new(false),
+            tape: Mutex::new(Wave::replay(retain)),
+        });
         let audio_start = thread::Builder::new().name("cut-audio".into()).spawn({
             let meters = Arc::clone(&meters);
             let stop = Arc::clone(&stop);
@@ -341,16 +345,23 @@ impl Replay {
     }
 
     pub fn set_meters(&self, visible: bool) {
-        self.meters.store(visible, Ordering::Relaxed);
+        self.meters.live.store(visible, Ordering::Relaxed);
     }
 
-    pub fn levels(&self) -> std::collections::HashMap<String, f64> {
-        self.audio
-            .lock()
-            .unwrap()
+    /// Lo último que sonó en cada fuente.
+    pub fn waves(&self) -> std::collections::HashMap<String, Vec<u8>> {
+        let now = self.clock.now().unwrap_or_default();
+        let audio = self.audio.lock().unwrap();
+        audio
             .iter()
-            .map(|(id, track)| (id.clone(), track.level))
+            .filter(|(id, _)| *id != "mix")
+            .map(|(id, track)| (id.clone(), track.wave.recent(now)))
             .collect()
+    }
+
+    /// El audio de todo el replay, también el de mientras la ventana estaba cerrada.
+    pub fn tape(&self) -> Tape {
+        self.meters.tape.lock().unwrap().tape(self.profile.seconds)
     }
 
     pub fn metrics(&self) -> (usize, Option<u32>) {
@@ -1008,7 +1019,7 @@ mod tests {
                 data: vec![0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c],
             })]
             .into(),
-            level: 0.0,
+            wave: Default::default(),
         };
         let cases = [
             (mp4::Audio::Mixed(Some(track("Mezcla"))), 1),
@@ -1199,7 +1210,7 @@ mod tests {
             name: "Mezcla".into(),
             channels,
             packets: Default::default(),
-            level: 0.,
+            wave: Default::default(),
         };
         for i in 1..=count {
             let sample = reader.read_sample(id, i)?.ok_or("Falta muestra de audio")?;

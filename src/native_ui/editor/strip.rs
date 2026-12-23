@@ -265,12 +265,14 @@ impl Editor {
                 let end = x_of(seg.until()).min(self.scroll_x + vw);
                 while x + step * 0.6 < end {
                     let t = f64::from(x / w) * dur;
-                    let peak = peaks
-                        .get((seg.source(t).max(0.) * PEAKS_PER_SECOND as f64) as usize)
-                        .copied()
-                        .unwrap_or(0.);
-                    let level = (peak * 2. * track.gain(seg, t) as f32).min(1.);
-                    if level >= 0.01 {
+                    // Todo el audio que cubre la columna, no una sola muestra.
+                    let until = (f64::from((x + step) / w) * dur).min(seg.until());
+                    let at = |t| (seg.source(t).max(0.) * PEAKS_PER_SECOND as f64) as usize;
+                    let from = at(t).min(peaks.len());
+                    let to = at(until).max(from + 1).min(peaks.len());
+                    let peak = crate::wave::summary(peaks[from..to].iter().copied());
+                    let level = crate::wave::height(peak * track.gain(seg, t) as f32);
+                    if level > 0. {
                         for row in -2i32..=2 {
                             let d = row.abs() as f32;
                             if d > level * 2.5 {
