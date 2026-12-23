@@ -11,7 +11,7 @@ use super::{
 use crate::{
     editor::{
         compose::View,
-        model::Framing,
+        model::{Edit, Framing},
         player::{Image, Screen, Shot, Thumbs},
     },
     library::{self, Entry, Local, Media},
@@ -241,8 +241,8 @@ pub(super) struct Gallery {
     only_favorites: bool,
     jobs: HashMap<PathBuf, Job>,
     share: Option<Share>,
-    steps_tx: mpsc::Sender<(PathBuf, Step)>,
-    steps_rx: mpsc::Receiver<(PathBuf, Step)>,
+    steps_tx: mpsc::Sender<(PathBuf, Arc<AtomicBool>, Step)>,
+    steps_rx: mpsc::Receiver<(PathBuf, Arc<AtomicBool>, Step)>,
     removed: HashSet<PathBuf>,
     pending: Vec<PathBuf>,
     recycling: Vec<std::thread::JoinHandle<()>>,
@@ -1031,14 +1031,11 @@ impl Studio {
         cx.notify();
     }
 
-    fn copy_for_discord(&mut self, path: &PathBuf, cx: &mut Context<Self>) {
+    /// Copia el clip entero o, desde Recorte rápido, solo el tramo de `trimmed`.
+    fn copy_for_discord(&mut self, path: &PathBuf, trimmed: Option<Edit>, cx: &mut Context<Self>) {
         self.gallery.menu = None;
-        if self
-            .gallery
-            .jobs
-            .get(path)
-            .is_some_and(|job| job.done.is_none())
-        {
+        let running = self.gallery.jobs.get(path).filter(|job| job.done.is_none());
+        if running.is_some() && trimmed.is_none() {
             return;
         }
         let Some(clip) = self
@@ -1048,6 +1045,10 @@ impl Studio {
         else {
             return;
         };
+        // Un tramo nuevo reemplaza la copia que se estaba preparando de ese clip.
+        if let Some(job) = running {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
         self.gallery.toast = None;
         let cancel = Arc::new(AtomicBool::new(false));
         self.gallery.jobs.insert(
@@ -1065,16 +1066,16 @@ impl Studio {
         let (tx, path) = (self.gallery.steps_tx.clone(), path.clone());
         std::thread::spawn(move || {
             let mut last = Instant::now();
-            let result = crate::discord::prepare(&clip, &mut |value| {
+            let result = crate::discord::prepare(&clip, trimmed, &mut |value| {
                 if last.elapsed() >= Duration::from_millis(120) {
                     last = Instant::now();
-                    let _ = tx.send((path.clone(), Step::Progress(value)));
+                    let _ = tx.send((path.clone(), cancel.clone(), Step::Progress(value)));
                 }
                 !cancel.load(Ordering::Relaxed)
             });
             if !cancel.load(Ordering::Relaxed) {
                 let result = result.map_err(|error| error.to_string());
-                let _ = tx.send((path, Step::Done(result)));
+                let _ = tx.send((path, cancel, Step::Done(result)));
             }
         });
         cx.notify();
@@ -1087,7 +1088,11 @@ impl Studio {
             .jobs
             .retain(|_, job| job.done.is_none_or(|(_, at)| at.elapsed() < COPIED));
         let mut redraw = before != self.gallery.jobs.len();
-        while let Ok((path, step)) = self.gallery.steps_rx.try_recv() {
+        while let Ok((path, cancel, step)) = self.gallery.steps_rx.try_recv() {
+            // Un aviso atrasado de una copia cancelada no es de la que la reemplazó.
+            if cancel.load(Ordering::Relaxed) {
+                continue;
+            }
             redraw = true;
             match step {
                 Step::Progress(value) => {
@@ -1096,7 +1101,6 @@ impl Studio {
                     }
                 }
                 Step::Done(result) => {
-                    // Cancelada: ya no hay nadie esperando la copia.
                     let Some(job) = self.gallery.jobs.get_mut(&path) else {
                         continue;
                     };
@@ -1205,6 +1209,9 @@ impl Studio {
         match event {
             ViewerEvent::Close => {}
             ViewerEvent::Editor(path) => self.open_editor(&path.clone(), cx),
+            ViewerEvent::Discord(path, trimmed) => {
+                self.copy_for_discord(path, Some((**trimmed).clone()), cx);
+            }
             ViewerEvent::Saved(path, muted) => {
                 let file = path
                     .file_name()
@@ -2082,7 +2089,7 @@ impl Studio {
             .on_click(cx.listener(move |this, _, window, cx| this.ask_rename(&p, window, cx)));
         let p = path.clone();
         let discord = item("lib-m-discord", "discord", "Copiar para Discord", "20 MB")
-            .on_click(cx.listener(move |this, _, _, cx| this.copy_for_discord(&p, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.copy_for_discord(&p, None, cx)));
         let p = path.clone();
         let copy = item(
             "lib-m-copy",

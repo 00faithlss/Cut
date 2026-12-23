@@ -6,6 +6,7 @@ use super::{
     widgets::{self, cta, ghost, icon},
 };
 use crate::{
+    discord,
     editor::{
         clip::{Clip, Kind as TrackKind},
         compose::View,
@@ -50,6 +51,8 @@ pub(super) enum ViewerEvent {
     Editor(PathBuf),
     /// El recorte nuevo y si se guardó con alguna pista silenciada.
     Saved(PathBuf, bool),
+    /// Copiar el tramo elegido para Discord, sin guardarlo.
+    Discord(PathBuf, Box<Edit>),
 }
 
 impl EventEmitter<ViewerEvent> for Viewer {}
@@ -534,23 +537,27 @@ impl Viewer {
     }
 
     fn set_a(&mut self, v: f64) {
+        self.error = None;
         self.a = v.min(self.b - 1.).max(0.);
         self.t = self.a;
         self.playing = false;
     }
 
     fn set_b(&mut self, v: f64) {
+        self.error = None;
         self.b = v.max(self.a + 1.).min(self.dur());
         self.t = (self.b - 1.5).max(self.a);
         self.playing = false;
     }
 
     fn mark_a(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
         self.a = ((self.t * 10.).round() / 10.).min(self.b - 1.).max(0.);
         cx.notify();
     }
 
     fn mark_b(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
         self.b = ((self.t * 10.).round() / 10.)
             .max(self.a + 1.)
             .min(self.dur());
@@ -606,10 +613,8 @@ impl Viewer {
         });
     }
 
-    fn save_in(&mut self, directory: PathBuf) {
-        if self.saving.is_some() {
-            return;
-        }
+    /// Solo el tramo elegido, con las pistas que siguen encendidas.
+    fn trimmed(&self) -> Edit {
         let seg = Seg {
             at: 0.,
             start: self.a,
@@ -617,6 +622,39 @@ impl Viewer {
             ..Seg::whole(0.)
         };
         let mut edit = self.edit();
+        edit.video = vec![seg];
+        for track in &mut edit.tracks {
+            track.segs = vec![seg];
+        }
+        edit
+    }
+
+    /// Deja el tramo en el portapapeles, listo para Discord. La Biblioteca prepara la copia
+    /// y muestra el avance, así que el reproductor se cierra.
+    fn copy_for_discord(&mut self, cx: &mut Context<Self>) {
+        if self.saving.is_some() {
+            return;
+        }
+        if discord::too_long(&self.source, self.b - self.a) {
+            self.error = Some(format!(
+                "Para que quepa en 20 MB, el tramo puede durar hasta {}.",
+                library::clock(discord::MAX_SECONDS)
+            ));
+            cx.notify();
+            return;
+        }
+        self.sound.play(None);
+        cx.emit(ViewerEvent::Discord(
+            self.entry.path.clone(),
+            Box::new(self.trimmed()),
+        ));
+    }
+
+    fn save_in(&mut self, directory: PathBuf) {
+        if self.saving.is_some() {
+            return;
+        }
+        let mut edit = self.trimmed();
         // El recorte se copia sin perder calidad y lleva las teclas aparte, como el original.
         edit.keys = Overlay {
             show: if self.keys.show == Show::Off {
@@ -626,17 +664,11 @@ impl Viewer {
             },
             ..self.keys
         };
-        edit.video = vec![seg];
-        for track in &mut edit.tracks {
-            track.segs = vec![seg];
-        }
-        let stem = self.source.stem();
-        let base = stem.split("_recorte").next().unwrap_or(&stem).to_string();
         let request = Request {
             edit,
             framing: Framing::default(),
             settings: Settings::default(),
-            name: format!("{base}_recorte"),
+            name: self.source.trimmed_stem(),
         };
         self.error = None;
         self.playing = false;
@@ -1410,6 +1442,18 @@ impl Viewer {
                                 this.save_elsewhere(window);
                                 cx.notify();
                             })),
+                    )
+                    .child(
+                        ghost(th, "viewer-discord")
+                            .gap(px(8.))
+                            .h(px(42.))
+                            .px(px(16.))
+                            .rounded(px(13.))
+                            .text_size(px(13.))
+                            .when(saving.is_some(), |d| d.opacity(0.5))
+                            .child(icon("discord", 16., th.secondary))
+                            .child("Copiar para Discord")
+                            .on_click(cx.listener(|this, _, _, cx| this.copy_for_discord(cx))),
                     )
                     .child(
                         cta(th, "viewer-save")

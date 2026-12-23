@@ -17,11 +17,18 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.pages.dev/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
 pub(super) const REPORT_PAGE: &str = "https://cutreplay.pages.dev/reportar/";
 
-const ITEMS: [(&str, &str, &str); 1] = [(
-    "sound",
-    "Sonido y video a la par",
-    "Corregimos un fallo que podía cortar el sonido del Editor y dejarlo atrasado respecto de la imagen, sobre todo al avanzar por la línea de tiempo.",
-)];
+const ITEMS: [(&str, &str, &str); 2] = [
+    (
+        "sound",
+        "Sonido y video a la par",
+        "Corregimos un fallo que podía cortar el sonido del Editor y dejarlo atrasado respecto de la imagen, sobre todo al avanzar por la línea de tiempo.",
+    ),
+    (
+        "discord",
+        "Copiar un tramo para Discord",
+        "En Recorte rápido, elige una parte del clip y cópiala lista para pegar en Discord, sin guardar un clip nuevo en la Biblioteca.",
+    ),
+];
 
 impl Studio {
     /// Decorative band: 3 × 32 tiles that echo the shark mosaic.

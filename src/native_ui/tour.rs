@@ -34,22 +34,40 @@ struct Step {
     art: fn(&Theme) -> Div,
 }
 
-const STEPS: [Step; 1] = [Step {
-    name: "Editor",
-    title: "Sonido y video a la par",
-    body: "Corregimos un fallo que podía cortar el sonido del Editor y dejarlo atrasado respecto de la imagen, sobre todo al avanzar por la línea de tiempo.",
-    action: "Ir a la Biblioteca",
-    go: Go::To(Tab::Library),
-    art: |th| {
-        rows(
-            th,
-            &[
-                ("clock", "Línea de tiempo", "Avanza el clip", false),
-                ("sound", "Sonido", "Junto a la imagen", true),
-            ],
-        )
+const STEPS: [Step; 2] = [
+    Step {
+        name: "Editor",
+        title: "Sonido y video a la par",
+        body: "Corregimos un fallo que podía cortar el sonido del Editor y dejarlo atrasado respecto de la imagen, sobre todo al avanzar por la línea de tiempo.",
+        action: "Ir a la Biblioteca",
+        go: Go::To(Tab::Library),
+        art: |th| {
+            rows(
+                th,
+                &[
+                    ("clock", "Línea de tiempo", "Avanza el clip", false),
+                    ("sound", "Sonido", "Junto a la imagen", true),
+                ],
+            )
+        },
     },
-}];
+    Step {
+        name: "Discord",
+        title: "Copiar un tramo para Discord",
+        body: "En Recorte rápido, elige una parte del clip y cópiala lista para pegar en Discord, sin guardar un clip nuevo en la Biblioteca.",
+        action: "Ir a la Biblioteca",
+        go: Go::To(Tab::Library),
+        art: |th| {
+            rows(
+                th,
+                &[
+                    ("scissors", "Recorte rápido", "Elige el tramo", false),
+                    ("discord", "Copiar para Discord", "Pega con Ctrl V", true),
+                ],
+            )
+        },
+    },
+];
 
 fn label(text: &'static str, color: Hsla) -> Div {
     widgets::mono_text(text, 12., color).font_weight(FontWeight::MEDIUM)

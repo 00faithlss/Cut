@@ -3,6 +3,7 @@
 ## 1.0.1
 
 - **Sonido y video a la par.** Corregimos un fallo que podía cortar el sonido del Editor y dejarlo atrasado respecto de la imagen, sobre todo al avanzar por la línea de tiempo.
+- **Copiar un tramo para Discord.** En Recorte rápido, elige una parte del clip y cópiala lista para pegar en Discord, sin guardar un clip nuevo en la Biblioteca.
 
 ## 1.0.0
 
