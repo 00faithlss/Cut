@@ -4,7 +4,7 @@
 
 - **20 MB con mucha más calidad.** «Copiar para Discord» y la opción Liviano del Editor aprovechan mejor el espacio: un clip de 30 segundos suele conservar 1080p y 60 FPS. La copia tarda un poco más en prepararse.
 - **Ediciones que no se pierden.** El Editor guarda tu trabajo mientras editas. Al volver a abrir el clip, sigues donde lo dejaste.
-- **Teclado y mouse en tus clips.** Muestra las teclas y los clics de la partida en el video, y se ven en cualquier programa. Actívalo en Ajustes › Grabación, donde también eliges su forma, tamaño y lugar, o que se vean solo en Cut para poder quitarlos después.
+- **Teclado y mouse en tus clips.** Muestra las teclas y los clics de la partida en el video, y se ven en cualquier programa. Actívalo en Ajustes › Grabación, donde eliges su forma, tamaño y lugar con una vista previa, o que se vean solo en Cut para poder quitarlos después.
 - **Mover y duplicar fragmentos.** Cambia el orden de los fragmentos con Ctrl y las flechas, o repite uno con Ctrl+D. El audio, los textos y los zooms se mueven con ellos.
 - **Congelar la imagen.** Detén el video en el mejor momento con la tecla H y elige cuánto dura la pausa.
 - **Color del video.** Ajusta la luz, el contraste y el color, o empieza con los estilos Vivo, Cine y B/N.

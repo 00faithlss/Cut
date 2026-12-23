@@ -31,7 +31,7 @@ const ITEMS: [(&str, &str, &str); 12] = [
     (
         "keyboard",
         "Teclado y mouse en tus clips",
-        "Muestra las teclas y los clics de la partida en el video, y se ven en cualquier programa. Actívalo en Ajustes › Grabación, donde también eliges su forma, tamaño y lugar, o que se vean solo en Cut para poder quitarlos después.",
+        "Muestra las teclas y los clics de la partida en el video, y se ven en cualquier programa. Actívalo en Ajustes › Grabación, donde eliges su forma, tamaño y lugar con una vista previa, o que se vean solo en Cut para poder quitarlos después.",
     ),
     (
         "swap",

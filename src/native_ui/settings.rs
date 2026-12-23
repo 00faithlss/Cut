@@ -865,9 +865,11 @@ impl Studio {
                 );
             }
         }
-        list.when(!apart, |d| {
-            d.child(line("Posición", keys_spots(th, look.spot, cx)))
-        })
+        if apart {
+            return list;
+        }
+        list.child(line("Posición", keys_spots(th, look.spot, cx)))
+            .child(line("Vista previa", self.keys_preview(th, cx)))
     }
 
     fn recording_card(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {

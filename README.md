@@ -107,7 +107,7 @@ La Biblioteca se abre en su propia ventana, desde la barra lateral o desde la ba
 
 Activa **Ajustes → Grabación → Mostrar teclado y mouse** y tus próximos clips mostrarán las teclas y los clics de la partida.
 
-- **En todas partes.** Es la opción inicial: las teclas quedan en el video y se ven en cualquier programa. Elige antes la forma, el tamaño y la posición (arriba o abajo, a la izquierda, al centro o a la derecha), porque después no se pueden mover ni quitar.
+- **En todas partes.** Es la opción inicial: las teclas quedan en el video y se ven en cualquier programa. Elige antes la forma, el tamaño y la posición (arriba o abajo, a la izquierda, al centro o a la derecha) con la **Vista previa**, porque después no se pueden mover ni quitar.
 - **Solo en Cut.** Las pulsaciones se guardan aparte dentro del MP4. Se ven en la Biblioteca, en el Editor, en lo que exportas y en **Copiar para Discord**, y en el Editor puedes moverlas o quitarlas. Si abres el MP4 original en otro programa no aparecen.
 - **Clips anteriores.** El cambio se aplica a lo que grabes desde entonces. Para que un clip guardado con **Solo en Cut** las muestre en todas partes, expórtalo desde el Editor.
 - **Qué se registra.** Solo con el juego delante, y solo Esc, 1 a 5, Tab, Bloq Mayús, Shift, Ctrl, Alt, espacio, las letras Q W E R T A S D F G Z X C V B y los botones del mouse. Lo que escribas con esas teclas en el chat del juego también se vería. Está apagado hasta que lo actives.

@@ -7,6 +7,7 @@ pub(crate) mod editor;
 mod finder;
 pub(crate) mod fonts;
 mod gallery;
+mod keys_preview;
 mod overlays;
 mod photo;
 pub(crate) mod preferences;
@@ -190,6 +191,8 @@ struct Studio {
     wide: bool,
     /// Secciones y buscador de Ajustes.
     finder: finder::Finder,
+    /// Los dibujos de la vista previa del teclado.
+    boards: keys_preview::Boards,
     /// Presentación de lo nuevo, en la función que muestra.
     tour: Option<tour::Tour>,
     news: bool,
@@ -1621,6 +1624,7 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                             tab_gen: 0,
                             wide: false,
                             finder,
+                            boards: Default::default(),
                             tour: updated.then(tour::Tour::default),
                             news: false,
                             news_closing: false,

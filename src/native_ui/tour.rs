@@ -69,7 +69,7 @@ const STEPS: [Step; 8] = [
     Step {
         name: "Teclado y mouse",
         title: "Que se vea cómo lo hiciste",
-        body: "Muestra las teclas y los clics de la partida en el video, y se ven en cualquier programa. Actívalo en Ajustes › Grabación, donde también eliges su forma, tamaño y lugar, o que se vean solo en Cut para poder quitarlos después.",
+        body: "Muestra las teclas y los clics de la partida en el video, y se ven en cualquier programa. Actívalo en Ajustes › Grabación, donde eliges su forma, tamaño y lugar con una vista previa, o que se vean solo en Cut para poder quitarlos después.",
         action: "Ir a Ajustes",
         go: Go::Show("set-keys"),
         art: |th| {

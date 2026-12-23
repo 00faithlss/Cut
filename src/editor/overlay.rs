@@ -118,6 +118,11 @@ impl Overlay {
         }
     }
 
+    /// Un ejemplo con algunas teclas pulsadas: correr hacia adelante y disparar.
+    pub fn sample(&self, canvas: (u32, u32)) -> Board {
+        self.board(bit(0x10) | bit(b'W') | LEFT, canvas)
+    }
+
     /// Esquina superior izquierda de un dibujo, en píxeles.
     pub fn corner(&self, canvas: (u32, u32), drawn: (u32, u32)) -> (f64, f64) {
         let spot = self.spot.min(SPOTS.len() - 1);
