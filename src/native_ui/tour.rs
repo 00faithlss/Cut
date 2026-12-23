@@ -20,7 +20,8 @@ pub(super) struct Tour {
 #[derive(Clone, Copy)]
 enum Go {
     To(Tab),
-    /// A una opción de Ajustes, que queda señalada.
+    /// A una opción de Ajustes, que queda señalada. No todas las versiones tienen un paso así.
+    #[allow(dead_code)]
     Show(&'static str),
 }
 
@@ -33,139 +34,22 @@ struct Step {
     art: fn(&Theme) -> Div,
 }
 
-const STEPS: [Step; 8] = [
-    Step {
-        name: "Discord",
-        title: "Tu clip, nítido en 20 MB",
-        body: "«Copiar para Discord» y la opción Liviano del Editor aprovechan mejor el espacio: un clip de 30 segundos suele conservar 1080p y 60 FPS. La copia tarda un poco más en prepararse.",
-        action: "Ir a la Biblioteca",
-        go: Go::To(Tab::Library),
-        art: |th| {
-            rows(
-                th,
-                &[
-                    ("film", "Clip de 30 segundos", "1080p · 60 FPS", false),
-                    ("discord", "Copiar para Discord", "Hasta 20 MB", true),
-                ],
-            )
-        },
+const STEPS: [Step; 1] = [Step {
+    name: "Editor",
+    title: "Sonido y video a la par",
+    body: "Corregimos un fallo que podía cortar el sonido del Editor y dejarlo atrasado respecto de la imagen, sobre todo al avanzar por la línea de tiempo.",
+    action: "Ir a la Biblioteca",
+    go: Go::To(Tab::Library),
+    art: |th| {
+        rows(
+            th,
+            &[
+                ("clock", "Línea de tiempo", "Avanza el clip", false),
+                ("sound", "Sonido", "Junto a la imagen", true),
+            ],
+        )
     },
-    Step {
-        name: "Guardado",
-        title: "Edita sin miedo a perderlo",
-        body: "El Editor guarda tu trabajo mientras editas. Al volver a abrir el clip, sigues donde lo dejaste.",
-        action: "Ir a la Biblioteca",
-        go: Go::To(Tab::Library),
-        art: |th| {
-            rows(
-                th,
-                &[
-                    ("pencil", "Cierras el Editor", "Se guarda solo", false),
-                    ("save", "Vuelves a abrir el clip", "Sigues igual", true),
-                ],
-            )
-        },
-    },
-    Step {
-        name: "Teclado y mouse",
-        title: "Que se vea cómo lo hiciste",
-        body: "Muestra las teclas y los clics de la partida en el video, y se ven en cualquier programa. Actívalo en Ajustes › Grabación, donde eliges su forma, tamaño y lugar con una vista previa, o que se vean solo en Cut para poder quitarlos después.",
-        action: "Ir a Ajustes",
-        go: Go::Show("set-keys"),
-        art: |th| {
-            rows(
-                th,
-                &[
-                    ("keyboard", "Mostrar teclado y mouse", "Activado", true),
-                    ("play", "Dónde se ven", "En todas partes", true),
-                ],
-            )
-        },
-    },
-    Step {
-        name: "Fragmentos",
-        title: "Ordena, repite y congela",
-        body: "Cambia el orden de los fragmentos con Ctrl y las flechas, o repite uno con Ctrl+D. El audio, los textos y los zooms se mueven con ellos. Con la tecla H detienes la imagen en el mejor momento.",
-        action: "Ir a la Biblioteca",
-        go: Go::To(Tab::Library),
-        art: |th| {
-            rows(
-                th,
-                &[
-                    ("swap", "Mover", "Ctrl ← →", false),
-                    ("copy", "Duplicar", "Ctrl D", false),
-                    ("freeze", "Congelar la imagen", "H", true),
-                ],
-            )
-        },
-    },
-    Step {
-        name: "Color y texto",
-        title: "Dale tu estilo",
-        body: "Ajusta la luz, el contraste y el color, o empieza con los estilos Vivo, Cine y B/N. Elige también si el texto aparece, sube o salta al entrar, y usa el nuevo tamaño XL.",
-        action: "Ir a la Biblioteca",
-        go: Go::To(Tab::Library),
-        art: |th| {
-            rows(
-                th,
-                &[
-                    ("sun", "Color del video", "Vivo, Cine o B/N", true),
-                    ("text", "Textos con entrada", "Hasta XL", true),
-                ],
-            )
-        },
-    },
-    Step {
-        name: "Ajustes",
-        title: "Encuentra cada cosa",
-        body: "Los ajustes se dividen en secciones y tienen un buscador: escribe lo que quieres cambiar y Cut te lleva a la opción. En Acerca de está también el nuevo tutorial, un recorrido corto que muestra cómo guardar un clip y dónde está cada cosa.",
-        action: "Ir a Ajustes",
-        go: Go::To(Tab::Settings),
-        art: |th| {
-            rows(
-                th,
-                &[
-                    ("search", "Buscar un ajuste", "Ctrl F", true),
-                    ("sliders", "Secciones", "Todo más cerca", false),
-                    ("play", "Tutorial", "Acerca de", false),
-                ],
-            )
-        },
-    },
-    Step {
-        name: "Ondas",
-        title: "Ves lo que suena",
-        body: "Las ondas de Captura y del Editor siguen el sonido real de tu clip, con sus golpes y sus pausas. Al abrir Cut, ves también el audio que ya estaba en el replay.",
-        action: "Ir a Captura",
-        go: Go::To(Tab::Capture),
-        art: |th| {
-            rows(
-                th,
-                &[
-                    ("wave", "Audio del replay", "Completo", true),
-                    ("mic", "Cada fuente", "En vivo", false),
-                ],
-            )
-        },
-    },
-    Step {
-        name: "Precisión",
-        title: "Cortes más fluidos y precisos",
-        body: "La vista previa pasa de un fragmento a otro sin la pausa que se notaba en los cortes. Acerca la línea de tiempo hasta 32×, usa las velocidades 0,75× y 4×, y oye al instante si mantienes el tono.",
-        action: "Ir a la Biblioteca",
-        go: Go::To(Tab::Library),
-        art: |th| {
-            rows(
-                th,
-                &[
-                    ("zoom_in", "Línea de tiempo", "Hasta 32×", true),
-                    ("clock", "Velocidad", "De 0,25× a 4×", false),
-                    ("sound", "Mantener el tono", "Al instante", false),
-                ],
-            )
-        },
-    },
-];
+}];
 
 fn label(text: &'static str, color: Hsla) -> Div {
     widgets::mono_text(text, 12., color).font_weight(FontWeight::MEDIUM)

@@ -17,73 +17,11 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.pages.dev/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
 pub(super) const REPORT_PAGE: &str = "https://cutreplay.pages.dev/reportar/";
 
-const ITEMS: [(&str, &str, &str); 13] = [
-    (
-        "discord",
-        "20 MB con mucha más calidad",
-        "«Copiar para Discord» y la opción Liviano del Editor aprovechan mejor el espacio: un clip de 30 segundos suele conservar 1080p y 60 FPS. La copia tarda un poco más en prepararse.",
-    ),
-    (
-        "save",
-        "Ediciones que no se pierden",
-        "El Editor guarda tu trabajo mientras editas. Al volver a abrir el clip, sigues donde lo dejaste.",
-    ),
-    (
-        "keyboard",
-        "Teclado y mouse en tus clips",
-        "Muestra las teclas y los clics de la partida en el video, y se ven en cualquier programa. Actívalo en Ajustes › Grabación, donde eliges su forma, tamaño y lugar con una vista previa, o que se vean solo en Cut para poder quitarlos después.",
-    ),
-    (
-        "swap",
-        "Mover y duplicar fragmentos",
-        "Cambia el orden de los fragmentos con Ctrl y las flechas, o repite uno con Ctrl+D. El audio, los textos y los zooms se mueven con ellos.",
-    ),
-    (
-        "freeze",
-        "Congelar la imagen",
-        "Detén el video en el mejor momento con la tecla H y elige cuánto dura la pausa.",
-    ),
-    (
-        "sun",
-        "Color del video",
-        "Ajusta la luz, el contraste y el color, o empieza con los estilos Vivo, Cine y B/N.",
-    ),
-    (
-        "text",
-        "Textos con entrada",
-        "Elige si el texto aparece, sube o salta al entrar, y usa el nuevo tamaño XL.",
-    ),
-    (
-        "play",
-        "Tutorial para empezar",
-        "La primera vez que abres Cut, un recorrido corto te muestra cómo guardar un clip y dónde está cada cosa. Puedes verlo cuando quieras en Ajustes › Acerca de.",
-    ),
-    (
-        "sliders",
-        "Ajustes más a mano",
-        "Los ajustes se dividen en secciones y tienen un buscador: escribe lo que quieres cambiar y Cut te lleva a la opción.",
-    ),
-    (
-        "wave",
-        "Ondas fieles al sonido",
-        "Las ondas de Captura y del Editor siguen el sonido real de tu clip, con sus golpes y sus pausas. Al abrir Cut, ves también el audio que ya estaba en el replay.",
-    ),
-    (
-        "scissors",
-        "Cortes más fluidos",
-        "La vista previa del Editor pasa de un fragmento a otro sin la pausa que se notaba en los cortes.",
-    ),
-    (
-        "clock",
-        "Más velocidades y más detalle",
-        "Reproduce un fragmento a 0,75× o 4×, y acerca la línea de tiempo hasta 32× para cortar con precisión.",
-    ),
-    (
-        "sound",
-        "Tono al instante",
-        "Al cambiar la opción de mantener el tono, el cambio se oye sin pausar el video.",
-    ),
-];
+const ITEMS: [(&str, &str, &str); 1] = [(
+    "sound",
+    "Sonido y video a la par",
+    "Corregimos un fallo que podía cortar el sonido del Editor y dejarlo atrasado respecto de la imagen, sobre todo al avanzar por la línea de tiempo.",
+)];
 
 impl Studio {
     /// Decorative band: 3 × 32 tiles that echo the shark mosaic.

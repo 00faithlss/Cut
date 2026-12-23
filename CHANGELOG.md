@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1
+
+- **Sonido y video a la par.** Corregimos un fallo que podía cortar el sonido del Editor y dejarlo atrasado respecto de la imagen, sobre todo al avanzar por la línea de tiempo.
+
 ## 1.0.0
 
 - **20 MB con mucha más calidad.** «Copiar para Discord» y la opción Liviano del Editor aprovechan mejor el espacio: un clip de 30 segundos suele conservar 1080p y 60 FPS. La copia tarda un poco más en prepararse.
