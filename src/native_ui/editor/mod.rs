@@ -406,6 +406,8 @@ pub(super) struct Editor {
     last_zoom: f64,
     last_time: f64,
     last_tick: Instant,
+    /// Dónde quedó el cabezal en el último refresco.
+    left_at: f64,
 }
 
 fn images(image: crate::editor::player::Image) -> Option<Arc<RenderImage>> {
@@ -525,6 +527,7 @@ impl Editor {
             last_zoom: 1.,
             last_time: 0.,
             last_tick: Instant::now(),
+            left_at: 0.,
         }
     }
 
@@ -707,14 +710,24 @@ impl Editor {
             }
         }
         if self.playing && self.open.is_some() {
+            if self.t() != self.left_at {
+                // Una edición movió el cabezal: el sonido empieza de nuevo ahí.
+                self.silence();
+            }
             if !self.behind() {
-                self.advance(dt * self.speed);
+                // El sonido marca el paso: si la ventana se demoró, la imagen lo alcanza.
+                let by = match &self.plan {
+                    Some(plan) => (plan.now() - self.t()).max(0.),
+                    None => dt * self.speed,
+                };
+                self.advance(by);
             }
             redraw = true;
         }
         redraw |= self.stretch(dt);
         self.request_picture();
         self.sync_sound();
+        self.left_at = self.t();
         if redraw {
             cx.notify();
         }

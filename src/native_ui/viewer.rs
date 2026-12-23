@@ -114,6 +114,8 @@ pub(super) struct Viewer {
     error: Option<String>,
     scale: f32,
     last: Instant,
+    /// Dónde quedó la reproducción en el último refresco.
+    left_at: f64,
     today: Local,
 }
 
@@ -231,6 +233,7 @@ impl Viewer {
             error: None,
             scale: window.scale_factor(),
             last: Instant::now(),
+            left_at: 0.,
             today: Local::now(),
             entry,
             source,
@@ -308,8 +311,16 @@ impl Viewer {
             redraw = true;
             self.receive(event, cx);
         }
+        if self.t != self.left_at && self.plan.take().is_some() {
+            // Se saltó a otra parte: el sonido empieza de nuevo ahí.
+            self.sound.play(None);
+        }
         if self.playing && !self.behind() {
-            let mut t = self.t + dt;
+            // El sonido marca el paso: si la ventana se demoró, la imagen lo alcanza.
+            let mut t = match &self.plan {
+                Some(plan) => plan.now().max(self.t),
+                None => self.t + dt,
+            };
             if self.trimming {
                 if t >= self.b || t < self.a {
                     t = self.a;
@@ -339,6 +350,7 @@ impl Viewer {
             self.thumbs.want(shots);
         }
         self.sync_sound();
+        self.left_at = self.t;
         if redraw {
             cx.notify();
         }
