@@ -9,6 +9,7 @@
 - **Congelar la imagen.** Detén el video en el mejor momento con la tecla H y elige cuánto dura la pausa.
 - **Color del video.** Ajusta la luz, el contraste y el color, o empieza con los estilos Vivo, Cine y B/N.
 - **Textos con entrada.** Elige si el texto aparece, sube o salta al entrar, y usa el nuevo tamaño XL.
+- **Tutorial para empezar.** La primera vez que abres Cut, un recorrido corto te muestra cómo guardar un clip y dónde está cada cosa. Puedes verlo cuando quieras en Ajustes › Acerca de.
 - **Ajustes más a mano.** Los ajustes se dividen en secciones y tienen un buscador: escribe lo que quieres cambiar y Cut te lleva a la opción.
 - **Ondas fieles al sonido.** Las ondas de Captura y del Editor siguen el sonido real de tu clip, con sus golpes y sus pausas. Al abrir Cut, ves también el audio que ya estaba en el replay.
 - **Cortes más fluidos.** La vista previa del Editor pasa de un fragmento a otro sin la pausa que se notaba en los cortes.

@@ -50,7 +50,7 @@ use Place::{Clips, In};
 use Section::{About, General, Mic, Recording, Shortcuts, Space};
 
 /// Cada opción: su identificador, dónde está, su nombre y otras formas de buscarla.
-const OPTIONS: [(&str, Place, &str, &str); 38] = [
+const OPTIONS: [(&str, Place, &str, &str); 39] = [
     (
         "cap-save",
         In(Shortcuts),
@@ -201,6 +201,12 @@ const OPTIONS: [(&str, Place, &str, &str); 38] = [
         In(About),
         "Novedades",
         "cambios version presentacion",
+    ),
+    (
+        "open-tutorial",
+        In(About),
+        "Tutorial",
+        "ayuda recorrido guia primeros pasos bienvenida aprender",
     ),
     (
         "open-logs",

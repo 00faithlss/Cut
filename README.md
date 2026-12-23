@@ -17,10 +17,10 @@
 ## Primeros pasos
 
 1. Descarga y ejecuta `Cut-<versión>-Setup-x64.exe`. No hace falta instalar nada más: ni WebView2 ni el Visual C++ Redistributable.
-2. Abre Cut. Empieza a capturar la pantalla principal desde el primer momento.
+2. Abre Cut. Empieza a capturar la pantalla principal desde el primer momento, y la primera vez un tutorial corto te muestra lo principal.
 3. Pulsa **F9** o **Guardar clip**. Un tono breve confirma que el clip quedó guardado en `Videos\Cut`.
 
-Para cambiar la fuente, la calidad o la duración, entra en **Clips**. Para cambiar dónde se guardan los clips o los pantallazos, usa **Clips → Carpeta de clips** y **Clips → Carpeta de pantallazos**.
+Para cambiar la fuente, la calidad o la duración, entra en **Clips**. Para cambiar dónde se guardan los clips o los pantallazos, usa **Clips → Carpeta de clips** y **Clips → Carpeta de pantallazos**. Para repetir el tutorial, entra en **Ajustes → Acerca de → Tutorial**.
 
 ## Atajos
 

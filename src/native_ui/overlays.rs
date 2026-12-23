@@ -17,7 +17,7 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.pages.dev/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
 pub(super) const REPORT_PAGE: &str = "https://cutreplay.pages.dev/reportar/";
 
-const ITEMS: [(&str, &str, &str); 12] = [
+const ITEMS: [(&str, &str, &str); 13] = [
     (
         "discord",
         "20 MB con mucha más calidad",
@@ -52,6 +52,11 @@ const ITEMS: [(&str, &str, &str); 12] = [
         "text",
         "Textos con entrada",
         "Elige si el texto aparece, sube o salta al entrar, y usa el nuevo tamaño XL.",
+    ),
+    (
+        "play",
+        "Tutorial para empezar",
+        "La primera vez que abres Cut, un recorrido corto te muestra cómo guardar un clip y dónde está cada cosa. Puedes verlo cuando quieras en Ajustes › Acerca de.",
     ),
     (
         "sliders",

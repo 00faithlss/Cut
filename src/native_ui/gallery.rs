@@ -1286,6 +1286,9 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.welcome_key(event, cx) {
+            return;
+        }
         if self.tab == Tab::Settings {
             self.settings_key(event, window, cx);
             return;

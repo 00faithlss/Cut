@@ -12,6 +12,8 @@ pub struct Preferences {
     /// Sharks paused (the "Tiburones animados" switch is the inverse).
     pub paused: bool,
     pub seen_version: String,
+    /// El tutorial del primer inicio sigue pendiente.
+    pub tutorial: bool,
     /// Short tone when a clip is saved. Nothing is ever shown on screen.
     pub sound: bool,
     /// Close button minimizes to the taskbar instead of hiding to the tray.
@@ -61,6 +63,7 @@ impl Default for Preferences {
             system: false,
             paused: false,
             seen_version: String::new(),
+            tutorial: false,
             sound: true,
             minimize_on_close: false,
             auto_update: true,

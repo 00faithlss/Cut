@@ -117,8 +117,8 @@ const STEPS: [Step; 8] = [
     },
     Step {
         name: "Ajustes",
-        title: "Encuentra cada ajuste",
-        body: "Los ajustes se dividen en secciones y tienen un buscador: escribe lo que quieres cambiar y Cut te lleva a la opción.",
+        title: "Encuentra cada cosa",
+        body: "Los ajustes se dividen en secciones y tienen un buscador: escribe lo que quieres cambiar y Cut te lleva a la opción. En Acerca de está también el nuevo tutorial, un recorrido corto que muestra cómo guardar un clip y dónde está cada cosa.",
         action: "Ir a Ajustes",
         go: Go::To(Tab::Settings),
         art: |th| {
@@ -127,6 +127,7 @@ const STEPS: [Step; 8] = [
                 &[
                     ("search", "Buscar un ajuste", "Ctrl F", true),
                     ("sliders", "Secciones", "Todo más cerca", false),
+                    ("play", "Tutorial", "Acerca de", false),
                 ],
             )
         },

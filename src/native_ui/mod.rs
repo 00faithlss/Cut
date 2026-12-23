@@ -21,6 +21,7 @@ mod theme;
 mod tour;
 pub(crate) mod tray;
 mod viewer;
+mod welcome;
 mod widgets;
 
 use crate::{audio, controller::Command as C, hotkey::Binding, link::Page};
@@ -195,6 +196,9 @@ struct Studio {
     boards: keys_preview::Boards,
     /// Presentación de lo nuevo, en la función que muestra.
     tour: Option<tour::Tour>,
+    /// Tutorial del primer inicio y dónde está cada parte que señala.
+    welcome: Option<welcome::Welcome>,
+    spots: welcome::Spots,
     news: bool,
     news_closing: bool,
     news_gen: usize,
@@ -727,6 +731,10 @@ impl Studio {
         (self.tab == Tab::Capture || library_empty)
             && !self.news
             && self.tour.is_none()
+            && self
+                .welcome
+                .as_ref()
+                .is_none_or(welcome::Welcome::shows_tape)
             && self.conflict.is_none()
     }
 
@@ -1249,6 +1257,7 @@ impl Render for Studio {
         let rail = (!self.library).then(|| self.rail(&th, cx));
         let news = self.news.then(|| self.news_sheet(&th, cx));
         let tour = self.tour_dialog(&th, cx);
+        let welcome = self.welcome_layer(&th, cx);
         let share = self.share_card(&th, cx);
         let conflict = self.conflict.map(|c| self.conflict_modal(&th, c, cx));
         let select = self.select_overlay(&th, window, cx);
@@ -1281,6 +1290,8 @@ impl Render for Studio {
                     s.close_news(cx);
                 } else if s.tour.is_some() {
                     s.close_tour(cx);
+                } else if s.welcome.is_some() {
+                    s.close_welcome(cx);
                 } else if s.menu {
                     s.menu = false;
                 } else if s.tab == Tab::Settings {
@@ -1336,6 +1347,7 @@ impl Render for Studio {
             .children(select)
             .children(news)
             .children(tour)
+            .children(welcome)
             .children(conflict)
     }
 }
@@ -1409,16 +1421,19 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                         let mut prefs = preferences::Preferences::load();
                         let light = prefs.is_light();
                         // Una actualización mantiene las novedades pendientes hasta cerrarlas.
-                        // En una instalación nueva no se interrumpe el primer inicio.
+                        // Una instalación nueva empieza con el tutorial.
                         let current = env!("CARGO_PKG_VERSION");
                         let news_from = prefs.seen_version.clone();
                         // Las novedades se presentan en la ventana principal.
                         let updated = !library && prefs.needs_news(returning, current);
                         if !library && !updated && prefs.seen_version != current {
+                            // Queda pendiente hasta terminarlo o saltarlo.
+                            prefs.tutorial = prefs.seen_version.is_empty();
                             prefs.seen_version = current.into();
                             let _ = prefs.save(false);
                         }
                         let paused = prefs.paused;
+                        let tutorial = !library && !updated && prefs.tutorial;
                         let gallery = gallery::Gallery::new(light, cx);
                         let finder = finder::Finder::new(light, cx);
                         let sea = cx.new(|_| sea::SeaView::new(paused, light));
@@ -1626,6 +1641,8 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                             finder,
                             boards: Default::default(),
                             tour: updated.then(tour::Tour::default),
+                            welcome: tutorial.then(welcome::Welcome::new),
+                            spots: Default::default(),
                             news: false,
                             news_closing: false,
                             news_gen: 0,

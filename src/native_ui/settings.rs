@@ -1167,6 +1167,10 @@ impl Studio {
                     .on_click(cx.listener(|this, _, _, cx| this.open_tour(cx))),
             )
             .child(
+                link("open-tutorial", "play", "Tutorial")
+                    .on_click(cx.listener(|this, _, _, cx| this.open_welcome(cx))),
+            )
+            .child(
                 link("open-logs", "folder", "Registros")
                     .on_click(cx.listener(|this, _, _, _| this.controller.send(C::Logs))),
             )

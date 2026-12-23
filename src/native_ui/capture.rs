@@ -3,6 +3,7 @@ use super::theme::px;
 use super::{
     Studio, Tab,
     theme::{self, Theme},
+    welcome::Spot,
     widgets::{
         self, Cap, ascii_row, card, cta, divider, ghost, h1, h2, icon, kbd, keycap, mono_text,
         switch,
@@ -313,6 +314,7 @@ impl Studio {
             .px(px(28.))
             .pt(px(26.))
             .pb(px(14.))
+            .children(self.spot(Spot::Mixer))
             .child(
                 div()
                     .flex()
@@ -588,6 +590,7 @@ impl Studio {
         let wide = self.wide;
         card(th)
             .p(px(24.))
+            .children(self.spot(Spot::Replay))
             .when(wide, |d| d.flex_1().min_h(px(0.)))
             .child({
                 // Room for the tape; `Shell` draws it here on its own layer. A changed
