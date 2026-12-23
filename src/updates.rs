@@ -62,16 +62,24 @@ fn newer_release(release: Release, installed: [u16; 3]) -> Option<Update> {
     }
     let published = release.tag_name.strip_prefix('v')?;
     let actual = version(published)?;
-    let expected = format!("Cut-{published}-Setup-x64.exe");
     if actual <= installed {
         return None;
     }
+    // Es el mismo instalador con otro nombre: GitHub cuenta aparte las descargas de cada
+    // archivo, así se distinguen las actualizaciones de las instalaciones nuevas.
+    ["Update", "Setup"].iter().find_map(|kind| {
+        let name = format!("Cut-{published}-{kind}-x64.exe");
+        installer(&release, published, &name)
+    })
+}
+
+fn installer(release: &Release, published: &str, name: &str) -> Option<Update> {
     let asset = release
         .assets
-        .into_iter()
-        .find(|asset| asset.name == expected && asset.state == "uploaded")?;
+        .iter()
+        .find(|asset| asset.name == name && asset.state == "uploaded")?;
     let url = format!(
-        "https://github.com/00faithlss/Cut/releases/download/{}/{expected}",
+        "https://github.com/00faithlss/Cut/releases/download/{}/{name}",
         release.tag_name
     );
     let digest = asset.digest.strip_prefix("sha256:")?;
@@ -303,6 +311,18 @@ mod tests {
         let mut redirected = make("v0.2.10", asset, false);
         redirected.assets[0].browser_download_url = "https://example.com/setup.exe".into();
         assert!(newer_release(redirected, installed).is_none());
+
+        // Con los dos archivos, la app baja el que cuenta las actualizaciones; si ese no
+        // sirve, el instalador de siempre.
+        let update = "Cut-0.2.10-Update-x64.exe";
+        let mut both = make("v0.2.10", asset, false);
+        both.assets.extend(make("v0.2.10", update, false).assets);
+        let chosen = |release| newer_release(release, installed).unwrap().url;
+        assert!(chosen(both).ends_with(update));
+        let mut broken = make("v0.2.10", asset, false);
+        broken.assets.extend(make("v0.2.10", update, false).assets);
+        broken.assets[1].digest.clear();
+        assert!(chosen(broken).ends_with(asset));
     }
 
     #[test]
