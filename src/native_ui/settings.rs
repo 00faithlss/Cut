@@ -4,10 +4,14 @@ use super::{
     Select, Shortcut, Slider, Studio,
     clips::{DURATION_LABELS, DURATIONS, set_duration},
     finder::{SECTIONS, Section},
+    preferences::Preferences,
     theme::{self, Theme},
     widgets::{Cap, card, ghost, h1, h2, icon, keycap, mark, switch},
 };
-use crate::controller::Command as C;
+use crate::{
+    controller::Command as C,
+    editor::overlay::{SPOTS, UNITS},
+};
 use gpui::{prelude::*, *};
 use std::time::Duration;
 
@@ -42,6 +46,59 @@ fn set_theme(s: &mut Studio, i: usize) {
     }
     s.light = s.prefs.is_light();
     s.persist();
+}
+
+/// Aplica un cambio de las teclas y se lo pasa a la grabación en curso.
+fn change_keys(s: &mut Studio, change: impl FnOnce(&mut Preferences)) {
+    change(&mut s.prefs);
+    s.persist();
+    s.controller.send(C::Keys(s.prefs.keys_mode()));
+}
+
+/// Las posiciones del teclado, colocadas como en la pantalla.
+fn keys_spots(th: &Theme, spot: usize, cx: &mut Context<Studio>) -> Div {
+    let row = |from: usize, cx: &mut Context<Studio>| {
+        let spots = SPOTS.iter().enumerate().skip(from).take(3);
+        let cells = spots.map(|(i, name)| {
+            let on = spot.min(SPOTS.len() - 1) == i;
+            let text = th.text;
+            div()
+                .id(("keys-spot", i))
+                .tab_stop(true)
+                .flex_1()
+                .min_w(px(0.))
+                .h(px(48.))
+                .px(px(12.))
+                .flex()
+                .map(|d| match i % 3 {
+                    0 => d.justify_start(),
+                    1 => d.justify_center(),
+                    _ => d.justify_end(),
+                })
+                .items_center()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(if on { th.accent } else { th.line })
+                .bg(th.field)
+                .text_size(px(12.))
+                .font_weight(if on {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if on { th.text } else { th.secondary })
+                .cursor_pointer()
+                .when(!on, |d| d.hover(move |s| s.text_color(text)))
+                .child(*name)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    change_keys(this, |prefs| prefs.keys_look.spot = i);
+                    cx.notify();
+                }))
+        });
+        div().flex().gap(px(6.)).children(cells.collect::<Vec<_>>())
+    };
+    let (top, bottom) = (row(0, cx), row(3, cx));
+    div().flex().flex_col().gap(px(6.)).child(top).child(bottom)
 }
 
 impl Studio {
@@ -733,9 +790,90 @@ impl Studio {
             })
     }
 
+    /// Dónde se ven las teclas y, si van en la imagen, cómo: después no se pueden mover.
+    fn keys_options(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
+        let (apart, look) = (self.prefs.keys_apart, self.prefs.keys_look);
+        type Row = (
+            &'static str,
+            &'static str,
+            Vec<&'static str>,
+            usize,
+            fn(&mut Studio, usize),
+        );
+        let mut rows: Vec<Row> = vec![(
+            "seg-keys-where",
+            "Dónde se ven",
+            vec!["En todas partes", "Solo en Cut"],
+            usize::from(apart),
+            |this, i| change_keys(this, |prefs| prefs.keys_apart = i == 1),
+        )];
+        if !apart {
+            rows.extend::<[Row; 2]>([
+                (
+                    "seg-keys-shape",
+                    "Teclas",
+                    vec!["Todas", "Solo moverse"],
+                    usize::from(look.compact),
+                    |this, i| change_keys(this, |prefs| prefs.keys_look.compact = i == 1),
+                ),
+                (
+                    "seg-keys-size",
+                    "Tamaño",
+                    UNITS.iter().map(|unit| unit.1).collect(),
+                    look.size.min(UNITS.len() - 1),
+                    |this, i| change_keys(this, |prefs| prefs.keys_look.size = i),
+                ),
+            ]);
+        }
+        let line = |label: &'static str, control: Div| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .child(
+                    div()
+                        .w(px(110.))
+                        .flex_none()
+                        .text_size(px(13.))
+                        .text_color(th.secondary)
+                        .child(label),
+                )
+                .child(div().flex_1().min_w(px(0.)).child(control))
+        };
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .py(px(16.))
+            .border_b_1()
+            .border_color(th.line);
+        for (at, (id, label, names, selected, apply)) in rows.into_iter().enumerate() {
+            let names = names.into_iter().map(String::from).collect();
+            let segments =
+                self.segmented(th, id, names, selected, false, 34., 13., false, apply, cx);
+            list = list.child(line(label, segments));
+            if at == 0 {
+                list = list.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(th.muted)
+                        .child(if apart {
+                            "Se ven en Cut y en lo que exportes, y en el Editor las puedes mover o quitar. En otros programas, el clip original no las muestra."
+                        } else {
+                            "Quedan en el video y se ven en cualquier programa. Después no se pueden quitar ni mover. Se aplica a lo que grabes desde ahora."
+                        }),
+                );
+            }
+        }
+        list.when(!apart, |d| {
+            d.child(line("Posición", keys_spots(th, look.spot, cx)))
+        })
+    }
+
     fn recording_card(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
         let cursor = self.state.profile.cursor;
         let sound = self.prefs.sound;
+        let keys_options = self.prefs.keys.then(|| self.keys_options(th, cx));
         card(th)
             .px(px(28.))
             .pt(px(28.))
@@ -746,17 +884,18 @@ impl Studio {
                     th,
                     "set-keys",
                     "Mostrar teclado y mouse",
-                    "Tus clips muestran las teclas y los clics de la partida, y en el Editor los puedes quitar. Solo se registran con el juego delante; lo que escribas en su chat también se vería.",
+                    "Tus clips muestran las teclas y los clics de la partida. Solo se registran con el juego delante; lo que escribas en su chat también se vería.",
                     self.prefs.keys,
                     false,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.prefs.keys = !this.prefs.keys;
                     this.persist();
-                    this.controller.send(C::Keys(this.prefs.keys));
+                    this.controller.send(C::Keys(this.prefs.keys_mode()));
                     cx.notify();
                 })),
             )
+            .children(keys_options)
             .child(
                 self.setting_row(
                     th,

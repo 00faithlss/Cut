@@ -415,6 +415,27 @@ impl Compositor {
         Ok(boxes)
     }
 
+    /// Una copia de `image` (BGRA) con las teclas y el mouse encima, para la captura.
+    pub fn over(
+        &mut self,
+        image: &ID3D11Texture2D,
+        size: (u32, u32),
+        keys: (Overlay, u32),
+    ) -> Result<ID3D11Texture2D> {
+        if self.target.as_ref().is_none_or(|t| t.size != size) {
+            self.target = Some(self.surface(size)?);
+        }
+        let copy = &self
+            .target
+            .as_ref()
+            .ok_or("Todavía no hay imagen.")?
+            .texture;
+        let copy = copy.clone();
+        unsafe { self.context.CopyResource(&copy, image) };
+        self.keys(keys, 0.)?;
+        Ok(copy)
+    }
+
     /// Dibuja las teclas y el mouse sobre la última imagen.
     pub fn keys(&mut self, (overlay, pressed): (Overlay, u32), black: f64) -> Result<()> {
         let size = self.target.as_ref().ok_or("Todavía no hay imagen.")?.size;

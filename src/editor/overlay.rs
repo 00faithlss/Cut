@@ -541,6 +541,22 @@ mod tests {
     }
 
     #[test]
+    fn cada_posicion_queda_donde_dice_su_nombre() {
+        let (canvas, drawn) = ((1920, 1080), (400, 200));
+        for (spot, name) in SPOTS.iter().enumerate() {
+            let overlay = Overlay {
+                spot,
+                ..Overlay::default()
+            };
+            let (left, top) = overlay.corner(canvas, drawn);
+            let (x, y) = (left + 200. - 960., top + 100. - 540.);
+            assert_eq!(name.starts_with("Arriba"), y < 0., "{name}");
+            assert_eq!(name.ends_with("izquierda"), x < 0., "{name}");
+            assert_eq!(name.ends_with("derecha"), x > 0., "{name}");
+        }
+    }
+
+    #[test]
     fn las_pulsaciones_siguen_los_cortes_y_la_velocidad() {
         let clip = Clip {
             presses: vec![(0., W), (3., 0), (5., LEFT), (6., 0)],

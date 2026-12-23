@@ -97,7 +97,7 @@ const OPTIONS: [(&str, Place, &str, &str); 38] = [
         "set-keys",
         In(Recording),
         "Mostrar teclado y mouse",
-        "overlay teclas clics raton pulsaciones",
+        "overlay teclas clics raton pulsaciones tamano posicion lugar esquina arriba abajo izquierda derecha quitar",
     ),
     (
         "set-sound",

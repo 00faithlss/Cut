@@ -1,13 +1,13 @@
 //! Las teclas y los botones del mouse que se pulsan al jugar, para mostrarlos sobre el clip.
 //!
-//! No se pegan a la imagen: van aparte, dentro del MP4, y se dibujan al ver o exportar el
-//! clip. Así se pueden quitar después. Solo se miran las teclas de [`WATCHED`] y solo con el
+//! Se dibujan en la imagen al capturar, para que se vean en cualquier programa, o van aparte
+//! dentro del MP4: entonces solo las muestra Cut y se pueden quitar después. Solo se miran las teclas de [`WATCHED`] y solo con el
 //! juego delante: lo que se escribe en otras aplicaciones nunca se registra.
 use std::{
     collections::VecDeque,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -26,6 +26,7 @@ use windows::Win32::{
 use crate::{
     audio::Clock,
     clip_folder::{self, Window},
+    editor::overlay::Overlay,
     replay::Result,
 };
 
@@ -61,10 +62,48 @@ pub fn at(presses: &[(f64, u32)], time: f64) -> u32 {
     next.checked_sub(1).map_or(0, |i| presses[i].1)
 }
 
-static ENABLED: AtomicBool = AtomicBool::new(false);
+/// Qué se hace con las teclas de la partida.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub enum Mode {
+    #[default]
+    Off,
+    /// Aparte de la imagen, dentro del archivo.
+    Apart,
+    /// En la imagen, con esta forma y en este lugar.
+    Painted(Overlay),
+}
 
-pub fn set_enabled(enabled: bool) {
-    ENABLED.store(enabled, Ordering::Relaxed);
+static MODE: Mutex<Mode> = Mutex::new(Mode::Off);
+
+pub fn set_mode(mode: Mode) {
+    *MODE.lock().unwrap() = mode;
+}
+
+/// Cómo se dibujan en la imagen, si se pidió así.
+pub fn painted() -> Option<Overlay> {
+    match *MODE.lock().unwrap() {
+        Mode::Painted(overlay) => Some(overlay),
+        _ => None,
+    }
+}
+
+/// Lo pulsado ahora, para dibujarlo en cada fotograma sin esperar al historial. Vacío si
+/// el juego no está delante.
+#[derive(Default)]
+pub struct Live(AtomicU64);
+
+impl Live {
+    const PLAYING: u64 = 1 << 32;
+
+    fn set(&self, pressed: Option<u32>) {
+        let state = pressed.map_or(0, |pressed| Self::PLAYING | u64::from(pressed));
+        self.0.store(state, Ordering::Relaxed);
+    }
+
+    pub fn get(&self) -> Option<u32> {
+        let state = self.0.load(Ordering::Relaxed);
+        (state & Self::PLAYING != 0).then_some(state as u32)
+    }
 }
 
 /// Cada cuánto se miran las teclas: más seguido que los fotogramas de un clip de 120 FPS.
@@ -178,6 +217,7 @@ pub fn watch(
     clock: Arc<Clock>,
     stop: Arc<AtomicBool>,
     retain: Duration,
+    live: Arc<Live>,
 ) -> Result<Shared> {
     let shared = Shared::default();
     let history = shared.clone();
@@ -186,16 +226,20 @@ pub fn watch(
         .spawn(move || {
             let mut front = Front::default();
             while !stop.load(Ordering::Relaxed) {
-                let enabled = ENABLED.load(Ordering::Relaxed);
-                let state = if enabled && front.playing(&target) {
-                    pressed()
-                } else {
-                    0
-                };
+                let mode = *MODE.lock().unwrap();
+                let state = (mode != Mode::Off && front.playing(&target)).then(pressed);
+                let painted = matches!(mode, Mode::Painted(_));
+                live.set(state.filter(|_| painted));
                 if let Ok(now) = clock.now() {
-                    history.lock().unwrap().push(now, state, retain);
+                    let mut history = history.lock().unwrap();
+                    if painted {
+                        // Ya están en la imagen: aparte se verían dos veces.
+                        history.0.clear();
+                    } else {
+                        history.push(now, state.unwrap_or(0), retain);
+                    }
                 }
-                thread::sleep(if enabled {
+                thread::sleep(if mode != Mode::Off {
                     EVERY
                 } else {
                     Duration::from_millis(250)
@@ -258,6 +302,18 @@ mod tests {
 
     fn ms(value: u64) -> Duration {
         Duration::from_millis(value)
+    }
+
+    #[test]
+    fn lo_pulsado_ahora_distingue_nada_pulsado_de_fuera_del_juego() {
+        let live = Live::default();
+        assert_eq!(live.get(), None);
+        live.set(Some(0));
+        assert_eq!(live.get(), Some(0));
+        live.set(Some(W | 1 << 31));
+        assert_eq!(live.get(), Some(W | 1 << 31));
+        live.set(None);
+        assert_eq!(live.get(), None);
     }
 
     #[test]

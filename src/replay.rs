@@ -15,7 +15,10 @@ use win_native_media::{CaptureTarget, VideoConfig, encoder::EncodedSample};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
-        Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12},
+        Graphics::{
+            Direct3D11::{ID3D11Device, ID3D11Texture2D},
+            Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12},
+        },
         System::SystemInformation::GetTickCount64,
         System::Threading::{
             CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, INFINITE,
@@ -31,6 +34,7 @@ use crate::{
     clip_name,
     codec::{Codec, Parameters},
     cursor::Cursor,
+    editor::{compose::Compositor, overlay::Overlay},
     gpu::Encoder,
     keys, mp4,
     scale::Scaler,
@@ -221,6 +225,7 @@ impl Replay {
             crate::compat::Capabilities::current()?.check_window_capture(profile.cursor)?;
         }
         let watched = profile.target()?;
+        let live = Arc::new(keys::Live::default());
         let window = match target {
             CaptureTarget::Window(handle) => Some(handle),
             CaptureTarget::Monitor(_) => None,
@@ -247,6 +252,7 @@ impl Replay {
             let include_cursor = profile.cursor;
             let disk = profile.on_disk();
             let codec = profile.codec;
+            let live = Arc::clone(&live);
             move || {
                 if let Err(error) = record(
                     RecordingRequest {
@@ -258,6 +264,7 @@ impl Replay {
                         codec,
                         force_software,
                         shots: shot_requests,
+                        keys: live,
                     },
                     &stop,
                     &data,
@@ -291,7 +298,8 @@ impl Replay {
         // Sin las teclas, el clip se graba igual.
         // El margen cubre el fotograma clave anterior al historial, donde empieza el clip.
         let kept = retain + Duration::from_secs(5);
-        let keys = keys::watch(watched, clock.clone(), stop.clone(), kept).unwrap_or_default();
+        let keys =
+            keys::watch(watched, clock.clone(), stop.clone(), kept, live).unwrap_or_default();
         let meters = Arc::new(audio::Meters {
             live: AtomicBool::new(false),
             tape: Mutex::new(Wave::replay(retain)),
@@ -591,6 +599,7 @@ struct RecordingRequest {
     codec: Codec,
     force_software: bool,
     shots: mpsc::Receiver<screenshot::Request>,
+    keys: Arc<keys::Live>,
 }
 
 fn record(
@@ -658,6 +667,7 @@ fn record_frames(
         codec,
         force_software,
         shots,
+        keys,
     } = request;
     // El hilo posee la sesión de captura, las texturas y el codificador.
     let _apartment = crate::com::Mta::enter()?;
@@ -686,7 +696,8 @@ fn record_frames(
         config.height,
         config.fps
     );
-    let (mut nv12, mut cursor) = scaling(&capture, source_size, include_cursor, target, &config)?;
+    let (mut nv12, mut layer) = scaling(&capture, source_size, include_cursor, target, &config)?;
+    let mut painter = Painter::new(capture.device(), &config);
     let timer = FrameTimer::new();
     ready
         .send((config, codec, software))
@@ -737,12 +748,13 @@ fn record_frames(
                 timer.wait(Duration::from_millis(1));
                 continue;
             };
+            painter.follow(&keys);
             if capture.generation() != generation {
                 // Windows reabrió la duplicación, quizá con otra resolución o giro: el
                 // codificador, el reloj y el historial siguen; el escalado se rehace.
                 generation = capture.generation();
                 let size = capture.size();
-                (nv12, cursor) = scaling(&capture, size, include_cursor, target, &config)
+                (nv12, layer) = scaling(&capture, size, include_cursor, target, &config)
                     .map_err(|error| format!("Captura: {error}"))?;
                 crate::log_info!(
                     "Captura: origen {}x{} → {}x{} tras reabrir la pantalla.",
@@ -754,30 +766,48 @@ fn record_frames(
                 source_size = size;
                 turns = capture.turns();
             }
-            let mut grab = || match &mut cursor {
-                Some((bgra, target, cursor)) => {
-                    // Conserva el cursor como capa independiente durante la captura del monitor.
-                    capture.with_frame(clock, Some(cursor), |frame, cursor| {
-                        screenshot::serve(&shots, frame, turns);
-                        if let Some(cursor) = cursor.filter(|cursor| cursor.needs_composition()) {
-                            bgra.stretch(frame, target, 0)?;
-                            nv12.stretch_texture(
-                                cursor.render(target),
-                                config.width,
-                                config.height,
-                                &input.texture,
-                                input.index,
-                            )?;
-                        } else {
-                            nv12.stretch(frame, &input.texture, input.index)?;
-                        }
-                        Ok(())
-                    })
+            if painter.overlay.is_some() && layer.is_none() {
+                match Layer::new(&capture, source_size, false, &config) {
+                    Ok(created) => layer = Some(created),
+                    Err(error) => painter.fail(&*error),
                 }
-                None => capture.with_frame(clock, None, |frame, _| {
+            }
+            let mut grab = || {
+                let (mut flat, cursor) = match &mut layer {
+                    Some(Layer {
+                        bgra,
+                        target,
+                        cursor,
+                        shown,
+                    }) => (Some((bgra, target, shown)), cursor.as_mut()),
+                    None => (None, None),
+                };
+                capture.with_frame(clock, cursor, |frame, cursor| {
                     screenshot::serve(&shots, frame, turns);
-                    Ok(nv12.stretch(frame, &input.texture, input.index)?)
-                }),
+                    // Conserva el cursor como capa independiente durante la captura del monitor.
+                    let cursor = cursor.filter(|cursor| cursor.needs_composition());
+                    if let Some((_, _, shown)) = &mut flat {
+                        **shown = None;
+                    }
+                    let Some((bgra, target, shown)) = flat
+                        .as_mut()
+                        .filter(|_| cursor.is_some() || painter.overlay.is_some())
+                    else {
+                        painter.drawn = None;
+                        return Ok(nv12.stretch(frame, &input.texture, input.index)?);
+                    };
+                    bgra.stretch(frame, target, 0)?;
+                    let image = cursor.map_or(&**target, |cursor| cursor.render(target));
+                    **shown = Some(image.clone());
+                    nv12.stretch_texture(
+                        &painter.paint(image),
+                        config.width,
+                        config.height,
+                        &input.texture,
+                        input.index,
+                    )?;
+                    Ok(())
+                })
             };
             let mut source = grab()?;
             // DXGI ya espera una presentación. La captura de ventana es inmediata.
@@ -794,7 +824,20 @@ fn record_frames(
             }
             if source || last_frame.is_some() {
                 if let Some(previous) = last_frame.as_ref().filter(|_| !source) {
-                    encoder.repeat(previous, &input);
+                    // Con la pantalla quieta también se pulsan teclas.
+                    let still = layer.as_ref().and_then(|layer| layer.shown.as_ref());
+                    if let Some(image) = still.filter(|_| painter.outdated()) {
+                        nv12.stretch_texture(
+                            &painter.paint(image),
+                            config.width,
+                            config.height,
+                            &input.texture,
+                            input.index,
+                        )?;
+                        last_frame = Some(input.clone());
+                    } else {
+                        encoder.repeat(previous, &input);
+                    }
                 }
                 let behind = now.saturating_sub(next);
                 if next.is_zero() {
@@ -846,21 +889,121 @@ fn record_frames(
     Ok(())
 }
 
-type CursorLayer = (
-    Scaler,
-    windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
-    Cursor,
-);
+/// La imagen en color, antes de pasar a NV12, para dibujarle encima.
+struct Layer {
+    bgra: Scaler,
+    target: ID3D11Texture2D,
+    cursor: Option<Cursor>,
+    /// La última imagen, todavía sin las teclas.
+    shown: Option<ID3D11Texture2D>,
+}
 
-/// Escalado a NV12 y, si se pide en una pantalla, la capa del cursor, para el tamaño
-/// de origen actual.
+impl Layer {
+    fn new(
+        capture: &Capture,
+        source_size: (u32, u32),
+        include_cursor: bool,
+        config: &VideoConfig,
+    ) -> Result<Self> {
+        let (width, height) = (config.width, config.height);
+        let bgra = Scaler::new(
+            capture.device(),
+            source_size,
+            width,
+            height,
+            config.fps,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+        )?;
+        let target = bgra.create_target()?;
+        let cursor = include_cursor
+            .then(|| Cursor::new(capture.device(), &target, width, height))
+            .transpose()?;
+        Ok(Self {
+            bgra,
+            target,
+            cursor,
+            shown: None,
+        })
+    }
+}
+
+/// Dibuja las teclas en los fotogramas. Si falla, el clip se graba igual, sin ellas.
+struct Painter {
+    device: ID3D11Device,
+    size: (u32, u32),
+    compositor: Option<Compositor>,
+    failed: bool,
+    /// Lo que hay que dibujar ahora y lo que lleva el último fotograma.
+    overlay: Option<(Overlay, u32)>,
+    drawn: Option<(Overlay, u32)>,
+}
+
+impl Painter {
+    fn new(device: &ID3D11Device, config: &VideoConfig) -> Self {
+        let mut painter = Self {
+            device: device.clone(),
+            size: (config.width, config.height),
+            compositor: None,
+            failed: false,
+            overlay: None,
+            drawn: None,
+        };
+        if keys::painted().is_some() {
+            painter.prepare();
+        }
+        painter
+    }
+
+    fn prepare(&mut self) {
+        if self.compositor.is_none() && !self.failed {
+            match Compositor::new(&self.device) {
+                Ok(compositor) => self.compositor = Some(compositor),
+                Err(error) => self.fail(&*error),
+            }
+        }
+    }
+
+    fn fail(&mut self, error: &dyn std::error::Error) {
+        crate::log_warn!("No se pudieron dibujar las teclas en el video: {error}");
+        self.failed = true;
+        self.overlay = None;
+    }
+
+    fn follow(&mut self, live: &keys::Live) {
+        self.overlay = live
+            .get()
+            .filter(|_| !self.failed)
+            .and_then(|pressed| Some((keys::painted()?, pressed)));
+    }
+
+    fn outdated(&self) -> bool {
+        self.overlay != self.drawn
+    }
+
+    fn paint(&mut self, image: &ID3D11Texture2D) -> ID3D11Texture2D {
+        if self.overlay.is_some() {
+            self.prepare();
+        }
+        self.drawn = self.overlay;
+        if let (Some(keys), Some(compositor)) = (self.overlay, &mut self.compositor) {
+            match compositor.over(image, self.size, keys) {
+                Ok(painted) => return painted,
+                Err(error) => self.fail(&*error),
+            }
+        }
+        image.clone()
+    }
+}
+
+/// Escalado a NV12 y, si se pide el cursor en una pantalla, la capa donde se dibuja, para
+/// el tamaño de origen actual.
 fn scaling(
     capture: &Capture,
     source_size: (u32, u32),
     include_cursor: bool,
     target: CaptureTarget,
     config: &VideoConfig,
-) -> Result<(Scaler, Option<CursorLayer>)> {
+) -> Result<(Scaler, Option<Layer>)> {
     let nv12 = Scaler::new(
         capture.device(),
         source_size,
@@ -869,22 +1012,10 @@ fn scaling(
         config.fps,
         DXGI_FORMAT_NV12,
     )?;
-    let cursor = if include_cursor && matches!(target, CaptureTarget::Monitor(_)) {
-        let bgra = Scaler::new(
-            capture.device(),
-            source_size,
-            config.width,
-            config.height,
-            config.fps,
-            DXGI_FORMAT_B8G8R8A8_UNORM,
-        )?;
-        let target = bgra.create_target()?;
-        let cursor = Cursor::new(capture.device(), &target, config.width, config.height)?;
-        Some((bgra, target, cursor))
-    } else {
-        None
-    };
-    Ok((nv12, cursor))
+    let layer = (include_cursor && matches!(target, CaptureTarget::Monitor(_)))
+        .then(|| Layer::new(capture, source_size, true, config))
+        .transpose()?;
+    Ok((nv12, layer))
 }
 
 /// Cuenta lo que realmente entra al replay para el registro de diagnóstico: un clip
