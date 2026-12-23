@@ -90,6 +90,7 @@ impl Editor {
         };
         view.ground = 5. / 255.;
         view.black = open.doc.edit.black_at(t);
+        view.tone = open.doc.edit.tone;
         Some((view, size))
     }
 
@@ -148,6 +149,7 @@ impl Editor {
             .when_some(self.crop_frame(open, medium, fw, aspect, cx), |d, crop| {
                 d.child(crop)
             })
+            .children(self.keys_box(open, t, (w, h), cx))
             .children(self.text_boxes(open, t, fw, fw / aspect, cx))
             .children(self.zoom_frame(open, fw, fw / aspect, cx))
             .child(self.labels(open, t))
@@ -208,9 +210,13 @@ impl Editor {
     }
 
     fn speed_badge(&self, open: &Open, t: f64) -> Option<Div> {
-        let speed = open.doc.edit.video[open.video_at(t)?].speed;
+        let seg = open.doc.edit.video[open.video_at(t)?];
         let color = hex(0xF2F2EF);
-        (speed != 1. && !self.fullscreen).then(|| {
+        let (name, text) = match seg.hold {
+            Some(_) => ("freeze", "Congelado".into()),
+            None => ("clock", model::speed_label(seg.speed)),
+        };
+        ((seg.hold.is_some() || seg.speed != 1.) && !self.fullscreen).then(|| {
             div()
                 .absolute()
                 .top(px(12.))
@@ -224,10 +230,8 @@ impl Editor {
                 .bg(hexa(0x080808, 0.74))
                 .border_1()
                 .border_color(hexa(0xFAFAF7, 0.12))
-                .child(icon("clock", 13., color))
-                .child(
-                    mono(model::speed_label(speed), 11., color).font_weight(FontWeight::SEMIBOLD),
-                )
+                .child(icon(name, 13., color))
+                .child(mono(text, 11., color).font_weight(FontWeight::SEMIBOLD))
         })
     }
 
@@ -249,6 +253,37 @@ impl Editor {
             });
         }
         cx.notify();
+    }
+
+    /// El teclado viene dibujado en la imagen: un clic encima abre sus ajustes.
+    fn keys_box(
+        &self,
+        open: &Open,
+        t: f64,
+        canvas: (u32, u32),
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        if self.fullscreen || self.adjusting(open) || open.video_at(t).is_none() {
+            return None;
+        }
+        let keys = open.doc.edit.keys;
+        keys.at(open.medium(t), 0.)?;
+        let (x, y, w, h) = keys.area(canvas);
+        Some(
+            div()
+                .id("ed-keys-box")
+                .absolute()
+                .left(relative(x as f32))
+                .top(relative(y as f32))
+                .w(relative(w as f32))
+                .h(relative(h as f32))
+                .cursor_pointer()
+                .tooltip(hint(&self.th, "Ajustar o quitar el teclado y el mouse"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.select(Sel::None, cx);
+                })),
+        )
     }
 
     /// Los textos ya vienen dibujados en la imagen: esto es lo que permite tomarlos.
@@ -425,7 +460,7 @@ impl Editor {
             .when(hole, |d| {
                 d.child(chip().child("Hueco: aquí el video exportado se ve en negro"))
             })
-            .when(self.frame_saved.is_some(), |d| {
+            .when_some(self.notice, |d, (text, _)| {
                 d.child(
                     chip()
                         .flex()
@@ -434,7 +469,7 @@ impl Editor {
                         .bg(hex(0xF2F2EE))
                         .text_color(th.on_accent)
                         .child(icon("check", 13., hex(0x0A0A0B)))
-                        .child("Fotograma guardado como PNG"),
+                        .child(text),
                 )
             })
             .when_some(self.solo, |d, i| {

@@ -28,9 +28,11 @@ use super::{
 use crate::{
     editor::{
         clip::{self, Clip, Kind},
+        draft::{self, Draft},
         export, items,
         job::{self, Event},
         model::{self, Doc, Edit, Framing, Lane, Preset, Sel, Settings, Side},
+        overlay::Show,
         player::{Play, Screen, Shot, Sound, Thumbs},
         shell,
     },
@@ -123,6 +125,10 @@ pub(super) struct Open {
     settings: Settings,
     /// Files added to the edit; their place is the `media` of each fragment.
     sources: Vec<Arc<Clip>>,
+    /// Cuáles se añadieron solo por su audio.
+    only_audio: Vec<bool>,
+    /// Lo último que se guardó de esta edición.
+    saved: Option<(Edit, Framing, Settings)>,
     peaks: HashMap<(Option<usize>, usize), Vec<f32>>,
     /// The edit before the drag in progress.
     gesture: Option<Edit>,
@@ -147,6 +153,14 @@ impl Open {
     fn medium(&self, t: f64) -> &Clip {
         self.video_at(t)
             .map_or(&*self.clip, |i| self.media(self.doc.edit.video[i].media))
+    }
+
+    /// Algún clip del montaje trae las teclas de la partida.
+    fn has_keys(&self) -> bool {
+        let video = &self.doc.edit.video;
+        video
+            .iter()
+            .any(|seg| !self.media(seg.media).presses.is_empty())
     }
 
     fn kind(&self, lane: usize) -> Kind {
@@ -189,6 +203,29 @@ impl Open {
             .h;
         let (w, h) = self.framing.dims(short, self.size());
         format!("{w} × {h}")
+    }
+
+    /// Guarda la edición si cambió desde la última vez.
+    fn keep(&mut self) -> Result<()> {
+        // A mitad de un arrastre se guarda lo que había antes.
+        let edit = self.gesture.as_ref().unwrap_or(&self.doc.edit);
+        let same = |(saved, framing, settings): &(Edit, Framing, Settings)| {
+            saved == edit && *framing == self.framing && *settings == self.settings
+        };
+        if self.saved.as_ref().is_some_and(same) {
+            return Ok(());
+        }
+        let bare = self.doc.untouched() && !self.framing.changed();
+        let paths = self.sources.iter().map(|source| source.path.clone());
+        let draft = (!bare).then(|| Draft {
+            edit: edit.clone(),
+            framing: self.framing,
+            settings: self.settings,
+            sources: paths.zip(self.only_audio.iter().copied()).collect(),
+        });
+        draft::save(&self.clip.path, draft)?;
+        self.saved = Some((edit.clone(), self.framing, self.settings));
+        Ok(())
     }
 
     fn request(&self, name: String) -> export::Request {
@@ -263,7 +300,10 @@ pub(super) enum Add {
     Text,
     Zoom,
     Slow,
+    Freeze,
     Marker,
+    /// Muestra o quita el teclado y el mouse.
+    Keys,
 }
 
 pub(super) struct Context2 {
@@ -310,7 +350,9 @@ pub(super) struct Editor {
     /// bajo el mouse.
     held: Option<f64>,
     mouse: Point<Pixels>,
-    frame_saved: Option<Instant>,
+    /// Aviso breve sobre la imagen, y cuándo se mostró.
+    notice: Option<(&'static str, Instant)>,
+    kept: Instant,
     fullscreen: bool,
     time_field: Option<Entity<Field>>,
     name_field: Entity<Field>,
@@ -429,7 +471,8 @@ impl Editor {
             drag: None,
             held: None,
             mouse: Point::default(),
-            frame_saved: None,
+            notice: None,
+            kept: Instant::now(),
             fullscreen: false,
             time_field: None,
             name_field: cx.new(|cx| Field::new(String::new(), cx)),
@@ -527,10 +570,17 @@ impl Editor {
             clean_framing: Framing::default(),
             settings: Settings::default(),
             sources: Vec::new(),
+            only_audio: Vec::new(),
+            saved: Some((
+                Edit::fresh(clip.dur, clip.tracks.len()),
+                Framing::default(),
+                Settings::default(),
+            )),
             peaks: HashMap::new(),
             gesture: None,
             clip: clip.clone(),
         });
+        job::restore(clip.clone(), self.epoch, self.tx.clone());
         job::peaks(clip, None, self.epoch, self.tx.clone());
         self.playing = false;
         self.solo = None;
@@ -588,7 +638,10 @@ impl Editor {
 
     fn ask_leave(&mut self, then: Leave, cx: &mut Context<Self>) {
         let busy = matches!(self.status, Status::Exporting(_));
-        if busy || self.open.as_ref().is_some_and(Open::dirty) {
+        // Lo guardado se recupera al volver a abrir el clip: solo se pregunta si no se pudo
+        // guardar.
+        let lost = !self.keep() && self.open.as_ref().is_some_and(Open::dirty);
+        if busy || lost {
             self.menu = None;
             self.ctx = None;
             self.playing = false;
@@ -596,6 +649,21 @@ impl Editor {
             cx.notify();
         } else {
             self.leave(then, cx);
+        }
+    }
+
+    /// Guarda la edición abierta; `false` si no se pudo.
+    fn keep(&mut self) -> bool {
+        self.end_gesture();
+        let Some(open) = &mut self.open else {
+            return true;
+        };
+        match open.keep() {
+            Ok(()) => true,
+            Err(error) => {
+                crate::log_warn!("No se pudo guardar la edición: {error}");
+                false
+            }
         }
     }
 
@@ -625,11 +693,18 @@ impl Editor {
             self.receive(event, cx);
         }
         if self
-            .frame_saved
-            .is_some_and(|at| at.elapsed() > Duration::from_millis(2500))
+            .notice
+            .is_some_and(|(_, at)| at.elapsed() > Duration::from_millis(2500))
         {
-            self.frame_saved = None;
+            self.notice = None;
             redraw = true;
+        }
+        if self.drag.is_none() && self.kept.elapsed() > Duration::from_secs(1) {
+            self.kept = now;
+            if let Some(open) = &mut self.open {
+                // Sin espacio o sin permiso se vuelve a intentar, y se avisa al salir.
+                let _ = open.keep();
+            }
         }
         if self.playing && self.open.is_some() {
             if !self.behind() {
@@ -680,12 +755,18 @@ impl Editor {
                     .collect();
                 let first = open.doc.edit.tracks.len();
                 open.sources.push(clip.clone());
+                open.only_audio.push(!video);
                 open.doc.import(id, clip.dur, video, tracks);
                 // Las pistas nuevas quedan a la vista aunque ya haya varias.
                 self.reveal = Some(first);
                 job::peaks(clip, Some(id), epoch, self.tx.clone());
                 self.playing = false;
             }
+            Event::Restored {
+                epoch,
+                draft,
+                sources,
+            } => self.restore(epoch, *draft, sources),
             Event::Peaks {
                 epoch,
                 media,
@@ -724,9 +805,44 @@ impl Editor {
             }
             Event::Exported(result) => self.finish_export(result, cx),
             Event::Color(color) => self.restyle(cx, |text| text.color = color),
-            Event::FrameSaved => self.frame_saved = Some(Instant::now()),
+            Event::FrameSaved => {
+                self.notice = Some(("Fotograma guardado como PNG", Instant::now()));
+            }
             Event::Error(error) => self.fail(error),
         }
+    }
+
+    /// Vuelve a la edición guardada del clip, si nadie empezó otra mientras se abría.
+    fn restore(&mut self, epoch: u64, draft: Draft, sources: Option<Vec<Clip>>) {
+        let Some(open) = &mut self.open else { return };
+        if epoch != self.epoch || !open.doc.untouched() || !open.sources.is_empty() {
+            return;
+        }
+        let Some(sources) = sources else {
+            self.fail(
+                "Tu edición anterior usaba un archivo que ya no está en su carpeta. Devuélvelo a su sitio y abre el clip otra vez para recuperarla; si editas ahora, la reemplazas."
+                    .into(),
+            );
+            return;
+        };
+        open.sources = sources.into_iter().map(Arc::new).collect();
+        open.only_audio = draft.sources.iter().map(|source| source.1).collect();
+        let lengths = open.sources.iter().map(|source| source.dur);
+        open.doc.restore(draft.edit, lengths);
+        (open.framing, open.settings) = (draft.framing, draft.settings);
+        open.saved = Some((open.doc.edit.clone(), open.framing, open.settings));
+        for (id, source) in open.sources.iter().enumerate() {
+            job::peaks(source.clone(), Some(id), epoch, self.tx.clone());
+        }
+        self.notice = Some(("Recuperamos tu edición anterior", Instant::now()));
+    }
+
+    fn start_over(&mut self, cx: &mut Context<Self>) {
+        self.playing = false;
+        if let Some(open) = &mut self.open {
+            open.framing = Framing::default();
+        }
+        self.act(cx, Doc::start_over);
     }
 
     // ---------- playing ----------
@@ -794,15 +910,54 @@ impl Editor {
         let (view, size) = self.view(open, medium, t)?;
         Some(Shot {
             path: medium.path.clone(),
-            time: medium.frame_time(seg.source(t).min(last).max(0.)),
+            time: medium.frame_time(seg.shown(t).min(last).max(0.)),
             view,
             size,
             texts: if self.adjusting(open) {
                 Vec::new()
             } else {
-                open.doc.edit.texts_at(t)
+                let mut texts = open.doc.edit.texts_at(t);
+                // En pausa los textos se ven quietos: a mitad de su animación no se podrían
+                // leer ni tomar.
+                if !self.playing {
+                    texts.iter_mut().for_each(|text| text.pose = None);
+                }
+                texts
             },
+            keys: open
+                .doc
+                .edit
+                .keys
+                .at(medium, seg.shown(t))
+                .filter(|_| !self.adjusting(open)),
+            soon: self.coming(open, t),
         })
+    }
+
+    /// El próximo salto de la reproducción, cuando ya está cerca.
+    fn coming(&self, open: &Open, t: f64) -> Option<(PathBuf, f64)> {
+        if !self.playing {
+            return None;
+        }
+        let video = &open.doc.edit.video;
+        let i = open.video_at(t)?;
+        let seg = video[i];
+        let next = match video.get(i + 1) {
+            Some(next) => next,
+            None => video.first().filter(|_| self.looping)?,
+        };
+        let away = (seg.until() - t) / self.speed;
+        let follows = seg.hold.is_none()
+            && next.media == seg.media
+            && (next.shown(next.at) - seg.end).abs() < 0.05;
+        if away > 1.5 || follows {
+            return None;
+        }
+        let medium = open.media(next.media);
+        Some((
+            medium.path.clone(),
+            medium.frame_time(next.shown(next.at).max(0.)),
+        ))
     }
 
     fn request_picture(&mut self) {
@@ -830,6 +985,7 @@ impl Editor {
         let current = self.plan.as_ref().is_some_and(|plan| {
             plan.solo == self.solo
                 && plan.speed == self.speed
+                && plan.edit.pitch == open.doc.edit.pitch
                 && plan.edit.tracks == open.doc.edit.tracks
                 && plan.edit.span() == open.doc.edit.span()
                 && (plan.now() - open.doc.t).abs() < 0.18
@@ -931,13 +1087,31 @@ impl Editor {
         }
     }
 
+    fn toggle_keys(&mut self, cx: &mut Context<Self>) {
+        self.act(cx, |doc| {
+            doc.change(|edit| {
+                edit.keys.show = match edit.keys.show {
+                    Show::On => Show::Off,
+                    _ => Show::On,
+                };
+            });
+        });
+    }
+
     fn add(&mut self, kind: Add, cx: &mut Context<Self>) {
+        if kind == Add::Keys {
+            self.select(Sel::None, cx);
+            self.toggle_keys(cx);
+            return;
+        }
         self.playing = false;
         self.act(cx, |doc| match kind {
             Add::Text => doc.add_text(),
             Add::Zoom => doc.add_zoom(),
             Add::Slow => doc.add_slow(),
+            Add::Freeze => doc.freeze(),
             Add::Marker => doc.toggle_marker(),
+            Add::Keys => {}
         });
         self.write = kind == Add::Text;
         if kind != Add::Marker {
@@ -1230,6 +1404,8 @@ impl Editor {
                 "z" => self.act(cx, Doc::undo),
                 "y" => self.act(cx, Doc::redo),
                 "e" => self.open_export(cx),
+                "d" => self.act(cx, Doc::duplicate),
+                "left" | "right" => self.act(cx, |doc| doc.move_fragment(key == "right")),
                 "k" => self.split_here(cx),
                 _ => {}
             }
@@ -1242,6 +1418,7 @@ impl Editor {
                 let kind = if key == "t" { Add::Text } else { Add::Zoom };
                 self.add(kind, cx);
             }
+            "h" if !event.is_held => self.add(Add::Freeze, cx),
             "q" => self.trim_here(Side::In, cx),
             "w" => self.trim_here(Side::Out, cx),
             "home" => self.seek(0., cx),

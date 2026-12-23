@@ -20,6 +20,7 @@ use super::{
     helper,
     items::Text,
     model::Edit,
+    overlay::Overlay,
     video::{self, Picture, Reader},
 };
 use crate::replay::Result;
@@ -41,6 +42,12 @@ pub struct Shot {
     pub view: View,
     pub size: (u32, u32),
     pub texts: Vec<Text>,
+    /// Las teclas pulsadas y cómo mostrarlas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys: Option<(Overlay, u32)>,
+    /// Adónde salta la reproducción enseguida, para tener lista esa imagen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soon: Option<(PathBuf, f64)>,
 }
 
 /// One box for the newest request: older ones that nobody started are dropped.
@@ -165,22 +172,59 @@ impl Artist {
     }
 }
 
+/// Fotogramas que se adelantan del próximo corte por cada imagen dibujada.
+const PREPARED: usize = 3;
+
 /// Decodes one file and stays near the last position.
 struct Source {
     path: PathBuf,
     reader: Reader,
     current: Option<Picture>,
     next: Option<Picture>,
+    /// El instante que se está preparando.
+    goal: Option<f64>,
 }
 
 impl Source {
+    fn open(path: &std::path::Path, device: &ID3D11Device) -> Result<Self> {
+        Ok(Self {
+            path: path.to_owned(),
+            reader: Reader::open(path, device)?,
+            current: None,
+            next: None,
+            goal: None,
+        })
+    }
+
+    fn near(&self, time: f64) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|p| time >= p.time - 1e-4 && time < p.time + 0.6)
+    }
+
+    /// Avanza unos fotogramas hacia `time`. Llegar de una vez obligaría a decodificar hasta
+    /// un segundo de video, y se notaría en la imagen que se está viendo.
+    fn prepare(&mut self, time: f64) -> Result<()> {
+        if self.goal != Some(time) {
+            self.reader.seek(time)?;
+            self.current = self.reader.read()?;
+            self.next = self.reader.read()?;
+            self.goal = Some(time);
+        }
+        for _ in 0..PREPARED {
+            if self.next.as_ref().is_none_or(|p| p.time > time + 1e-4) {
+                break;
+            }
+            self.current = self.next.take();
+            self.next = self.reader.read()?;
+        }
+        Ok(())
+    }
+
     /// Leave `current` on the picture shown at `time`.
     fn go(&mut self, time: f64) -> Result<()> {
-        let near = self
-            .current
-            .as_ref()
-            .is_some_and(|p| time >= p.time - 1e-4 && time < p.time + 0.6);
-        if !near {
+        self.goal = None;
+        if !self.near(time) {
             self.reader.seek(time)?;
             self.current = self.reader.read()?;
             self.next = self.reader.read()?;
@@ -197,6 +241,8 @@ pub(super) struct Painter {
     device: ID3D11Device,
     compositor: Compositor,
     source: Option<Source>,
+    /// Otro lector, ya puesto en el próximo corte.
+    spare: Option<Source>,
 }
 
 impl Painter {
@@ -206,6 +252,7 @@ impl Painter {
             compositor: Compositor::new(&device)?,
             device,
             source: None,
+            spare: None,
         })
     }
 
@@ -217,15 +264,28 @@ impl Painter {
         result
     }
 
+    fn prepare(&mut self, path: &std::path::Path, time: f64) -> Result<()> {
+        if self.spare.as_ref().is_none_or(|s| s.path != path) {
+            self.spare = None;
+            self.spare = Some(Source::open(path, &self.device)?);
+        }
+        self.spare
+            .as_mut()
+            .map_or(Ok(()), |spare| spare.prepare(time))
+    }
+
     fn draw(&mut self, shot: &Shot) -> Result<Image> {
+        let ready = |source: &Option<Source>| {
+            source
+                .as_ref()
+                .is_some_and(|s| s.path == shot.path && s.near(shot.time))
+        };
+        if !ready(&self.source) && ready(&self.spare) {
+            std::mem::swap(&mut self.source, &mut self.spare);
+        }
         if self.source.as_ref().is_none_or(|s| s.path != shot.path) {
             self.source = None;
-            self.source = Some(Source {
-                path: shot.path.clone(),
-                reader: Reader::open(&shot.path, &self.device)?,
-                current: None,
-                next: None,
-            });
+            self.source = Some(Source::open(&shot.path, &self.device)?);
         }
         let source = self.source.as_mut().ok_or("No hay video.")?;
         source.go(shot.time)?;
@@ -240,8 +300,17 @@ impl Painter {
             &shot.view,
             shot.size,
         )?;
+        if let Some(keys) = shot.keys {
+            self.compositor.keys(keys, shot.view.black)?;
+        }
         let boxes = self.compositor.write(&shot.texts, shot.view.black)?;
         let (width, height, data) = self.compositor.pixels()?;
+        // Si no se puede preparar, el corte se ve igual, con una pequeña espera.
+        if let Some((path, time)) = &shot.soon
+            && self.prepare(path, *time).is_err()
+        {
+            self.spare = None;
+        }
         Ok(Image {
             width,
             height,
@@ -577,7 +646,7 @@ mod cache {
     }
 
     fn file(shot: &Shot) -> Option<PathBuf> {
-        if !shot.texts.is_empty() {
+        if !shot.texts.is_empty() || shot.keys.is_some() {
             return None;
         }
         let meta = fs::metadata(&shot.path).ok()?;

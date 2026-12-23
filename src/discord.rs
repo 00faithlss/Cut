@@ -9,9 +9,11 @@ use crate::{
     codec::Codec,
     editor::{
         clip::Clip,
+        draft,
         export::Request,
         helper,
         model::{Edit, Framing, Preset, Settings},
+        overlay::Show,
     },
     replay::Result,
 };
@@ -42,10 +44,14 @@ fn clean(folder: &Path) {
 }
 
 /// El archivo listo para pegar. Un clip que ya cabe se copia tal cual, salvo que esté en
-/// un códec que Discord no muestra.
+/// un códec que Discord no muestra o lleve las teclas encima.
 pub fn prepare(clip: &Arc<Clip>, progress: &mut dyn FnMut(f64) -> bool) -> Result<(PathBuf, u64)> {
     let bytes = std::fs::metadata(&clip.path)?.len();
-    if bytes < MAX_BYTES && clip.recorded.codec == Codec::H264 {
+    let mut edit = Edit::fresh(clip.dur, clip.tracks.len());
+    edit.keys = draft::keys(&clip.path);
+    // Discord no lee las pulsaciones guardadas aparte: hay que dejarlas en la imagen.
+    let keys = edit.keys.show == Show::On && !crate::mp4::presses(&clip.path).is_empty();
+    if bytes < MAX_BYTES && clip.recorded.codec == Codec::H264 && !keys {
         return Ok((clip.path.clone(), bytes));
     }
     if clip.dur > MAX_SECONDS {
@@ -53,27 +59,17 @@ pub fn prepare(clip: &Arc<Clip>, progress: &mut dyn FnMut(f64) -> bool) -> Resul
     }
     let folder = folder();
     clean(&folder);
-    // El codificador puede pasarse un poco del bitrate pedido: se baja y se repite.
-    let mut last = None;
-    for max_mb in [20, 17, 14] {
-        let request = Request {
-            edit: Edit::fresh(clip.dur, clip.tracks.len()),
-            framing: Framing::default(),
-            settings: Settings {
-                preset: Preset::Light,
-                max_mb,
-                ..Settings::default()
-            },
-            name: clip.stem(),
-        };
-        match helper::render(clip, &[], &request, &folder, progress) {
-            Ok(done) => {
-                let bytes = std::fs::metadata(&done.path)?.len();
-                return Ok((done.path, bytes));
-            }
-            Err(error) if error.to_string().contains("supera el tamaño") => last = Some(error),
-            Err(error) => return Err(error),
-        }
-    }
-    Err(last.unwrap_or_else(|| "No se pudo comprimir el clip.".into()))
+    let request = Request {
+        edit,
+        framing: Framing::default(),
+        settings: Settings {
+            preset: Preset::Light,
+            max_mb: (MAX_BYTES / 1_000_000) as u32,
+            ..Settings::default()
+        },
+        name: clip.stem(),
+    };
+    let done = helper::render(clip, &[], &request, &folder, progress)?;
+    let bytes = std::fs::metadata(&done.path)?.len();
+    Ok((done.path, bytes))
 }

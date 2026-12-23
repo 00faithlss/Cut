@@ -10,7 +10,7 @@ use super::{Add, Context2, Drag, Editor, Open, Tool};
 use crate::editor::{
     audio::PEAKS_PER_SECOND,
     compose::View,
-    model::{self, Doc, Lane, Sel, Side, ZOOMS},
+    model::{self, Doc, Lane, Seg, Sel, Side, ZOOMS},
     player::{Image, Shot, THUMB_WIDTH},
 };
 use gpui::{prelude::*, *};
@@ -50,10 +50,19 @@ fn lanes_height(n: usize) -> f32 {
 }
 
 /// Etiqueta de velocidad sobre el tramo, tan larga como quepa.
-fn speed_tag(th: &super::Theme, speed: f64, room: Pixels, left: f32) -> Option<Div> {
-    let label = model::speed_label(speed);
-    let slow = speed < 1.;
-    let text = if room > px(170.) {
+fn speed_tag(th: &super::Theme, seg: &Seg, room: Pixels, left: f32) -> Option<Div> {
+    let frozen = seg.hold.is_some();
+    let label = model::speed_label(seg.speed);
+    let slow = seg.speed < 1.;
+    let text = if frozen {
+        if room > px(100.) {
+            "congelado".into()
+        } else if room > px(34.) {
+            String::new()
+        } else {
+            return None;
+        }
+    } else if room > px(170.) {
         let kind = if slow { "cámara lenta" } else { "acelerado" };
         format!("{label} · {kind}")
     } else if room > px(66.) {
@@ -82,8 +91,8 @@ fn speed_tag(th: &super::Theme, speed: f64, room: Pixels, left: f32) -> Option<D
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(color)
             .whitespace_nowrap()
-            .child(icon("clock", 12., color))
-            .child(text),
+            .child(icon(if frozen { "freeze" } else { "clock" }, 12., color))
+            .when(!text.is_empty(), |d| d.child(text)),
     )
 }
 
@@ -215,7 +224,9 @@ impl Editor {
                 if x + tile < left || x > right {
                     continue;
                 }
-                let time = seg.start + (i as f64 + 0.5) * (seg.end - seg.start) / f64::from(n);
+                let time = seg.hold.unwrap_or_else(|| {
+                    seg.start + (i as f64 + 0.5) * (seg.end - seg.start) / f64::from(n)
+                });
                 let fps = f64::from(medium.recorded.fps.max(1));
                 let key = (seg.media, (time * fps).round() as u64);
                 let image = self.strip.get(&key);
@@ -230,6 +241,8 @@ impl Editor {
                             view: View::plain(0.),
                             size: (THUMB_WIDTH, side),
                             texts: Vec::new(),
+                            keys: None,
+                            soon: None,
                         },
                     ));
                 }
@@ -252,12 +265,14 @@ impl Editor {
                 let end = x_of(seg.until()).min(self.scroll_x + vw);
                 while x + step * 0.6 < end {
                     let t = f64::from(x / w) * dur;
-                    let peak = peaks
-                        .get((seg.source(t).max(0.) * PEAKS_PER_SECOND as f64) as usize)
-                        .copied()
-                        .unwrap_or(0.);
-                    let level = (peak * 2. * track.gain(seg, t) as f32).min(1.);
-                    if level >= 0.01 {
+                    // Todo el audio que cubre la columna, no una sola muestra.
+                    let until = (f64::from((x + step) / w) * dur).min(seg.until());
+                    let at = |t| (seg.source(t).max(0.) * PEAKS_PER_SECOND as f64) as usize;
+                    let from = at(t).min(peaks.len());
+                    let to = at(until).max(from + 1).min(peaks.len());
+                    let peak = crate::wave::summary(peaks[from..to].iter().copied());
+                    let level = crate::wave::height(peak * track.gain(seg, t) as f32);
+                    if level > 0. {
                         for row in -2i32..=2 {
                             let d = row.abs() as f32;
                             if d > level * 2.5 {
@@ -935,9 +950,11 @@ impl Editor {
                         cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.act(cx, |doc| {
-                                if i < doc.edit.markers.len() {
-                                    doc.edit.markers.remove(i);
-                                }
+                                doc.change(|edit| {
+                                    if i < edit.markers.len() {
+                                        edit.markers.remove(i);
+                                    }
+                                });
                             });
                         }),
                     )
@@ -1050,10 +1067,13 @@ impl Editor {
                                     .child(icon("mute", 13., th.muted)),
                             )
                         })
-                        .when(lane == Lane::Video && seg.speed != 1., |d| {
-                            let left = if on { 18. } else { 8. };
-                            d.children(speed_tag(&th, seg.speed, x(seg.len()), left))
-                        })
+                        .when(
+                            lane == Lane::Video && (seg.speed != 1. || seg.hold.is_some()),
+                            |d| {
+                                let left = if on { 18. } else { 8. };
+                                d.children(speed_tag(&th, seg, x(seg.len()), left))
+                            },
+                        )
                         .when(on, |d| d.border_2().border_color(th.accent))
                         .when(!on, |d| {
                             d.border_1().border_color(veil(
@@ -1573,6 +1593,9 @@ impl Editor {
         let gap = doc.is_some_and(|d| matches!(d.sel, Sel::Gap(..)));
         let item_sel = doc.is_some_and(|d| d.item_span(d.sel).is_some());
         let blocked = doc.is_some_and(Doc::cant_remove);
+        let video = doc.is_some_and(|d| matches!(d.sel, Sel::Fragment(Lane::Video, _)));
+        let can_copy = doc.is_some_and(Doc::can_duplicate);
+        let (back, ahead) = doc.map_or((false, false), |d| (d.can_move(false), d.can_move(true)));
         let t = ctx.t;
         let item = |id: &'static str, name: &str, text: &'static str, letter: &'static str| {
             menu_item(&th, id)
@@ -1604,6 +1627,40 @@ impl Editor {
                     cx.listener(move |this, _, _, cx| this.act(cx, |doc| doc.split_selected(t))),
                 ),
             )
+            .when(can_copy, |d| {
+                d.child(
+                    item("ed-ctx-copy", "copy", "Duplicar", "Ctrl D")
+                        .on_click(cx.listener(|this, _, _, cx| this.act(cx, Doc::duplicate))),
+                )
+            })
+            .when(video, |d| {
+                d.child(
+                    item("ed-ctx-freeze", "freeze", "Congelar aquí", "H").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.act(cx, |doc| doc.t = t);
+                            this.add(Add::Freeze, cx);
+                        },
+                    )),
+                )
+            })
+            .when(back, |d| {
+                d.child(
+                    item("ed-ctx-back", "frame_prev", "Mover antes", "Ctrl ←").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.act(cx, |doc| doc.move_fragment(false));
+                        }),
+                    ),
+                )
+            })
+            .when(ahead, |d| {
+                d.child(
+                    item("ed-ctx-ahead", "frame_next", "Mover después", "Ctrl →").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.act(cx, |doc| doc.move_fragment(true));
+                        }),
+                    ),
+                )
+            })
             .child(
                 item(
                     "ed-ctx-remove",

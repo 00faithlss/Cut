@@ -1,3 +1,4 @@
+use crate::{editor::overlay::Overlay, keys::Mode};
 use serde::{Deserialize, Serialize};
 
 /// Appearance and behaviour preferences stored in `apariencia.json`.
@@ -11,6 +12,8 @@ pub struct Preferences {
     /// Sharks paused (the "Tiburones animados" switch is the inverse).
     pub paused: bool,
     pub seen_version: String,
+    /// El tutorial del primer inicio sigue pendiente.
+    pub tutorial: bool,
     /// Short tone when a clip is saved. Nothing is ever shown on screen.
     pub sound: bool,
     /// Close button minimizes to the taskbar instead of hiding to the tray.
@@ -39,6 +42,12 @@ pub struct Preferences {
     pub hover_preview: bool,
     /// El replay solo graba con un juego abierto.
     pub game_only: bool,
+    /// Registrar las teclas y el mouse del juego para mostrarlos en los clips.
+    pub keys: bool,
+    /// Guardarlas aparte de la imagen: solo se ven en Cut y se pueden quitar.
+    pub keys_apart: bool,
+    /// Cómo se dibujan en la imagen.
+    pub keys_look: Overlay,
     pub game_folders: bool,
     /// Ejecutables añadidos a mano como juegos.
     pub games: Vec<String>,
@@ -54,6 +63,7 @@ impl Default for Preferences {
             system: false,
             paused: false,
             seen_version: String::new(),
+            tutorial: false,
             sound: true,
             minimize_on_close: false,
             auto_update: true,
@@ -69,6 +79,9 @@ impl Default for Preferences {
             record_overlay: true,
             hover_preview: false,
             game_only: false,
+            keys: false,
+            keys_apart: false,
+            keys_look: Overlay::default(),
             game_folders: true,
             games: Vec::new(),
             limit: false,
@@ -83,6 +96,14 @@ impl Preferences {
             root.join(game)
         } else {
             root.to_path_buf()
+        }
+    }
+
+    pub fn keys_mode(&self) -> Mode {
+        match (self.keys, self.keys_apart) {
+            (false, _) => Mode::Off,
+            (true, true) => Mode::Apart,
+            (true, false) => Mode::Painted(self.keys_look),
         }
     }
 
@@ -174,6 +195,23 @@ mod tests {
         for game in ["FiveM", "Escritorio"] {
             assert_eq!(saved.capture_directory(root, game), root);
         }
+    }
+
+    #[test]
+    fn las_teclas_quedan_en_el_video_salvo_que_se_pidan_aparte() {
+        let mode = |text: &str| {
+            let prefs: Preferences = serde_json::from_str(text).unwrap();
+            prefs.keys_mode()
+        };
+        assert_eq!(mode("{}"), Mode::Off);
+        // Quien ya las tenía activadas también pasa a verlas en todas partes.
+        assert_eq!(mode(r#"{"keys":true}"#), Mode::Painted(Overlay::default()));
+        assert_eq!(mode(r#"{"keys":true,"keys_apart":true}"#), Mode::Apart);
+        assert_eq!(mode(r#"{"keys_apart":true}"#), Mode::Off);
+        let Mode::Painted(look) = mode(r#"{"keys":true,"keys_look":{"spot":5}}"#) else {
+            panic!("las teclas no van en la imagen");
+        };
+        assert_eq!((look.spot, look.size), (5, Overlay::default().size));
     }
 
     #[test]

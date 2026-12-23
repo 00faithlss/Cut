@@ -38,6 +38,7 @@ icons!(
     "folder",
     "frame_next",
     "frame_prev",
+    "freeze",
     "full_off",
     "full_on",
     "game",

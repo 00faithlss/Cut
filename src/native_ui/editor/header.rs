@@ -36,8 +36,10 @@ const SHORTCUTS: [(&str, Keys); 3] = [
         &[
             ("Dividir en el cabezal", "S"),
             ("Dividir todas las pistas", "Mayús S"),
-            ("Quitar antes del cabezal", "Q"),
-            ("Quitar después del cabezal", "W"),
+            ("Quitar antes o después", "Q · W"),
+            ("Duplicar", "Ctrl D"),
+            ("Mover el fragmento", "Ctrl ← →"),
+            ("Congelar la imagen", "H"),
             ("Eliminar lo seleccionado", "Supr"),
             ("Deshacer o rehacer", "Ctrl Z · Y"),
             ("Soltar la selección", "Esc"),

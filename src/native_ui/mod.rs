@@ -4,8 +4,10 @@ mod capture;
 mod chrome;
 mod clips;
 pub(crate) mod editor;
+mod finder;
 pub(crate) mod fonts;
 mod gallery;
+mod keys_preview;
 mod overlays;
 mod photo;
 pub(crate) mod preferences;
@@ -19,6 +21,7 @@ mod theme;
 mod tour;
 pub(crate) mod tray;
 mod viewer;
+mod welcome;
 mod widgets;
 
 use crate::{audio, controller::Command as C, hotkey::Binding, link::Page};
@@ -187,10 +190,15 @@ struct Studio {
     tab_gen: usize,
     /// Ventana ancha: las páginas reparten su contenido en más columnas.
     wide: bool,
-    /// Dónde quedó cada tarjeta de Ajustes.
-    sections: HashMap<usize, Rc<std::cell::Cell<Bounds<Pixels>>>>,
+    /// Secciones y buscador de Ajustes.
+    finder: finder::Finder,
+    /// Los dibujos de la vista previa del teclado.
+    boards: keys_preview::Boards,
     /// Presentación de lo nuevo, en la función que muestra.
     tour: Option<tour::Tour>,
+    /// Tutorial del primer inicio y dónde está cada parte que señala.
+    welcome: Option<welcome::Welcome>,
+    spots: welcome::Spots,
     news: bool,
     news_closing: bool,
     news_gen: usize,
@@ -273,12 +281,14 @@ impl Studio {
                 cx.notify();
             }
         });
-        self.gallery.search.update(cx, |field, cx| {
-            if field.light != light {
-                field.light = light;
-                cx.notify();
-            }
-        });
+        for field in [&self.gallery.search, &self.finder.field] {
+            field.update(cx, |field, cx| {
+                if field.light != light {
+                    field.light = light;
+                    cx.notify();
+                }
+            });
+        }
         if let Some(viewer) = self.gallery.viewer.clone() {
             viewer.update(cx, |v, cx| v.set_light(light, cx));
         }
@@ -319,6 +329,8 @@ impl Studio {
             }
             self.cancel_edit("");
             self.stop_talk_preview();
+            self.finder.leave = true;
+            self.finder.found = None;
             self.tab = tab;
             self.tab_gen += 1;
             self.menu = false;
@@ -719,6 +731,10 @@ impl Studio {
         (self.tab == Tab::Capture || library_empty)
             && !self.news
             && self.tour.is_none()
+            && self
+                .welcome
+                .as_ref()
+                .is_none_or(welcome::Welcome::shows_tape)
             && self.conflict.is_none()
     }
 
@@ -1195,6 +1211,7 @@ impl Render for Studio {
         for image in self.gallery.trash.drain(..) {
             let _ = window.drop_image(image);
         }
+        self.finder.focused = self.finder.field.read(cx).focused(window);
         self.gallery.search_focused = self.gallery.search.read(cx).focused(window);
         let th = self.theme();
         let tab = self.tab;
@@ -1240,6 +1257,7 @@ impl Render for Studio {
         let rail = (!self.library).then(|| self.rail(&th, cx));
         let news = self.news.then(|| self.news_sheet(&th, cx));
         let tour = self.tour_dialog(&th, cx);
+        let welcome = self.welcome_layer(&th, cx);
         let share = self.share_card(&th, cx);
         let conflict = self.conflict.map(|c| self.conflict_modal(&th, c, cx));
         let select = self.select_overlay(&th, window, cx);
@@ -1272,8 +1290,12 @@ impl Render for Studio {
                     s.close_news(cx);
                 } else if s.tour.is_some() {
                     s.close_tour(cx);
+                } else if s.welcome.is_some() {
+                    s.close_welcome(cx);
                 } else if s.menu {
                     s.menu = false;
+                } else if s.tab == Tab::Settings {
+                    s.close_search(window, cx);
                 }
                 cx.notify();
             }))
@@ -1325,6 +1347,7 @@ impl Render for Studio {
             .children(select)
             .children(news)
             .children(tour)
+            .children(welcome)
             .children(conflict)
     }
 }
@@ -1398,19 +1421,23 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                         let mut prefs = preferences::Preferences::load();
                         let light = prefs.is_light();
                         // Una actualización mantiene las novedades pendientes hasta cerrarlas.
-                        // En una instalación nueva no se interrumpe el primer inicio.
+                        // Una instalación nueva empieza con el tutorial.
                         let current = env!("CARGO_PKG_VERSION");
                         let news_from = prefs.seen_version.clone();
                         // Las novedades se presentan en la ventana principal.
                         let updated = !library && prefs.needs_news(returning, current);
                         if !library && !updated && prefs.seen_version != current {
+                            // Queda pendiente hasta terminarlo o saltarlo.
+                            prefs.tutorial = prefs.seen_version.is_empty();
                             prefs.seen_version = current.into();
                             let _ = prefs.save(false);
                         }
                         let paused = prefs.paused;
+                        let tutorial = !library && !updated && prefs.tutorial;
                         let gallery = gallery::Gallery::new(light, cx);
+                        let finder = finder::Finder::new(light, cx);
                         let sea = cx.new(|_| sea::SeaView::new(paused, light));
-                        let tape = cx.new(|_| tape::TapeView::new(paused, light));
+                        let tape = cx.new(|_| tape::TapeView::new(light));
                         // Biblioteca: miniaturas y el cuadro bajo el mouse llegan rápido
                         // sin acelerar el resto de la página.
                         // Sin miniaturas a la vista, revisa solo cuatro veces por segundo.
@@ -1451,7 +1478,7 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                                     this.set_tab(Tab::Capture, cx)
                                                 }
                                                 Some(Page::Space) => {
-                                                    this.open_section(space::SECTION, cx)
+                                                    this.open_section(finder::Section::Space, cx)
                                                 }
                                                 _ => {}
                                             }
@@ -1569,26 +1596,21 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                             if t.light != light {
                                                 cx.notify();
                                             }
-                                            t.visible = visible && this.tape_visible();
                                             t.light = light;
-                                            t.observe(
+                                            if t.observe(
                                                 this.state.seconds,
                                                 this.state.profile.seconds,
-                                                this.state.active,
-                                            );
-                                            let level = this
-                                                .state
-                                                .levels
-                                                .values()
-                                                .copied()
-                                                .fold(0f64, f64::max);
-                                            t.sample_level(level);
+                                                &this.state.tape,
+                                                visible && this.tape_visible(),
+                                            ) {
+                                                cx.notify();
+                                            }
                                         });
                                         // The page is rebuilt only when something on it changed.
                                         // The meters on Captura animate while there is sound,
                                         // plus one more tick to settle back to silence.
                                         let sounding =
-                                            this.state.levels.values().any(|l| *l > 0.002);
+                                            this.state.waves.values().flatten().any(|v| *v > 0);
                                         let talking = this.talking();
                                         let meters = this.tab == Tab::Capture
                                             && (sounding
@@ -1616,8 +1638,11 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                             tab: if library { Tab::Library } else { Tab::Capture },
                             tab_gen: 0,
                             wide: false,
-                            sections: HashMap::new(),
+                            finder,
+                            boards: Default::default(),
                             tour: updated.then(tour::Tour::default),
+                            welcome: tutorial.then(welcome::Welcome::new),
+                            spots: Default::default(),
                             news: false,
                             news_closing: false,
                             news_gen: 0,
@@ -1670,8 +1695,7 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
 }
 
 /// Window root. Three layers, each redrawn on its own: the sea (24 FPS), the page
-/// (only when something on it changes) and the replay tape (24 FPS, on Captura).
-/// One clock drives both animations so they share frames.
+/// (only when something on it changes) and the replay tape (when its audio advances).
 struct Shell {
     studio: Entity<Studio>,
     sea: Entity<sea::SeaView>,
@@ -1698,16 +1722,8 @@ impl Shell {
                 prev = now;
                 let alive = this.update(cx, |shell, cx| {
                     let mut running = false;
-                    let show_tape =
-                        shell.sea.read(cx).visible && shell.studio.read(cx).tape_visible();
                     shell.sea.update(cx, |s, cx| {
                         if s.advance(dt.min(0.1)) {
-                            running = true;
-                            cx.notify();
-                        }
-                    });
-                    shell.tape.update(cx, |t, cx| {
-                        if t.advance(dt) && show_tape {
                             running = true;
                             cx.notify();
                         }

@@ -15,7 +15,8 @@ use windows::{
 
 use super::{
     items::Text,
-    model::{Bars, Fit, Framing},
+    model::{Bars, Fit, Framing, Tone},
+    overlay::{Board, Overlay},
     text::{Look, Writer},
     video::{describe, texture},
 };
@@ -32,6 +33,8 @@ pub struct View {
     pub black: f64,
     /// Grey level of the black (the preview's black is a little lighter).
     pub ground: f64,
+    #[serde(default, skip_serializing_if = "Tone::neutral")]
+    pub tone: Tone,
 }
 
 pub const WHOLE: (f64, f64, f64, f64) = (0., 0., 1., 1.);
@@ -56,6 +59,7 @@ impl View {
             blur: false,
             black: 0.,
             ground,
+            tone: Tone::default(),
         }
     }
 
@@ -109,6 +113,7 @@ struct Constants {
     black: f32,
     ground: f32,
     taps: f32,
+    tone: [f32; 4],
 }
 
 struct Target {
@@ -129,7 +134,7 @@ pub struct Compositor {
     /// A tiny copy of the picture, the base of the blurred background.
     soft: Option<(Target, ID3D11ShaderResourceView)>,
     planes: Option<(ID3D11Texture2D, [Option<ID3D11ShaderResourceView>; 2])>,
-    /// Solo existe si el montaje tiene textos.
+    /// Solo existe si hay algo que dibujar encima.
     labels: Option<Labels>,
 }
 
@@ -138,7 +143,14 @@ struct Labels {
     vertex: ID3D11VertexShader,
     pixel: ID3D11PixelShader,
     blend: ID3D11BlendState,
-    known: Vec<(Look, Label)>,
+    known: Vec<(Drawing, Label)>,
+}
+
+/// Lo que se dibuja encima de la imagen.
+#[derive(PartialEq)]
+enum Drawing {
+    Text(Look),
+    Keys(Board),
 }
 
 #[derive(Clone)]
@@ -148,7 +160,7 @@ struct Label {
     view: ID3D11ShaderResourceView,
 }
 
-/// Cuántos textos dibujados se conservan: de sobra para los que están a la vista.
+/// Cuántos dibujos se conservan: de sobra para los que están a la vista.
 const KEPT_LABELS: usize = 24;
 
 impl Labels {
@@ -189,11 +201,19 @@ impl Labels {
         })
     }
 
-    fn get(&mut self, device: &ID3D11Device, look: Look) -> Result<Label> {
-        if let Some((_, label)) = self.known.iter().find(|(known, _)| *known == look) {
-            return Ok(label.clone());
+    fn get(&mut self, device: &ID3D11Device, look: Drawing) -> Result<Label> {
+        if let Some(i) = self.known.iter().position(|(known, _)| *known == look) {
+            // Lo último en usarse va al final: así las combinaciones de teclas, que cambian
+            // todo el tiempo, no desalojan los textos.
+            let known = self.known.remove(i);
+            let label = known.1.clone();
+            self.known.push(known);
+            return Ok(label);
         }
-        let picture = self.writer.paint(&look)?;
+        let picture = match &look {
+            Drawing::Text(look) => self.writer.paint(look)?,
+            Drawing::Keys(board) => self.writer.board(board)?,
+        };
         let mut desc = describe(picture.width, picture.height, DXGI_FORMAT_B8G8R8A8_UNORM);
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE.0 as u32;
         let data = D3D11_SUBRESOURCE_DATA {
@@ -366,64 +386,119 @@ impl Compositor {
     /// Escribe los textos sobre la última imagen y devuelve dónde quedó cada uno, en
     /// fracciones de la salida.
     pub fn write(&mut self, texts: &[Text], black: f64) -> Result<Vec<(f64, f64, f64, f64)>> {
-        if texts.is_empty() {
-            return Ok(Vec::new());
-        }
-        let target = self.target.as_ref().ok_or("Todavía no hay imagen.")?;
-        let (w, h) = (f64::from(target.size.0), f64::from(target.size.1));
-        if self.labels.is_none() {
-            self.labels = Some(Labels::new(&self.device)?);
-        }
-        let labels = self.labels.as_mut().ok_or("No hay textos.")?;
+        let size = self.target.as_ref().ok_or("Todavía no hay imagen.")?.size;
+        let (w, h) = (f64::from(size.0), f64::from(size.1));
         let mut boxes = Vec::with_capacity(texts.len());
         for text in texts {
-            let label = labels.get(&self.device, Look::new(text, target.size.0))?;
+            let label = self.label(Drawing::Text(Look::new(text, size.0)))?;
             let (wide, high) = (f64::from(label.size.0), f64::from(label.size.1));
             // En píxeles enteros las letras quedan nítidas.
-            let left = (text.x * w - wide / 2.).round();
-            let top = (text.y * h - high / 2.).round();
-            let halo = f64::from(label.halo);
+            let mut left = (text.x * w - wide / 2.).round();
+            let mut top = (text.y * h - high / 2.).round();
+            let mut halo = f64::from(label.halo);
+            let (mut wide, mut high) = (wide, high);
+            let mut alpha = 1.;
+            if let Some(pose) = text.pose {
+                alpha = pose.alpha;
+                left += wide * (1. - pose.scale) / 2.;
+                top += high * (1. - pose.scale) / 2. + pose.drop * h;
+                (wide, high, halo) = (wide * pose.scale, high * pose.scale, halo * pose.scale);
+            }
             boxes.push((
                 (left + halo) / w,
                 (top + halo) / h,
                 (wide - 2. * halo) / w,
                 (high - 2. * halo) / h,
             ));
-            let constants = Constants {
-                source: [0.; 4],
-                place: [
-                    (left / w) as f32,
-                    (top / h) as f32,
-                    (wide / w) as f32,
-                    (high / h) as f32,
-                ],
-                window: [0.; 4],
-                limit: [0.; 4],
-                blur: 0.,
-                black: black as f32,
-                ground: 0.,
-                taps: 1.,
-            };
-            unsafe {
-                let context = &self.context;
-                Self::begin(
-                    (&self.context, &self.constants, &self.sampler),
-                    target,
-                    &constants,
-                );
-                context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-                context.OMSetBlendState(&labels.blend, None, u32::MAX);
-                context.VSSetShader(&labels.vertex, None);
-                context.VSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
-                context.PSSetShader(&labels.pixel, None);
-                context.PSSetShaderResources(0, Some(&[None, None, Some(label.view)]));
-                context.Draw(4, 0);
-                context.PSSetShaderResources(0, Some(&[None, None, None]));
-                context.OMSetBlendState(None, None, u32::MAX);
-                context.OMSetRenderTargets(None, None);
-            }
+            self.stamp(&label, (left, top, wide, high), black, alpha)?;
         }
         Ok(boxes)
+    }
+
+    /// Una copia de `image` (BGRA) con las teclas y el mouse encima, para la captura.
+    pub fn over(
+        &mut self,
+        image: &ID3D11Texture2D,
+        size: (u32, u32),
+        keys: (Overlay, u32),
+    ) -> Result<ID3D11Texture2D> {
+        if self.target.as_ref().is_none_or(|t| t.size != size) {
+            self.target = Some(self.surface(size)?);
+        }
+        let copy = &self
+            .target
+            .as_ref()
+            .ok_or("Todavía no hay imagen.")?
+            .texture;
+        let copy = copy.clone();
+        unsafe { self.context.CopyResource(&copy, image) };
+        self.keys(keys, 0.)?;
+        Ok(copy)
+    }
+
+    /// Dibuja las teclas y el mouse sobre la última imagen.
+    pub fn keys(&mut self, (overlay, pressed): (Overlay, u32), black: f64) -> Result<()> {
+        let size = self.target.as_ref().ok_or("Todavía no hay imagen.")?.size;
+        let label = self.label(Drawing::Keys(overlay.board(pressed, size)))?;
+        let (left, top) = overlay.corner(size, label.size);
+        let (wide, high) = (f64::from(label.size.0), f64::from(label.size.1));
+        self.stamp(&label, (left, top, wide, high), black, 1.)
+    }
+
+    fn label(&mut self, drawing: Drawing) -> Result<Label> {
+        if self.labels.is_none() {
+            self.labels = Some(Labels::new(&self.device)?);
+        }
+        let labels = self.labels.as_mut().ok_or("No hay dibujos.")?;
+        labels.get(&self.device, drawing)
+    }
+
+    /// Pega un dibujo en un rectángulo de la salida, en píxeles.
+    fn stamp(
+        &self,
+        label: &Label,
+        (left, top, wide, high): (f64, f64, f64, f64),
+        black: f64,
+        alpha: f64,
+    ) -> Result<()> {
+        let target = self.target.as_ref().ok_or("Todavía no hay imagen.")?;
+        let labels = self.labels.as_ref().ok_or("No hay dibujos.")?;
+        let (w, h) = (f64::from(target.size.0), f64::from(target.size.1));
+        let constants = Constants {
+            source: [0.; 4],
+            place: [
+                (left / w) as f32,
+                (top / h) as f32,
+                (wide / w) as f32,
+                (high / h) as f32,
+            ],
+            window: [0.; 4],
+            limit: [0.; 4],
+            blur: 0.,
+            black: (1. - (1. - black) * alpha) as f32,
+            ground: 0.,
+            taps: 1.,
+            tone: [0.; 4],
+        };
+        unsafe {
+            let context = &self.context;
+            Self::begin(
+                (&self.context, &self.constants, &self.sampler),
+                target,
+                &constants,
+            );
+            context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            context.OMSetBlendState(&labels.blend, None, u32::MAX);
+            context.VSSetShader(&labels.vertex, None);
+            context.VSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
+            context.PSSetShader(&labels.pixel, None);
+            context.PSSetShaderResources(0, Some(&[None, None, Some(label.view.clone())]));
+            context.Draw(4, 0);
+            context.PSSetShaderResources(0, Some(&[None, None, None]));
+            context.OMSetBlendState(None, None, u32::MAX);
+            context.OMSetRenderTargets(None, None);
+        }
+        Ok(())
     }
 
     /// Lo común a cada dibujo: dónde, con qué constantes y cómo se muestrea.
@@ -498,6 +573,12 @@ impl Compositor {
             black: view.black as f32,
             ground: view.ground as f32,
             taps: reduce.ceil().clamp(1., 16.) as f32,
+            tone: [
+                view.tone.light as f32 / 100.,
+                view.tone.contrast as f32 / 100.,
+                view.tone.color as f32 / 100.,
+                0.,
+            ],
         };
         unsafe {
             let context = &self.context;

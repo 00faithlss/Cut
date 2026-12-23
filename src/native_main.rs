@@ -39,6 +39,8 @@ mod hotkey;
 #[cfg(windows)]
 mod instance;
 #[cfg(windows)]
+mod keys;
+#[cfg(windows)]
 mod library;
 #[cfg(windows)]
 mod link;
@@ -57,6 +59,8 @@ mod mp4;
 #[cfg(windows)]
 mod native_ui;
 #[cfg(windows)]
+mod nvenc;
+#[cfg(windows)]
 mod photo;
 #[cfg(windows)]
 mod priority;
@@ -72,6 +76,7 @@ mod screenshot;
 mod service;
 #[cfg(windows)]
 mod updates;
+mod wave;
 
 #[cfg(windows)]
 fn main() {

@@ -73,7 +73,7 @@ pub(super) enum Menu {
 
 enum Msg {
     Poster(PathBuf, Option<Image>),
-    Scrub(Shot, Option<Image>),
+    Scrub(Box<Shot>, Option<Image>),
 }
 
 struct Toast {
@@ -309,6 +309,8 @@ fn shot(entry: &Entry, time: f64) -> Shot {
         view: View::on_canvas(&Framing::default(), size, POSTER),
         size: POSTER,
         texts: Vec::new(),
+        keys: None,
+        soon: None,
     }
 }
 
@@ -436,7 +438,7 @@ impl Gallery {
                 let _ = poster.send(Msg::Poster(shot.path, image.ok()));
             }),
             scrub: Screen::new(move |shot, image| {
-                let _ = tx.send(Msg::Scrub(shot, image.ok()));
+                let _ = tx.send(Msg::Scrub(Box::new(shot), image.ok()));
             }),
             posters: HashMap::new(),
             wanted: Vec::new(),
@@ -1284,6 +1286,13 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.welcome_key(event, cx) {
+            return;
+        }
+        if self.tab == Tab::Settings {
+            self.settings_key(event, window, cx);
+            return;
+        }
         if self.tab != Tab::Library
             || self.gallery.confirm.is_some()
             || self.gallery.rename.is_some()
@@ -1725,7 +1734,6 @@ impl Studio {
     }
 
     fn toolbar(&mut self, th: &Theme, count: usize, cx: &mut Context<Self>) -> Div {
-        let has_q = !self.gallery.search.read(cx).text().is_empty();
         let kind = match self.gallery.kind {
             Kind::All => 0,
             Kind::Replays => 1,
@@ -1752,69 +1760,17 @@ impl Studio {
             cx,
         );
         let field = self.gallery.search.clone();
-        let accent = th.accent;
-        let search = div()
-            .id("lib-search")
-            .flex()
-            .flex_shrink()
-            .flex_basis(px(340.))
-            .min_w(px(200.))
-            .items_center()
-            .gap(px(10.))
-            .h(px(44.))
-            .pl(px(14.))
-            .pr(px(8.))
-            .rounded(px(14.))
-            .bg(th.card)
-            .border_1()
-            .border_color(th.ghost_border)
-            .when(self.gallery.search_focused, move |d| d.border_color(accent))
-            .child(icon("search", 17., th.muted))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .h(px(20.))
-                    .text_size(px(13.))
-                    .when(!has_q, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .text_color(th.muted)
-                                .child("Buscar por juego o archivo"),
-                        )
-                    })
-                    .child(field.clone()),
+        let search = self
+            .search_box(
+                th,
+                "lib-search",
+                &field,
+                self.gallery.search_focused,
+                "Buscar por juego o archivo",
+                cx,
             )
-            .when(has_q, |d| {
-                let hover = th.ink(0.06);
-                d.child(
-                    div()
-                        .id("lib-search-clear")
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .w(px(28.))
-                        .h(px(28.))
-                        .rounded(px(9.))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover))
-                        .child(icon("x", 14., th.muted))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.gallery
-                                .search
-                                .update(cx, |f, cx| f.set(String::new(), cx));
-                            cx.notify();
-                        })),
-                )
-            })
-            .on_click(cx.listener(move |_, _, window, cx| {
-                field.update(cx, |f, cx| f.focus_all(window, cx));
-            }));
+            .flex_basis(px(340.))
+            .min_w(px(200.));
 
         let open = self.gallery.menu.clone();
         let game_label = self

@@ -13,6 +13,7 @@ cbuffer View : register(b0) {
     float black;     // 0..1 fade to black
     float ground;    // grey level of the black
     float taps;      // samples per axis when the picture is reduced
+    float4 tone;     // light, contrast and colour, from -1 to 1
 };
 
 struct Vertex {
@@ -34,6 +35,14 @@ float3 rgb(float2 uv) {
     return saturate(float3(y + 1.5748 * c.y, y - 0.1873 * c.x - 0.4681 * c.y, y + 1.8556 * c.x));
 }
 
+// Light bends the mid tones, so black and white stay where they were.
+float3 toned(float3 color) {
+    color = pow(max(color, 0), exp2(-tone.x));
+    color = (color - 0.5) * (1 + 0.6 * tone.y) + 0.5;
+    float grey = dot(color, float3(0.2126, 0.7152, 0.0722));
+    return saturate(lerp(grey.xxx, color, 1 + tone.z));
+}
+
 float4 pixel(Vertex v) : SV_Target {
     float2 at = window.xy + v.position.xy / limit.zw * window.zw;
     float2 inside = (at - place.xy) / place.zw;
@@ -44,7 +53,7 @@ float4 pixel(Vertex v) : SV_Target {
         for (float i = 0; i < taps; i++)
             for (float j = 0; j < taps; j++)
                 sum += rgb(source.xy + inside * source.zw + step * ((float2(i, j) + 0.5) / taps - 0.5));
-        color = sum / (taps * taps);
+        color = toned(sum / (taps * taps));
     } else if (blur > 0) {
         // The same picture, enlarged until it covers the frame, out of focus and dimmed.
         float scale = max(1 / place.z, 1 / place.w);
@@ -60,7 +69,7 @@ float4 pixel(Vertex v) : SV_Target {
                 sum += soft.SampleLevel(linear_clamp, p, 0).rgb * weight;
                 total += weight;
             }
-        color = lerp(ground.xxx, sum / total, 0.55);
+        color = lerp(ground.xxx, toned(sum / total), 0.55);
     }
     return float4(lerp(color, ground.xxx, black), 1);
 }

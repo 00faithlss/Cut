@@ -7,9 +7,10 @@ use super::parts::*;
 use super::preview::{ratio_key, ratio_name, ratio_size};
 use super::{Add, Editor, Open};
 use crate::editor::{
-    items::{CLOSER, COLORS, Font as Letter, SIZES},
+    items::{CLOSER, COLORS, Font as Letter, MOTIONS, SIZES},
     job,
-    model::{self, Bars, CROP_ZOOMS, Doc, Fit, RATIOS, Sel},
+    model::{self, Bars, CROP_ZOOMS, Doc, Fit, RATIOS, Sel, TONES, Tone},
+    overlay::{SPOTS, Show, UNITS},
 };
 use gpui::{prelude::*, *};
 
@@ -34,6 +35,11 @@ fn summary(open: &Open) -> String {
 impl Editor {
     pub(super) fn rail(&self, cx: &mut Context<Self>) -> Div {
         let th = self.th;
+        let keys = self
+            .open
+            .as_ref()
+            .filter(|open| open.has_keys())
+            .map(|open| open.doc.edit.keys.show == Show::On);
         let item = |id: &'static str,
                     name: &str,
                     lines: &[&'static str],
@@ -41,6 +47,8 @@ impl Editor {
                     kind: Add,
                     cx: &mut Context<Self>| {
             let (hover, text) = (th.nav_on, th.text);
+            let lit = kind == Add::Keys && keys == Some(true);
+            let ink = if lit { th.accent } else { pale(&th) };
             div()
                 .id(id)
                 .flex()
@@ -56,10 +64,10 @@ impl Editor {
                 .text_size(px(11.))
                 .line_height(relative(1.15))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(pale(&th))
+                .text_color(ink)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover).text_color(text))
-                .child(icon(name, 20., pale(&th)))
+                .child(icon(name, 20., ink))
                 .child(
                     div()
                         .flex()
@@ -109,6 +117,14 @@ impl Editor {
                 cx,
             ))
             .child(item(
+                "ed-add-freeze",
+                "freeze",
+                &["Congelar"],
+                "Deja quieta la imagen del cabezal durante 2 s (H)",
+                Add::Freeze,
+                cx,
+            ))
+            .child(item(
                 "ed-add-marker",
                 "flag",
                 &["Marcador"],
@@ -116,6 +132,16 @@ impl Editor {
                 Add::Marker,
                 cx,
             ))
+            .when_some(keys, |d, _| {
+                d.child(item(
+                    "ed-add-keys",
+                    "keyboard",
+                    &["Teclas"],
+                    "Muestra o quita el teclado y el mouse de la partida",
+                    Add::Keys,
+                    cx,
+                ))
+            })
     }
 
     /// Un título con su control debajo.
@@ -261,7 +287,11 @@ impl Editor {
                     }))
             })
             .collect();
+        let has_keys = open.has_keys();
+        let untouched = open.doc.untouched() && !framing.changed();
         let frame = framing.changed().then(|| self.framing_block(cx));
+        let tone = self.tone_block(cx);
+        let keys = has_keys.then(|| self.keys_block(cx));
         let fades = [
             self.fade(
                 "ed-vfade-in",
@@ -294,6 +324,7 @@ impl Editor {
                     .text_color(th.muted)
                     .child("Nada seleccionado"),
             )
+            .children(keys.map(|keys| Self::block("Teclado y mouse", keys).mt(px(22.))))
             .child(
                 Self::block(
                     "Proporción",
@@ -322,8 +353,21 @@ impl Editor {
                     )
                     .child(mono(format!("Salida {dims}"), 11., th.muted).mt(px(6.))),
             )
+            .child(self.section("Color"))
+            .child(tone)
             .child(self.section("Aparecer y desaparecer"))
             .children(fades)
+            .when(!untouched, |d| {
+                d.child(
+                    ghost(&th, "ed-start-over", 40., 12.)
+                        .w_full()
+                        .mt(px(22.))
+                        .child(icon("reset", 15., soft(&th)))
+                        .child("Empezar de cero")
+                        .tooltip(hint(&th, "Quita todos los cambios. Ctrl Z los devuelve."))
+                        .on_click(cx.listener(|this, _, _, cx| this.start_over(cx))),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -348,6 +392,150 @@ impl Editor {
                             ),
                     ),
             )
+    }
+
+    fn keys_block(&mut self, cx: &mut Context<Self>) -> Div {
+        let th = self.th;
+        let Some(keys) = self.open.as_ref().map(|o| o.doc.edit.keys) else {
+            return div();
+        };
+        let on = keys.show == Show::On;
+        let show = self
+            .switch_row(
+                "ed-keys-show",
+                "Mostrar en el video",
+                "Las teclas y los clics que hiciste en la partida.",
+                on,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_keys(cx)));
+        if !on {
+            return div().child(show);
+        }
+        let mut shape = Segments::new(
+            "ed-keys-shape",
+            vec!["Completo".into(), "Compacto".into()],
+            usize::from(keys.compact),
+        );
+        shape.text = 12.;
+        let shape = self.segments(shape, cx, |this, i, cx| {
+            this.act(cx, |doc| doc.change(|edit| edit.keys.compact = i == 1));
+        });
+        let sizes = UNITS.iter().map(|unit| unit.1.into()).collect();
+        let mut size = Segments::new("ed-keys-size", sizes, keys.size);
+        size.text = 12.;
+        let size = self.segments(size, cx, |this, i, cx| {
+            this.act(cx, |doc| doc.change(|edit| edit.keys.size = i));
+        });
+        let hover = veil(&th, 0.05);
+        let spots = SPOTS.into_iter().enumerate().map(|(i, name)| {
+            let on = keys.spot == i;
+            div()
+                .id(("ed-keys-spot", i))
+                .relative()
+                .w(relative(0.316))
+                .h(px(34.))
+                .rounded(px(9.))
+                .border_1()
+                .border_color(if on { th.accent } else { veil(&th, 0.08) })
+                .bg(if on {
+                    hexa(super::theme::ACCENT, 0.08)
+                } else {
+                    sunk(&th, 0.25)
+                })
+                .when(!on, |d| d.hover(move |s| s.bg(hover)))
+                .cursor_pointer()
+                .tooltip(hint(&th, name))
+                .flex()
+                .p(px(6.))
+                .map(|d| match i % 3 {
+                    0 => d.justify_start(),
+                    1 => d.justify_center(),
+                    _ => d.justify_end(),
+                })
+                .map(|d| {
+                    if i < 3 {
+                        d.items_start()
+                    } else {
+                        d.items_end()
+                    }
+                })
+                .child(div().w(px(20.)).h(px(8.)).rounded(px(3.)).bg(if on {
+                    th.accent
+                } else {
+                    soft(&th)
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.act(cx, |doc| doc.change(|edit| edit.keys.spot = i));
+                }))
+        });
+        let spots: Vec<_> = spots.collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(show)
+            .child(shape)
+            .child(size)
+            .child(div().flex().flex_wrap().gap(px(7.)).children(spots))
+    }
+
+    fn tone_block(&mut self, cx: &mut Context<Self>) -> Div {
+        let th = self.th;
+        let Some(tone) = self.open.as_ref().map(|o| o.doc.edit.tone) else {
+            return div();
+        };
+        let labels = TONES.iter().map(|t| t.1.into()).collect();
+        let on = TONES.iter().position(|t| t.0 == tone);
+        let mut presets = Segments::new("ed-tone", labels, on.unwrap_or(0));
+        presets.text = 12.;
+        let presets = self.segments(presets, cx, |this, i, cx| {
+            this.act(cx, |doc| doc.change(|edit| edit.tone = TONES[i].0));
+        });
+        type Part = fn(&mut Tone) -> &mut i32;
+        let parts: [(&str, i32, Part); 3] = [
+            ("Luz", tone.light, |t| &mut t.light),
+            ("Contraste", tone.contrast, |t| &mut t.contrast),
+            ("Color", tone.color, |t| &mut t.color),
+        ];
+        let rows = parts
+            .into_iter()
+            .enumerate()
+            .map(|(n, (label, value, part))| {
+                let step =
+                    |id: &'static str, name: &'static str, by: i32, cx: &mut Context<Self>| {
+                        let free = (value + by).abs() <= 100;
+                        tool(&th, (id, n), 28., 8., name, 15., free).when(free, |d| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                this.act(cx, |doc| {
+                                    doc.change(|edit| *part(&mut edit.tone) = value + by);
+                                });
+                            }))
+                        })
+                    };
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(34.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.))
+                            .text_color(th.secondary)
+                            .child(label),
+                    )
+                    .child(step("ed-tone-less", "minus", -5, cx))
+                    .child(
+                        mono(format!("{value:+}").replace("+0", "0"), 12., th.text)
+                            .w(px(48.))
+                            .text_center(),
+                    )
+                    .child(step("ed-tone-more", "plus", 5, cx))
+            });
+        let rows: Vec<_> = rows.collect();
+        div()
+            .mt(px(10.))
+            .child(presets)
+            .child(div().mt(px(6.)).children(rows))
     }
 
     fn framing_block(&mut self, cx: &mut Context<Self>) -> Div {
@@ -525,6 +713,13 @@ impl Editor {
         let letter = self.segments(letter, cx, |this, i, cx| {
             this.restyle(cx, |text| text.font = [Letter::Title, Letter::Mono][i]);
         });
+        let labels = MOTIONS.iter().map(|m| m.1.into()).collect();
+        let on = MOTIONS.iter().position(|m| m.0 == text.motion).unwrap_or(0);
+        let mut motion = Segments::new("ed-text-motion", labels, on);
+        motion.text = 12.;
+        let motion = self.segments(motion, cx, |this, i, cx| {
+            this.restyle(cx, |text| text.motion = MOTIONS[i].0);
+        });
         let known = COLORS.iter().position(|c| c.0 == text.color);
         // El aro naranja va separado del color para que se note sobre el naranja.
         let ring = |on: bool| {
@@ -621,6 +816,7 @@ impl Editor {
                     .child(Self::block("Letra", letter)),
             )
             .child(colors)
+            .child(Self::block("Entrada", motion))
             .child(
                 self.switch_row(
                     "ed-text-back",

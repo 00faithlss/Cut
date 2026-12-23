@@ -3,6 +3,7 @@ use super::theme::px;
 use super::{
     Studio, Tab,
     theme::{self, Theme, hexa},
+    welcome::Spot,
     widgets::{self, icon, mark},
 };
 use crate::controller::Command as C;
@@ -268,21 +269,29 @@ impl Studio {
             .w(px(98.))
             .py(px(22.))
             .child(self.nav_item(th, "nav-capture", Tab::Capture, "Captura", "wave", cx))
-            .child(self.nav_item(th, "nav-clips", Tab::Clips, "Clips", "film", cx))
+            .child(
+                self.nav_item(th, "nav-clips", Tab::Clips, "Clips", "film", cx)
+                    .children(self.spot(Spot::Clips)),
+            )
             // La Biblioteca y el Editor se abren en su propia ventana.
             .child(
                 self.window_item(th, "nav-library", "library", "Biblioteca")
+                    .children(self.spot(Spot::Library))
                     .on_click(cx.listener(|this, _, _, cx| this.set_tab(Tab::Library, cx))),
             )
             .child(
                 self.window_item(th, "nav-editor", "scissors", "Editor")
+                    .children(self.spot(Spot::Editor))
                     .on_click(cx.listener(move |this, _, _, _| {
                         if let Err(error) = super::editor::launch(light, &this.state.directory) {
                             this.controller.notice(error.to_string());
                         }
                     })),
             )
-            .child(self.nav_item(th, "nav-settings", Tab::Settings, "Ajustes", "sliders", cx))
+            .child(
+                self.nav_item(th, "nav-settings", Tab::Settings, "Ajustes", "sliders", cx)
+                    .children(self.spot(Spot::Settings)),
+            )
             .child(div().flex_1())
             // Abre el formulario de la web con la versión instalada.
             .child(

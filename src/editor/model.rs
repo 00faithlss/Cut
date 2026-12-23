@@ -3,20 +3,25 @@
 //! (`start..end`). The space between two fragments of a track is a gap of that track
 //! only: closing it slides the rest of THAT track left; the other tracks don't move.
 
+use super::overlay::{Overlay, Show};
 use crate::codec::Codec;
 
 pub const MIN_FRAGMENT: f64 = 0.5;
 const SPLIT_MARGIN: f64 = 0.2;
+/// Lo más que puede durar una imagen congelada.
+pub(super) const MAX_HOLD: f64 = 60.;
 pub(super) const EPS: f64 = 0.01;
 const HISTORY: usize = 50;
-pub const ZOOMS: [f64; 4] = [1., 2., 4., 8.];
+pub const ZOOMS: [f64; 6] = [1., 2., 4., 8., 16., 32.];
 /// Velocidades de un fragmento: cuánto del clip pasa por cada segundo del video.
-pub const SPEEDS: [(f64, &str); 5] = [
+pub const SPEEDS: [(f64, &str); 7] = [
     (0.25, "0,25×"),
     (0.5, "0,5×"),
+    (0.75, "0,75×"),
     (1., "1×"),
     (1.5, "1,5×"),
     (2., "2×"),
+    (4., "4×"),
 ];
 pub const FADES: [(f64, &str); 4] = [(0., "Sin efecto"), (0.5, "0,5 s"), (1., "1 s"), (2., "2 s")];
 
@@ -32,6 +37,39 @@ pub struct Seg {
     /// Fragmento de audio silenciado, sin tocar el resto de la pista.
     #[serde(default)]
     pub mute: bool,
+    /// Instante del clip que se queda quieto en pantalla. El fragmento conserva su propio
+    /// `start..end`, así que se corta y se recorta como los demás.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<f64>,
+}
+
+/// Luz, contraste y color de todo el video, de -100 a 100.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct Tone {
+    pub light: i32,
+    pub contrast: i32,
+    pub color: i32,
+}
+
+impl Tone {
+    pub fn neutral(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+pub const TONES: [(Tone, &str); 4] = [
+    (tone(0, 0, 0), "Original"),
+    (tone(5, 15, 35), "Vivo"),
+    (tone(-5, 25, -25), "Cine"),
+    (tone(0, 15, -100), "B/N"),
+];
+
+const fn tone(light: i32, contrast: i32, color: i32) -> Tone {
+    Tone {
+        light,
+        contrast,
+        color,
+    }
 }
 
 fn normal_speed() -> f64 {
@@ -56,6 +94,7 @@ impl Seg {
             media: None,
             speed: 1.,
             mute: false,
+            hold: None,
         }
     }
     /// How long it lasts on the timeline.
@@ -69,6 +108,10 @@ impl Seg {
     /// Source time shown at timeline time `t`.
     pub fn source(&self, t: f64) -> f64 {
         self.start + (t - self.at) * self.speed
+    }
+    /// Instante del clip que se ve en `t`: el mismo siempre si la imagen está congelada.
+    pub fn shown(&self, t: f64) -> f64 {
+        self.hold.unwrap_or_else(|| self.source(t))
     }
 }
 
@@ -163,6 +206,11 @@ pub struct Edit {
     pub zooms: Vec<super::items::Zoom>,
     #[serde(default)]
     pub markers: Vec<f64>,
+    #[serde(default)]
+    pub tone: Tone,
+    /// Las teclas y el mouse, si se grabaron con el clip.
+    #[serde(default)]
+    pub keys: Overlay,
 }
 
 impl Edit {
@@ -176,6 +224,8 @@ impl Edit {
             texts: Vec::new(),
             zooms: Vec::new(),
             markers: Vec::new(),
+            tone: Tone::default(),
+            keys: Overlay::default(),
         }
     }
 
@@ -452,6 +502,33 @@ impl Doc {
         self.t = at;
     }
 
+    /// Vuelve a una edición guardada; los archivos añadidos van con su duración.
+    pub fn restore(&mut self, edit: Edit, durations: impl Iterator<Item = f64>) {
+        self.durations = durations.enumerate().collect();
+        self.edit = edit;
+        self.hist.clear();
+        self.fut.clear();
+        self.sel = Sel::None;
+        self.t = 0.;
+    }
+
+    fn fresh(&self) -> Edit {
+        Edit::fresh(self.dur, self.names.len())
+    }
+
+    /// Sin ningún cambio sobre el clip.
+    pub fn untouched(&self) -> bool {
+        self.edit == self.fresh()
+    }
+
+    /// Quita todos los cambios; se puede deshacer.
+    pub fn start_over(&mut self) {
+        let fresh = self.fresh();
+        self.change(|edit| *edit = fresh);
+        self.sel = Sel::None;
+        self.t = 0.;
+    }
+
     pub fn frame(&self) -> f64 {
         1. / self.fps
     }
@@ -459,12 +536,29 @@ impl Doc {
     // ---------- changes not exported yet ----------
 
     pub fn dirty(&self) -> bool {
-        // Los marcadores no salen en el video.
-        let bare = |edit: &Edit| Edit {
-            markers: Vec::new(),
-            ..edit.clone()
-        };
-        self.edit != self.clean && bare(&self.edit) != bare(&self.clean)
+        // Los marcadores no salen en el video. Nombrarlo todo obliga a decidir aquí qué
+        // pasa con cada campo nuevo.
+        let Edit {
+            video,
+            tracks,
+            fade_in,
+            fade_out,
+            pitch,
+            texts,
+            zooms,
+            markers: _,
+            tone,
+            keys,
+        } = &self.edit;
+        let clean = &self.clean;
+        *video != clean.video
+            || *tracks != clean.tracks
+            || (*fade_in, *fade_out) != (clean.fade_in, clean.fade_out)
+            || *pitch != clean.pitch
+            || *texts != clean.texts
+            || *zooms != clean.zooms
+            || *tone != clean.tone
+            || *keys != clean.keys
     }
 
     pub fn mark_exported(&mut self, edit: &Edit) {
@@ -491,6 +585,16 @@ impl Doc {
             0 => {}
             1 => out.push("Velocidad cambiada en 1 fragmento".into()),
             n => out.push(format!("Velocidad cambiada en {n} fragmentos")),
+        }
+        if !self.edit.tone.neutral() {
+            out.push("Color ajustado".into());
+        }
+        if self.edit.keys != Overlay::default() {
+            out.push(if self.edit.keys.show == Show::On {
+                "Teclado y mouse ajustados".into()
+            } else {
+                "Teclado y mouse ocultos".into()
+            });
         }
         if fragments > 1 {
             out.push(format!(
@@ -613,7 +717,7 @@ impl Doc {
         let Some(old) = self.edit.video.get(i).copied() else {
             return;
         };
-        if old.speed == speed {
+        if old.speed == speed || old.hold.is_some() {
             return;
         }
         self.change(|edit| edit.set_speed(i, speed));
@@ -812,7 +916,11 @@ impl Doc {
                     self.dur
                 };
                 let next = segs.get(i + 1).map_or(limit, |n| n.at);
-                let high = next.min(g.at + (self.source_duration(media) - g.start) / g.speed);
+                let source = match g.hold {
+                    Some(_) => MAX_HOLD,
+                    None => self.source_duration(media),
+                };
+                let high = next.min(g.at + (source - g.start) / g.speed);
                 let v = v.max(g.at + MIN_FRAGMENT).min(high);
                 Seg {
                     end: g.source(v),
@@ -899,7 +1007,7 @@ impl Doc {
             edit.tracks[track].segs = edit
                 .video
                 .iter()
-                .filter(|segment| segment.media == media)
+                .filter(|segment| segment.media == media && segment.hold.is_none())
                 .map(|segment| Seg {
                     media: None,
                     ..*segment
@@ -1154,6 +1262,8 @@ pub const MAX_MB: [u32; 4] = [20, 25, 50, 100];
 pub const RES: [u32; 2] = [1080, 720];
 pub const FPS: [u32; 2] = [60, 30];
 pub const BITRATES: [u32; 3] = [25, 15, 10];
+/// Lo que ocupan la pista de audio y el índice del archivo en "Liviano", en Mb/s.
+const LIGHT_AUDIO: f64 = 0.14;
 
 /// The clip as it was recorded.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1247,19 +1357,23 @@ impl Settings {
         let short = clip.short();
         if self.preset == Preset::Light {
             let max = f64::from(self.max_mb);
-            let br = (max * 8. * 0.94 / total - 0.16).max(0.3);
-            let h = if br >= 5. {
-                short.min(1080)
-            } else if br >= 2.5 {
-                short.min(720)
-            } else {
-                short.min(480)
+            // Más de lo que tiene el clip solo agranda el archivo.
+            let br = (max * 8. * 0.97 / total - LIGHT_AUDIO)
+                .min(clip.mbps)
+                .max(0.3);
+            // Es el máximo que se intenta: al exportar se mide el clip y, si es muy movido
+            // para lo que entra, se baja.
+            let (h, fps) = match br {
+                10.0.. => (1440, 60),
+                0.9.. => (1080, 60),
+                0.6.. => (720, 60),
+                _ => (720, 30),
             };
             return Effective {
-                h,
-                fps: clip.fps.min(if br < 3. { 30 } else { 60 }),
+                h: short.min(h),
+                fps: clip.fps.min(fps),
                 br: (br * 10.).round() / 10.,
-                mb: ((br + 0.16) * total / 8.).min(max),
+                mb: ((br + LIGHT_AUDIO) * total / 8.).min(max),
                 low: br < 1.,
             };
         }
@@ -1746,12 +1860,18 @@ mod tests {
         assert!(s.reencode(&f));
         s.max_mb = 25;
         let e = s.effective(clip, 41.7);
-        // The example of the design: 25 MB, 4,3 Mb/s, 720p, 60 FPS.
-        assert_eq!((e.h, e.fps, e.br), (720, 60, 4.3));
+        assert_eq!((e.h, e.fps, e.br), (1080, 60, 4.5));
         assert!(e.mb <= 25. && !e.low);
+        s.max_mb = 20;
+        for (total, size) in [(30., (1080, 60)), (120., (1080, 60)), (200., (720, 60))] {
+            let e = s.effective(clip, total);
+            assert_eq!((e.h, e.fps), size);
+        }
+        // Un tramo corto no pesa más que el original.
+        assert_eq!(s.effective(clip, 2.).br, 40.);
         s.max_mb = 10;
         let e = s.effective(clip, 300.);
-        assert_eq!((e.h, e.fps), (480, 30));
+        assert_eq!((e.h, e.fps), (720, 30));
         assert!(e.low);
         s.pick_preset(Preset::Social, &mut f, clip);
         assert_eq!(

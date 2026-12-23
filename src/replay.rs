@@ -15,7 +15,10 @@ use win_native_media::{CaptureTarget, VideoConfig, encoder::EncodedSample};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
-        Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12},
+        Graphics::{
+            Direct3D11::{ID3D11Device, ID3D11Texture2D},
+            Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12},
+        },
         System::SystemInformation::GetTickCount64,
         System::Threading::{
             CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, INFINITE,
@@ -31,10 +34,12 @@ use crate::{
     clip_name,
     codec::{Codec, Parameters},
     cursor::Cursor,
+    editor::{compose::Compositor, overlay::Overlay},
     gpu::Encoder,
-    mp4,
+    keys, mp4,
     scale::Scaler,
     screenshot,
+    wave::{Tape, Wave},
 };
 
 #[path = "replay_store.rs"]
@@ -191,10 +196,11 @@ pub struct Replay {
     clock: Arc<audio::Clock>,
     data: Arc<Mutex<Buffer>>,
     audio: audio::Tracks,
-    meters: Arc<AtomicBool>,
+    meters: Arc<audio::Meters>,
     notices: audio::Notices,
     settings: audio::SharedSettings,
     shots: mpsc::Sender<screenshot::Request>,
+    keys: keys::Shared,
     worker: Option<JoinHandle<()>>,
     audio_worker: Option<JoinHandle<()>>,
 }
@@ -218,6 +224,8 @@ impl Replay {
         if matches!(target, CaptureTarget::Window(_)) {
             crate::compat::Capabilities::current()?.check_window_capture(profile.cursor)?;
         }
+        let watched = profile.target()?;
+        let live = Arc::new(keys::Live::default());
         let window = match target {
             CaptureTarget::Window(handle) => Some(handle),
             CaptureTarget::Monitor(_) => None,
@@ -244,6 +252,7 @@ impl Replay {
             let include_cursor = profile.cursor;
             let disk = profile.on_disk();
             let codec = profile.codec;
+            let live = Arc::clone(&live);
             move || {
                 if let Err(error) = record(
                     RecordingRequest {
@@ -255,6 +264,7 @@ impl Replay {
                         codec,
                         force_software,
                         shots: shot_requests,
+                        keys: live,
                     },
                     &stop,
                     &data,
@@ -285,7 +295,15 @@ impl Replay {
         profile.fps = effective.fps;
         profile.bitrate = effective.bitrate / 1_000_000;
         profile.codec = codec;
-        let meters = Arc::new(AtomicBool::new(false));
+        // Sin las teclas, el clip se graba igual.
+        // El margen cubre el fotograma clave anterior al historial, donde empieza el clip.
+        let kept = retain + Duration::from_secs(5);
+        let keys =
+            keys::watch(watched, clock.clone(), stop.clone(), kept, live).unwrap_or_default();
+        let meters = Arc::new(audio::Meters {
+            live: AtomicBool::new(false),
+            tape: Mutex::new(Wave::replay(retain)),
+        });
         let audio_start = thread::Builder::new().name("cut-audio".into()).spawn({
             let meters = Arc::clone(&meters);
             let stop = Arc::clone(&stop);
@@ -324,6 +342,7 @@ impl Replay {
             notices,
             settings,
             shots,
+            keys,
             worker: Some(worker),
             audio_worker: Some(audio_worker),
         })
@@ -334,16 +353,23 @@ impl Replay {
     }
 
     pub fn set_meters(&self, visible: bool) {
-        self.meters.store(visible, Ordering::Relaxed);
+        self.meters.live.store(visible, Ordering::Relaxed);
     }
 
-    pub fn levels(&self) -> std::collections::HashMap<String, f64> {
-        self.audio
-            .lock()
-            .unwrap()
+    /// Lo último que sonó en cada fuente.
+    pub fn waves(&self) -> std::collections::HashMap<String, Vec<u8>> {
+        let now = self.clock.now().unwrap_or_default();
+        let audio = self.audio.lock().unwrap();
+        audio
             .iter()
-            .map(|(id, track)| (id.clone(), track.level))
+            .filter(|(id, _)| *id != "mix")
+            .map(|(id, track)| (id.clone(), track.wave.recent(now)))
             .collect()
+    }
+
+    /// El audio de todo el replay, también el de mientras la ventana estaba cerrada.
+    pub fn tape(&self) -> Tape {
+        self.meters.tape.lock().unwrap().tape(self.profile.seconds)
     }
 
     pub fn metrics(&self) -> (usize, Option<u32>) {
@@ -404,6 +430,7 @@ impl Replay {
                     ),
                 }
             },
+            keys: self.keys.lock().unwrap().since(origin),
             audio_history: Arc::clone(&self.audio),
             audio_ready_at: std::time::Instant::now() + Duration::from_millis(250),
         })
@@ -441,6 +468,7 @@ impl Replay {
             },
             audio: Arc::clone(&self.audio),
             settings: Arc::clone(&self.settings),
+            keys: Arc::clone(&self.keys),
             window: self.window,
         };
         crate::recording::start(source, directory, done)
@@ -505,6 +533,7 @@ pub struct Snapshot {
     video: mp4::Video,
     samples: Vec<Frame>,
     audio: mp4::Audio,
+    keys: keys::Record,
     audio_history: audio::Tracks,
     audio_ready_at: std::time::Instant,
 }
@@ -550,7 +579,8 @@ impl Snapshot {
             .capture_directory(directory, &self.folder);
         fs::create_dir_all(directory)?;
         let (temp, file) = clip_name::create_temporary(directory, &self.name)?;
-        let result = mp4::write(&temp, file, &self.video, &self.samples, &self.audio)
+        let keys = self.keys.presses(end - origin);
+        let result = mp4::write(&temp, file, &self.video, &self.samples, &self.audio, &keys)
             .and_then(|_| clip_name::publish(&temp, directory, &self.name).map_err(Into::into));
         if result.is_err() {
             let _ = fs::remove_file(&temp);
@@ -569,6 +599,7 @@ struct RecordingRequest {
     codec: Codec,
     force_software: bool,
     shots: mpsc::Receiver<screenshot::Request>,
+    keys: Arc<keys::Live>,
 }
 
 fn record(
@@ -636,6 +667,7 @@ fn record_frames(
         codec,
         force_software,
         shots,
+        keys,
     } = request;
     // El hilo posee la sesión de captura, las texturas y el codificador.
     let _apartment = crate::com::Mta::enter()?;
@@ -664,7 +696,8 @@ fn record_frames(
         config.height,
         config.fps
     );
-    let (mut nv12, mut cursor) = scaling(&capture, source_size, include_cursor, target, &config)?;
+    let (mut nv12, mut layer) = scaling(&capture, source_size, include_cursor, target, &config)?;
+    let mut painter = Painter::new(capture.device(), &config);
     let timer = FrameTimer::new();
     ready
         .send((config, codec, software))
@@ -715,12 +748,13 @@ fn record_frames(
                 timer.wait(Duration::from_millis(1));
                 continue;
             };
+            painter.follow(&keys);
             if capture.generation() != generation {
                 // Windows reabrió la duplicación, quizá con otra resolución o giro: el
                 // codificador, el reloj y el historial siguen; el escalado se rehace.
                 generation = capture.generation();
                 let size = capture.size();
-                (nv12, cursor) = scaling(&capture, size, include_cursor, target, &config)
+                (nv12, layer) = scaling(&capture, size, include_cursor, target, &config)
                     .map_err(|error| format!("Captura: {error}"))?;
                 crate::log_info!(
                     "Captura: origen {}x{} → {}x{} tras reabrir la pantalla.",
@@ -732,30 +766,48 @@ fn record_frames(
                 source_size = size;
                 turns = capture.turns();
             }
-            let mut grab = || match &mut cursor {
-                Some((bgra, target, cursor)) => {
-                    // Conserva el cursor como capa independiente durante la captura del monitor.
-                    capture.with_frame(clock, Some(cursor), |frame, cursor| {
-                        screenshot::serve(&shots, frame, turns);
-                        if let Some(cursor) = cursor.filter(|cursor| cursor.needs_composition()) {
-                            bgra.stretch(frame, target, 0)?;
-                            nv12.stretch_texture(
-                                cursor.render(target),
-                                config.width,
-                                config.height,
-                                &input.texture,
-                                input.index,
-                            )?;
-                        } else {
-                            nv12.stretch(frame, &input.texture, input.index)?;
-                        }
-                        Ok(())
-                    })
+            if painter.overlay.is_some() && layer.is_none() {
+                match Layer::new(&capture, source_size, false, &config) {
+                    Ok(created) => layer = Some(created),
+                    Err(error) => painter.fail(&*error),
                 }
-                None => capture.with_frame(clock, None, |frame, _| {
+            }
+            let mut grab = || {
+                let (mut flat, cursor) = match &mut layer {
+                    Some(Layer {
+                        bgra,
+                        target,
+                        cursor,
+                        shown,
+                    }) => (Some((bgra, target, shown)), cursor.as_mut()),
+                    None => (None, None),
+                };
+                capture.with_frame(clock, cursor, |frame, cursor| {
                     screenshot::serve(&shots, frame, turns);
-                    Ok(nv12.stretch(frame, &input.texture, input.index)?)
-                }),
+                    // Conserva el cursor como capa independiente durante la captura del monitor.
+                    let cursor = cursor.filter(|cursor| cursor.needs_composition());
+                    if let Some((_, _, shown)) = &mut flat {
+                        **shown = None;
+                    }
+                    let Some((bgra, target, shown)) = flat
+                        .as_mut()
+                        .filter(|_| cursor.is_some() || painter.overlay.is_some())
+                    else {
+                        painter.drawn = None;
+                        return Ok(nv12.stretch(frame, &input.texture, input.index)?);
+                    };
+                    bgra.stretch(frame, target, 0)?;
+                    let image = cursor.map_or(&**target, |cursor| cursor.render(target));
+                    **shown = Some(image.clone());
+                    nv12.stretch_texture(
+                        &painter.paint(image),
+                        config.width,
+                        config.height,
+                        &input.texture,
+                        input.index,
+                    )?;
+                    Ok(())
+                })
             };
             let mut source = grab()?;
             // DXGI ya espera una presentación. La captura de ventana es inmediata.
@@ -772,7 +824,20 @@ fn record_frames(
             }
             if source || last_frame.is_some() {
                 if let Some(previous) = last_frame.as_ref().filter(|_| !source) {
-                    encoder.repeat(previous, &input);
+                    // Con la pantalla quieta también se pulsan teclas.
+                    let still = layer.as_ref().and_then(|layer| layer.shown.as_ref());
+                    if let Some(image) = still.filter(|_| painter.outdated()) {
+                        nv12.stretch_texture(
+                            &painter.paint(image),
+                            config.width,
+                            config.height,
+                            &input.texture,
+                            input.index,
+                        )?;
+                        last_frame = Some(input.clone());
+                    } else {
+                        encoder.repeat(previous, &input);
+                    }
                 }
                 let behind = now.saturating_sub(next);
                 if next.is_zero() {
@@ -824,21 +889,121 @@ fn record_frames(
     Ok(())
 }
 
-type CursorLayer = (
-    Scaler,
-    windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
-    Cursor,
-);
+/// La imagen en color, antes de pasar a NV12, para dibujarle encima.
+struct Layer {
+    bgra: Scaler,
+    target: ID3D11Texture2D,
+    cursor: Option<Cursor>,
+    /// La última imagen, todavía sin las teclas.
+    shown: Option<ID3D11Texture2D>,
+}
 
-/// Escalado a NV12 y, si se pide en una pantalla, la capa del cursor, para el tamaño
-/// de origen actual.
+impl Layer {
+    fn new(
+        capture: &Capture,
+        source_size: (u32, u32),
+        include_cursor: bool,
+        config: &VideoConfig,
+    ) -> Result<Self> {
+        let (width, height) = (config.width, config.height);
+        let bgra = Scaler::new(
+            capture.device(),
+            source_size,
+            width,
+            height,
+            config.fps,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+        )?;
+        let target = bgra.create_target()?;
+        let cursor = include_cursor
+            .then(|| Cursor::new(capture.device(), &target, width, height))
+            .transpose()?;
+        Ok(Self {
+            bgra,
+            target,
+            cursor,
+            shown: None,
+        })
+    }
+}
+
+/// Dibuja las teclas en los fotogramas. Si falla, el clip se graba igual, sin ellas.
+struct Painter {
+    device: ID3D11Device,
+    size: (u32, u32),
+    compositor: Option<Compositor>,
+    failed: bool,
+    /// Lo que hay que dibujar ahora y lo que lleva el último fotograma.
+    overlay: Option<(Overlay, u32)>,
+    drawn: Option<(Overlay, u32)>,
+}
+
+impl Painter {
+    fn new(device: &ID3D11Device, config: &VideoConfig) -> Self {
+        let mut painter = Self {
+            device: device.clone(),
+            size: (config.width, config.height),
+            compositor: None,
+            failed: false,
+            overlay: None,
+            drawn: None,
+        };
+        if keys::painted().is_some() {
+            painter.prepare();
+        }
+        painter
+    }
+
+    fn prepare(&mut self) {
+        if self.compositor.is_none() && !self.failed {
+            match Compositor::new(&self.device) {
+                Ok(compositor) => self.compositor = Some(compositor),
+                Err(error) => self.fail(&*error),
+            }
+        }
+    }
+
+    fn fail(&mut self, error: &dyn std::error::Error) {
+        crate::log_warn!("No se pudieron dibujar las teclas en el video: {error}");
+        self.failed = true;
+        self.overlay = None;
+    }
+
+    fn follow(&mut self, live: &keys::Live) {
+        self.overlay = live
+            .get()
+            .filter(|_| !self.failed)
+            .and_then(|pressed| Some((keys::painted()?, pressed)));
+    }
+
+    fn outdated(&self) -> bool {
+        self.overlay != self.drawn
+    }
+
+    fn paint(&mut self, image: &ID3D11Texture2D) -> ID3D11Texture2D {
+        if self.overlay.is_some() {
+            self.prepare();
+        }
+        self.drawn = self.overlay;
+        if let (Some(keys), Some(compositor)) = (self.overlay, &mut self.compositor) {
+            match compositor.over(image, self.size, keys) {
+                Ok(painted) => return painted,
+                Err(error) => self.fail(&*error),
+            }
+        }
+        image.clone()
+    }
+}
+
+/// Escalado a NV12 y, si se pide el cursor en una pantalla, la capa donde se dibuja, para
+/// el tamaño de origen actual.
 fn scaling(
     capture: &Capture,
     source_size: (u32, u32),
     include_cursor: bool,
     target: CaptureTarget,
     config: &VideoConfig,
-) -> Result<(Scaler, Option<CursorLayer>)> {
+) -> Result<(Scaler, Option<Layer>)> {
     let nv12 = Scaler::new(
         capture.device(),
         source_size,
@@ -847,22 +1012,10 @@ fn scaling(
         config.fps,
         DXGI_FORMAT_NV12,
     )?;
-    let cursor = if include_cursor && matches!(target, CaptureTarget::Monitor(_)) {
-        let bgra = Scaler::new(
-            capture.device(),
-            source_size,
-            config.width,
-            config.height,
-            config.fps,
-            DXGI_FORMAT_B8G8R8A8_UNORM,
-        )?;
-        let target = bgra.create_target()?;
-        let cursor = Cursor::new(capture.device(), &target, config.width, config.height)?;
-        Some((bgra, target, cursor))
-    } else {
-        None
-    };
-    Ok((nv12, cursor))
+    let layer = (include_cursor && matches!(target, CaptureTarget::Monitor(_)))
+        .then(|| Layer::new(capture, source_size, true, config))
+        .transpose()?;
+    Ok((nv12, layer))
 }
 
 /// Cuenta lo que realmente entra al replay para el registro de diagnóstico: un clip
@@ -997,7 +1150,7 @@ mod tests {
                 data: vec![0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c],
             })]
             .into(),
-            level: 0.0,
+            wave: Default::default(),
         };
         let cases = [
             (mp4::Audio::Mixed(Some(track("Mezcla"))), 1),
@@ -1019,7 +1172,14 @@ mod tests {
                 std::process::id()
             ));
             let result = (|| -> Result<_> {
-                mp4::write(&path, fs::File::create(&path)?, &video, &frames, &audio)?;
+                mp4::write(
+                    &path,
+                    fs::File::create(&path)?,
+                    &video,
+                    &frames,
+                    &audio,
+                    &[],
+                )?;
                 assert!(
                     fs::read(&path)?
                         .windows(15)
@@ -1085,13 +1245,16 @@ mod tests {
             "cut-duration-regression-{}.mp4",
             std::process::id()
         ));
+        let pressed = [(0., 1), (0.25, 3), (0.5, 0)];
         mp4::write(
             &path,
             fs::File::create(&path)?,
             &video,
             &frames,
             &mp4::Audio::Mixed(None),
+            &pressed,
         )?;
+        assert_eq!(mp4::presses(&path), pressed);
         let file = fs::File::open(&path)?;
         let reader = ::mp4::Mp4Reader::read_header(
             std::io::BufReader::new(file),
@@ -1178,7 +1341,7 @@ mod tests {
             name: "Mezcla".into(),
             channels,
             packets: Default::default(),
-            level: 0.,
+            wave: Default::default(),
         };
         for i in 1..=count {
             let sample = reader.read_sample(id, i)?.ok_or("Falta muestra de audio")?;
@@ -1198,6 +1361,7 @@ mod tests {
             &video,
             &frames,
             &mp4::Audio::Mixed(Some(history)),
+            &[],
         )?;
         let file = fs::File::open(&path)?;
         let reader = ::mp4::Mp4Reader::read_header(

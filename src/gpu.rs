@@ -134,6 +134,21 @@ impl Encoder {
     }
 
     pub fn new(device: &ID3D11Device, config: VideoConfig, codec: Codec) -> Result<Self> {
+        Self::with(device, config, codec, false)
+    }
+
+    /// Para exportar sin prisa: reparte los bits entre escenas en vez de gastar siempre los
+    /// mismos. Puede pasarse del bitrate pedido, así que quien llama mide el resultado.
+    pub fn careful(device: &ID3D11Device, config: VideoConfig) -> Result<Self> {
+        Self::with(device, config, Codec::H264, true)
+    }
+
+    fn with(
+        device: &ID3D11Device,
+        config: VideoConfig,
+        codec: Codec,
+        careful: bool,
+    ) -> Result<Self> {
         unsafe {
             // La GPU también se usa desde los hilos internos del codificador.
             let context = device.GetImmediateContext()?;
@@ -142,11 +157,16 @@ impl Encoder {
             MEDIA_FOUNDATION
                 .get_or_init(|| MFStartup(MF_VERSION, MFSTARTUP_FULL))
                 .clone()?;
-            Self::open(device, config, codec)
+            Self::open(device, config, codec, careful)
         }
     }
 
-    unsafe fn open(device: &ID3D11Device, config: VideoConfig, codec: Codec) -> Result<Self> {
+    unsafe fn open(
+        device: &ID3D11Device,
+        config: VideoConfig,
+        codec: Codec,
+        careful: bool,
+    ) -> Result<Self> {
         unsafe {
             let (transform, activate) = hardware_transform(device, codec)?;
             let shutdown = Shutdown {
@@ -171,6 +191,21 @@ impl Encoder {
                     let _ = settings.SetValue(&key, &VARIANT::from(value));
                 }
                 let _ = settings.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
+                if careful {
+                    let peak = eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32;
+                    // Cada controlador admite lo que quiere; lo que falte queda como estaba.
+                    for (key, value) in [
+                        (CODECAPI_AVEncCommonRateControlMode, peak),
+                        (
+                            CODECAPI_AVEncCommonMaxBitRate,
+                            config.bitrate.saturating_mul(2),
+                        ),
+                        (CODECAPI_AVEncCommonQualityVsSpeed, 100),
+                        (CODECAPI_AVEncMPVGOPSize, config.keyframe_interval),
+                    ] {
+                        let _ = settings.SetValue(&key, &VARIANT::from(value));
+                    }
+                }
             }
             let output = video_type(&config, &codec.format())?;
             output.SetUINT32(&MF_MT_AVG_BITRATE, config.bitrate)?;

@@ -202,7 +202,11 @@ pub struct State {
     pub settings: audio::Settings,
     pub devices: audio::Catalog,
     pub tracks: Vec<audio::Source>,
-    pub levels: std::collections::HashMap<String, f64>,
+    /// Lo último que sonó en cada fuente y el audio de todo el replay.
+    #[serde(default)]
+    pub waves: std::collections::HashMap<String, Vec<u8>>,
+    #[serde(default)]
+    pub tape: crate::wave::Tape,
     pub mic_preview: bool,
     pub mic_preview_ready: bool,
     pub mic_preview_level: f64,
@@ -255,6 +259,8 @@ pub enum Command {
     Toggle,
     /// Cambió "Grabar solo con un juego abierto".
     GameOnly(bool),
+    /// Cambió "Mostrar teclado y mouse".
+    Keys(crate::keys::Mode),
     /// El juego abierto ahora, si hay alguno.
     Game(Option<String>),
     /// Grabar aunque no haya un juego, o volver a esperarlo.
@@ -358,7 +364,8 @@ impl Controller {
                 .settings,
             devices: audio::Catalog::default(),
             tracks: vec![],
-            levels: Default::default(),
+            waves: Default::default(),
+            tape: Default::default(),
             mic_preview: false,
             mic_preview_ready: false,
             mic_preview_level: 0.,
@@ -428,6 +435,7 @@ impl Controller {
         let settings = Arc::new(Mutex::new(Arc::new(self.read(|s| s.settings.clone()))));
         let prefs = crate::native_ui::preferences::Preferences::load();
         crate::clip_folder::set_added(&prefs.games);
+        crate::keys::set_mode(prefs.keys_mode());
         let mut watch = GameWatch {
             enabled: prefs.game_only,
             ..GameWatch::default()
@@ -730,6 +738,7 @@ impl Controller {
                             self.send(Command::StartCurrent);
                         }
                     }
+                    Command::Keys(mode) => crate::keys::set_mode(mode),
                     Command::GameOnly(enabled) => {
                         watch.enabled = enabled;
                         watch.forced = false;
@@ -1453,11 +1462,12 @@ impl Controller {
             if visible {
                 let (buffer_bytes, fresh_fps) = replay.as_ref().map_or((0, None), Replay::metrics);
                 let (seconds, error) = replay.as_ref().map_or((0, None), Replay::status);
-                let levels = replay
+                let waves = replay
                     .as_ref()
                     .filter(|_| active)
-                    .map(Replay::levels)
+                    .map(Replay::waves)
                     .unwrap_or_default();
+                let tape = replay.as_ref().map(Replay::tape).unwrap_or_default();
                 // Sólo avisa a la interfaz cuando algo cambió.
                 let (changed, shared) = self.read(|s| {
                     let shared = s.seconds != seconds
@@ -1467,7 +1477,8 @@ impl Controller {
                     (
                         shared
                             || s.buffer_bytes != buffer_bytes
-                            || s.levels != levels
+                            || s.waves != waves
+                            || s.tape.end != tape.end
                             || s.fresh_fps != fresh_fps,
                         shared,
                     )
@@ -1478,7 +1489,8 @@ impl Controller {
                         s.buffer_bytes = buffer_bytes;
                         s.fresh_fps = fresh_fps;
                         s.active = active;
-                        s.levels = levels;
+                        s.waves = waves;
+                        s.tape = tape;
                         s.notices = notices;
                         if let Some(error) = error {
                             s.notice = error;

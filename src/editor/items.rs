@@ -1,6 +1,6 @@
 //! Textos y zooms del montaje, y los cambios que mueven todo a la vez: quitar un tramo
 //! o alargarlo arrastra su audio, sus textos, sus zooms y los marcadores.
-use super::model::{Doc, EPS, Edit, MIN_FRAGMENT, Seg, Sel, Side, cut_at};
+use super::model::{Doc, EPS, Edit, MAX_HOLD, MIN_FRAGMENT, Seg, Sel, Side, cut_at};
 
 pub const COLORS: [(u32, &str); 6] = [
     (0xFFFFFF, "Blanco"),
@@ -11,7 +11,9 @@ pub const COLORS: [(u32, &str); 6] = [
     (0x111110, "Negro"),
 ];
 /// Alto de la letra como fracción del ancho de la imagen.
-pub const SIZES: [(f64, &str); 3] = [(0.034, "S"), (0.05, "M"), (0.072, "L")];
+pub const SIZES: [(f64, &str); 4] = [(0.034, "S"), (0.05, "M"), (0.072, "L"), (0.11, "XL")];
+/// Lo que tarda un texto en entrar y en salir.
+const MOVE: f64 = 0.3;
 pub const CLOSER: [(f64, &str); 3] = [(1.5, "1,5×"), (2., "2×"), (3., "3×")];
 pub const MAX_TEXT: usize = 60;
 /// Lo que dura acercarse o alejarse con la entrada suave.
@@ -22,6 +24,32 @@ const MIN_ITEM: f64 = 0.5;
 pub enum Font {
     Title,
     Mono,
+}
+
+/// Cómo entra un texto; sale siempre desvaneciéndose.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub enum Motion {
+    #[default]
+    None,
+    Fade,
+    Rise,
+    Pop,
+}
+
+pub const MOTIONS: [(Motion, &str); 4] = [
+    (Motion::None, "Ninguna"),
+    (Motion::Fade, "Aparecer"),
+    (Motion::Rise, "Subir"),
+    (Motion::Pop, "Saltar"),
+];
+
+/// Un texto a mitad de su animación.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct Pose {
+    pub alpha: f64,
+    /// Cuánto más abajo está, en altos de la imagen.
+    pub drop: f64,
+    pub scale: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -38,6 +66,11 @@ pub struct Text {
     /// Centro del texto en la imagen exportada, de 0 a 1.
     pub x: f64,
     pub y: f64,
+    #[serde(default)]
+    pub motion: Motion,
+    /// Solo en los textos que devuelve `texts_at`; `None` es el texto quieto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pose: Option<Pose>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -60,6 +93,35 @@ impl Text {
     }
     pub fn place(&mut self, x: f64, y: f64) {
         (self.x, self.y) = (x.clamp(0.05, 0.95), y.clamp(0.06, 0.94));
+    }
+
+    /// Dónde va la animación en `t`, o `None` si el texto ya está quieto.
+    fn posed(&self, t: f64) -> Option<Pose> {
+        let time = MOVE.min(self.len / 2.);
+        if self.motion == Motion::None || time <= 0. {
+            return None;
+        }
+        let enter = ((t - self.at) / time).clamp(0., 1.);
+        let leave = ((self.until() - t) / time).clamp(0., 1.);
+        if enter >= 1. && leave >= 1. {
+            return None;
+        }
+        let ease = 1. - (1. - enter).powi(3);
+        Some(Pose {
+            alpha: ease.min(leave),
+            drop: if self.motion == Motion::Rise {
+                0.05 * (1. - ease)
+            } else {
+                0.
+            },
+            // Se pasa un poco de su tamaño antes de quedarse quieto.
+            scale: if self.motion == Motion::Pop {
+                let back = enter - 1.;
+                0.6 + 0.4 * (1. + 2.7 * back.powi(3) + 1.7 * back.powi(2))
+            } else {
+                1.
+            },
+        })
     }
 }
 
@@ -107,7 +169,12 @@ impl Edit {
 
     pub fn texts_at(&self, t: f64) -> Vec<Text> {
         let shown = self.texts.iter().filter(|text| text.shows(t));
-        shown.cloned().collect()
+        shown
+            .map(|text| Text {
+                pose: text.posed(t),
+                ..text.clone()
+            })
+            .collect()
     }
 
     /// Lleva a otro sitio cada instante del montaje que no está en una pista.
@@ -134,7 +201,7 @@ impl Edit {
 
     /// Las pistas que van con el video: las suyas y las de los videos importados. La
     /// música agregada no se mueve.
-    fn glued(&mut self) -> impl Iterator<Item = &mut Vec<Seg>> {
+    pub(super) fn glued(&mut self) -> impl Iterator<Item = &mut Vec<Seg>> {
         let media: Vec<_> = self.video.iter().map(|seg| seg.media).collect();
         self.tracks
             .iter_mut()
@@ -205,7 +272,10 @@ impl Edit {
                     Side::In => old.start,
                     Side::Out => old.end,
                 };
-                media == own && (at - touched).abs() < 0.02 && (source - wanted).abs() < 0.02
+                old.hold.is_none()
+                    && media == own
+                    && (at - touched).abs() < 0.02
+                    && (source - wanted).abs() < 0.02
             });
             shift(&mut track.segs);
             if side == Side::In {
@@ -231,6 +301,9 @@ impl Edit {
 
 impl Doc {
     fn source_room(&self, seg: &Seg) -> f64 {
+        if seg.hold.is_some() {
+            return (MAX_HOLD - seg.end).max(0.);
+        }
         (self.source_duration(seg.media) - seg.end).max(0.) / seg.speed
     }
 
@@ -387,6 +460,9 @@ impl Doc {
             return;
         };
         let seg = self.edit.video[i];
+        if seg.hold.is_some() {
+            return;
+        }
         let half = 1.5 / seg.speed;
         let a = if self.t - half < seg.at + 0.2 {
             seg.at
@@ -439,6 +515,8 @@ impl Doc {
                     back: true,
                     x: 0.5,
                     y: 0.8,
+                    motion: Motion::None,
+                    pose: None,
                 },
             );
         });

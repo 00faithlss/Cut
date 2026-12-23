@@ -329,7 +329,7 @@ fn capture_once(target: CaptureTarget) -> Result<Pending> {
     image.ok_or_else(|| "No llegó ninguna imagen.".into())
 }
 
-fn monitor(index: usize) -> Result<HMONITOR> {
+pub fn monitor(index: usize) -> Result<HMONITOR> {
     let monitor = Monitor::enumerate()?
         .get(index)
         .copied()

@@ -1,23 +1,19 @@
-//! "Ajustes" tab: shortcuts, global microphone, behaviour, appearance and about.
+//! Pestaña Ajustes: una sección a la vez, con un buscador (ver `finder`).
 use super::theme::px;
 use super::{
     Select, Shortcut, Slider, Studio,
     clips::{DURATION_LABELS, DURATIONS, set_duration},
+    finder::{SECTIONS, Section},
+    preferences::Preferences,
     theme::{self, Theme},
-    widgets::{Cap, backed, card, ghost, h1, h2, icon, keycap, mark, switch},
+    widgets::{Cap, card, ghost, h1, h2, icon, keycap, mark, switch},
 };
-use crate::controller::Command as C;
+use crate::{
+    controller::Command as C,
+    editor::overlay::{SPOTS, UNITS},
+};
 use gpui::{prelude::*, *};
 use std::time::Duration;
-
-const SECTIONS: [(&str, usize); 6] = [
-    ("Atajos", 1),
-    ("Micrófono", 2),
-    ("Comportamiento", 3),
-    ("Espacio", super::space::SECTION),
-    ("Apariencia", 5),
-    ("Acerca de", 6),
-];
 
 /// El clip corto ofrece las primeras duraciones del replay.
 const SHORT_DURATIONS: usize = 4;
@@ -52,6 +48,59 @@ fn set_theme(s: &mut Studio, i: usize) {
     s.persist();
 }
 
+/// Aplica un cambio de las teclas y se lo pasa a la grabación en curso.
+fn change_keys(s: &mut Studio, change: impl FnOnce(&mut Preferences)) {
+    change(&mut s.prefs);
+    s.persist();
+    s.controller.send(C::Keys(s.prefs.keys_mode()));
+}
+
+/// Las posiciones del teclado, colocadas como en la pantalla.
+fn keys_spots(th: &Theme, spot: usize, cx: &mut Context<Studio>) -> Div {
+    let row = |from: usize, cx: &mut Context<Studio>| {
+        let spots = SPOTS.iter().enumerate().skip(from).take(3);
+        let cells = spots.map(|(i, name)| {
+            let on = spot.min(SPOTS.len() - 1) == i;
+            let text = th.text;
+            div()
+                .id(("keys-spot", i))
+                .tab_stop(true)
+                .flex_1()
+                .min_w(px(0.))
+                .h(px(48.))
+                .px(px(12.))
+                .flex()
+                .map(|d| match i % 3 {
+                    0 => d.justify_start(),
+                    1 => d.justify_center(),
+                    _ => d.justify_end(),
+                })
+                .items_center()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(if on { th.accent } else { th.line })
+                .bg(th.field)
+                .text_size(px(12.))
+                .font_weight(if on {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if on { th.text } else { th.secondary })
+                .cursor_pointer()
+                .when(!on, |d| d.hover(move |s| s.text_color(text)))
+                .child(*name)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    change_keys(this, |prefs| prefs.keys_look.spot = i);
+                    cx.notify();
+                }))
+        });
+        div().flex().gap(px(6.)).children(cells.collect::<Vec<_>>())
+    };
+    let (top, bottom) = (row(0, cx), row(3, cx));
+    div().flex().flex_col().gap(px(6.)).child(top).child(bottom)
+}
+
 impl Studio {
     fn section_title(&self, th: &Theme, title: &'static str, note: Option<&'static str>) -> Div {
         div()
@@ -74,12 +123,12 @@ impl Studio {
         on: bool,
         last: bool,
     ) -> Stateful<Div> {
-        div()
+        let row = div()
             .id(id)
             .flex()
             .items_center()
             .gap(px(16.))
-            .py(px(18.))
+            .py(px(16.))
             .cursor_pointer()
             .when(!last, |d| d.border_b_1().border_color(th.line))
             .child(
@@ -97,7 +146,8 @@ impl Studio {
                     )
                     .child(div().text_size(px(12.)).text_color(th.muted).child(desc)),
             )
-            .child(switch(th, (id, 1usize), on))
+            .child(switch(th, (id, 1usize), on));
+        self.lit(th, id, row)
     }
 
     fn shortcuts_card(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
@@ -172,7 +222,7 @@ impl Studio {
             div()
                 .flex()
                 .items_center()
-                .mt(px(16.))
+                .mt(px(12.))
                 .pl(px(38.))
                 .child(
                     div()
@@ -223,12 +273,10 @@ impl Studio {
         };
         card(th)
             .p(px(28.))
-            .when(!self.wide, |d| d.max_w(px(760.)))
             .child(self.section_title(th, "Atajos", Some("Funcionan con Cut en segundo plano o dentro del juego.")))
-            .child(
-                div()
-                    .pt(px(22.))
-                    .pb(px(20.))
+            .child(self.lit(th, "cap-save", div()
+                    .pt(px(16.))
+                    .pb(px(14.))
                     .mt(px(4.))
                     .border_b_1()
                     .border_color(th.line)
@@ -259,11 +307,10 @@ impl Studio {
                             ),
                     )
                     .child(duration_row("Duración", long_segments)),
-            )
-            .child(
-                div()
-                    .pt(px(22.))
-                    .pb(px(20.))
+            ))
+            .child(self.lit(th, "cap-short", div()
+                    .pt(px(16.))
+                    .pb(px(14.))
                     .border_b_1()
                     .border_color(th.line)
                     .child(
@@ -306,13 +353,12 @@ impl Studio {
                     .when(short.is_some(), |d| {
                         d.child(duration_row("Duración corta", short_segments))
                     }),
-            )
-            .child(
-                div()
+            ))
+            .child(self.lit(th, "cap-record", div()
                     .flex()
                     .items_center()
                     .gap(px(16.))
-                    .py(px(20.))
+                    .py(px(14.))
                     .border_b_1()
                     .border_color(th.line)
                     .child(icon("film", 22., if record.is_some() { th.meter_hi } else { th.muted }))
@@ -343,13 +389,12 @@ impl Studio {
                                 }
                             })),
                     ),
-            )
-            .child(
-                div()
+            ))
+            .child(self.lit(th, "cap-shot", div()
                     .flex()
                     .items_center()
                     .gap(px(16.))
-                    .py(px(20.))
+                    .py(px(14.))
                     .border_b_1()
                     .border_color(th.line)
                     .child(icon("camera", 22., if shot.is_some() { th.meter_hi } else { th.muted }))
@@ -380,13 +425,12 @@ impl Studio {
                                 }
                             })),
                     ),
-            )
-            .child(
-                div()
+            ))
+            .child(self.lit(th, "cap-talk", div()
                     .flex()
                     .items_center()
                     .gap(px(16.))
-                    .py(px(20.))
+                    .py(px(14.))
                     .child(icon("mic", 22., if ptt.is_some() { th.accent } else { th.muted }))
                     .child(
                         div()
@@ -425,7 +469,7 @@ impl Studio {
                                 }
                             })),
                     ),
-            )
+            ))
             .child(
                 div()
                     .flex()
@@ -515,8 +559,10 @@ impl Studio {
                 }),
             );
 
+        let devices = self.select_button(th, Select::Mic, "mic-device", device, false, cx);
+        let found = self.finder.found.clone();
         let toggle = |id: &'static str, label: &'static str, desc: &'static str, on: bool| {
-            div()
+            let tile = div()
                 .id(id)
                 .flex_1()
                 .min_w(px(0.))
@@ -544,88 +590,96 @@ impl Studio {
                         )
                         .child(div().text_size(px(12.)).text_color(th.muted).child(desc)),
                 )
-                .child(switch(th, (id, 1usize), on))
+                .child(switch(th, (id, 1usize), on));
+            super::finder::lit(found.as_ref(), th, id, tile)
         };
 
         card(th)
             .p(px(28.))
-            .when(!self.wide, |d| d.max_w(px(760.)))
             .child(self.section_title(
                 th,
                 "Micrófono global",
                 Some("Para todas las capturas nuevas."),
             ))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(16.))
-                    .mt(px(24.))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(th.secondary)
-                            .child("Dispositivo"),
-                    )
-                    .child(self.select_button(th, Select::Mic, "mic-device", device, false, cx)),
+                self.lit(
+                    th,
+                    "mic-device",
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(16.))
+                        .mt(px(20.))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(th.secondary)
+                                .child("Dispositivo"),
+                        )
+                        .child(devices),
+                ),
             )
             .child(
-                div()
-                    .mt(px(26.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .text_color(th.secondary)
-                                    .child("Volumen de grabación"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_baseline()
-                                    .gap(px(16.))
-                                    .child({
-                                        let hover = th.text;
-                                        div()
-                                            .id("mic-reset")
-                                            .cursor_pointer()
-                                            .text_size(px(12.))
-                                            .text_color(th.muted)
-                                            .underline()
-                                            .hover(move |s| s.text_color(hover))
-                                            .child("Restablecer")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.set_gain("mic", |g| g.volume = 100);
-                                                cx.notify();
-                                            }))
-                                    })
-                                    .child(
-                                        div()
-                                            .font_family(theme::mono())
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_size(px(22.))
-                                            .child(format!("{volume}%")),
-                                    ),
-                            ),
-                    )
-                    .child(tiles)
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .mt(px(8.))
-                            .font_family(theme::mono())
-                            .text_size(px(11.))
-                            .text_color(th.muted)
-                            .child("0%")
-                            .child("100% · original")
-                            .child("200%"),
-                    ),
+                self.lit(
+                    th,
+                    "mic-volume",
+                    div()
+                        .mt(px(20.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .text_color(th.secondary)
+                                        .child("Volumen de grabación"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_baseline()
+                                        .gap(px(16.))
+                                        .child({
+                                            let hover = th.text;
+                                            div()
+                                                .id("mic-reset")
+                                                .cursor_pointer()
+                                                .text_size(px(12.))
+                                                .text_color(th.muted)
+                                                .underline()
+                                                .hover(move |s| s.text_color(hover))
+                                                .child("Restablecer")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.set_gain("mic", |g| g.volume = 100);
+                                                    cx.notify();
+                                                }))
+                                        })
+                                        .child(
+                                            div()
+                                                .font_family(theme::mono())
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_size(px(22.))
+                                                .child(format!("{volume}%")),
+                                        ),
+                                ),
+                        )
+                        .child(tiles)
+                        .child(
+                            div()
+                                .flex()
+                                .justify_between()
+                                .mt(px(8.))
+                                .font_family(theme::mono())
+                                .text_size(px(11.))
+                                .text_color(th.muted)
+                                .child("0%")
+                                .child("100% · original")
+                                .child("200%"),
+                        ),
+                ),
             )
             .child(
                 div()
@@ -669,7 +723,7 @@ impl Studio {
         let ready = self.state.mic_preview_ready;
         let level = self.state.mic_preview_level.clamp(0., 1.);
         let lit = (level.sqrt() * 32.).ceil() as usize;
-        div()
+        self.lit(th, "mic-preview", div())
             .mt(px(24.))
             .pt(px(20.))
             .border_t_1()
@@ -736,49 +790,114 @@ impl Studio {
             })
     }
 
-    fn behavior_card(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
-        let startup = self.state.startup;
-        let minimize = self.prefs.minimize_on_close;
+    /// Dónde se ven las teclas y, si van en la imagen, cómo: después no se pueden mover.
+    fn keys_options(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
+        let (apart, look) = (self.prefs.keys_apart, self.prefs.keys_look);
+        type Row = (
+            &'static str,
+            &'static str,
+            Vec<&'static str>,
+            usize,
+            fn(&mut Studio, usize),
+        );
+        let mut rows: Vec<Row> = vec![(
+            "seg-keys-where",
+            "Dónde se ven",
+            vec!["En todas partes", "Solo en Cut"],
+            usize::from(apart),
+            |this, i| change_keys(this, |prefs| prefs.keys_apart = i == 1),
+        )];
+        if !apart {
+            rows.extend::<[Row; 2]>([
+                (
+                    "seg-keys-shape",
+                    "Teclas",
+                    vec!["Todas", "Solo moverse"],
+                    usize::from(look.compact),
+                    |this, i| change_keys(this, |prefs| prefs.keys_look.compact = i == 1),
+                ),
+                (
+                    "seg-keys-size",
+                    "Tamaño",
+                    UNITS.iter().map(|unit| unit.1).collect(),
+                    look.size.min(UNITS.len() - 1),
+                    |this, i| change_keys(this, |prefs| prefs.keys_look.size = i),
+                ),
+            ]);
+        }
+        let line = |label: &'static str, control: Div| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .child(
+                    div()
+                        .w(px(110.))
+                        .flex_none()
+                        .text_size(px(13.))
+                        .text_color(th.secondary)
+                        .child(label),
+                )
+                .child(div().flex_1().min_w(px(0.)).child(control))
+        };
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .py(px(16.))
+            .border_b_1()
+            .border_color(th.line);
+        for (at, (id, label, names, selected, apply)) in rows.into_iter().enumerate() {
+            let names = names.into_iter().map(String::from).collect();
+            let segments =
+                self.segmented(th, id, names, selected, false, 34., 13., false, apply, cx);
+            list = list.child(line(label, segments));
+            if at == 0 {
+                list = list.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(th.muted)
+                        .child(if apart {
+                            "Se ven en Cut y en lo que exportes, y en el Editor las puedes mover o quitar. En otros programas, el clip original no las muestra."
+                        } else {
+                            "Quedan en el video y se ven en cualquier programa. Después no se pueden quitar ni mover. Se aplica a lo que grabes desde ahora."
+                        }),
+                );
+            }
+        }
+        if apart {
+            return list;
+        }
+        list.child(line("Posición", keys_spots(th, look.spot, cx)))
+            .child(line("Vista previa", self.keys_preview(th, cx)))
+    }
+
+    fn recording_card(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
         let cursor = self.state.profile.cursor;
         let sound = self.prefs.sound;
-        let auto_update = self.prefs.auto_update;
+        let keys_options = self.prefs.keys.then(|| self.keys_options(th, cx));
         card(th)
             .px(px(28.))
             .pt(px(28.))
             .pb(px(10.))
-            .when(!self.wide, |d| d.max_w(px(760.)))
-            .child(h2("Comportamiento").mb(px(8.)))
+            .child(h2("Grabación").mb(px(8.)))
             .child(
                 self.setting_row(
                     th,
-                    "set-startup",
-                    "Iniciar con Windows",
-                    "Abrir Cut al iniciar sesión.",
-                    startup,
+                    "set-keys",
+                    "Mostrar teclado y mouse",
+                    "Tus clips muestran las teclas y los clics de la partida. Solo se registran con el juego delante; lo que escribas en su chat también se vería.",
+                    self.prefs.keys,
                     false,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    let value = !this.state.startup;
-                    this.controller.send(C::Startup(value));
-                    cx.notify();
-                })),
-            )
-            .child(self.game_only_rows(th, cx))
-            .child(
-                self.setting_row(
-                    th,
-                    "set-minimize",
-                    "Minimizar al cerrar",
-                    "Si está apagado, Cut sigue en la bandeja.",
-                    minimize,
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.prefs.minimize_on_close = !this.prefs.minimize_on_close;
+                    this.prefs.keys = !this.prefs.keys;
                     this.persist();
+                    this.controller.send(C::Keys(this.prefs.keys_mode()));
                     cx.notify();
                 })),
             )
+            .children(keys_options)
             .child(
                 self.setting_row(
                     th,
@@ -823,43 +942,13 @@ impl Studio {
                     cx.notify();
                 })),
             )
-            .child(
-                self.setting_row(
-                    th,
-                    "set-hover-preview",
-                    "Vista previa al pasar el mouse",
-                    "En la Biblioteca, recorre el clip con el mouse sobre su miniatura. Mientras lo haces usa unos 200 MB más.",
-                    self.prefs.hover_preview,
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.prefs.hover_preview = !this.prefs.hover_preview;
-                    this.persist();
-                    cx.notify();
-                })),
-            )
-            .child(
-                self.setting_row(
-                    th,
-                    "set-auto-update",
-                    "Actualización automática",
-                    "Descarga cada versión nueva y la instala cuando dejas de usar el equipo unos minutos.",
-                    auto_update,
-                    true,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.prefs.auto_update = !this.prefs.auto_update;
-                    this.persist();
-                    if this.prefs.auto_update {
-                        // Revisa enseguida en vez de esperar a la próxima búsqueda.
-                        this.controller.send(C::CheckUpdates);
-                    }
-                    cx.notify();
-                })),
-            )
+            // Al final, porque la lista de juegos crece.
+            .child(self.game_only_rows(th, cx))
     }
 
-    fn appearance_card(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
+    fn general_card(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
+        let startup = self.state.startup;
+        let minimize = self.prefs.minimize_on_close;
         let selected = if self.prefs.system {
             2
         } else if self.prefs.light {
@@ -881,24 +970,74 @@ impl Studio {
             cx,
         );
         card(th)
-            .p(px(28.))
-            .when(!self.wide, |d| d.max_w(px(760.)))
-            .child(h2("Apariencia").mb(px(20.)))
+            .px(px(28.))
+            .pt(px(28.))
+            .pb(px(10.))
+            .child(h2("General").mb(px(8.)))
             .child(
+                self.setting_row(
+                    th,
+                    "set-startup",
+                    "Iniciar con Windows",
+                    "Abrir Cut al iniciar sesión.",
+                    startup,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let value = !this.state.startup;
+                    this.controller.send(C::Startup(value));
+                    cx.notify();
+                })),
+            )
+            .child(
+                self.setting_row(
+                    th,
+                    "set-minimize",
+                    "Minimizar al cerrar",
+                    "Si está apagado, Cut sigue en la bandeja.",
+                    minimize,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.prefs.minimize_on_close = !this.prefs.minimize_on_close;
+                    this.persist();
+                    cx.notify();
+                })),
+            )
+            .child(
+                self.setting_row(
+                    th,
+                    "set-hover-preview",
+                    "Vista previa al pasar el mouse",
+                    "En la Biblioteca, recorre el clip con el mouse sobre su miniatura. Mientras lo haces usa unos 200 MB más.",
+                    self.prefs.hover_preview,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.prefs.hover_preview = !this.prefs.hover_preview;
+                    this.persist();
+                    cx.notify();
+                })),
+            )
+            .child(self.lit(
+                th,
+                "set-theme",
                 div()
                     .flex()
                     .items_center()
                     .gap(px(20.))
+                    .py(px(14.))
+                    .border_b_1()
+                    .border_color(th.line)
                     .child(
                         div()
-                            .w(px(112.))
-                            .flex_none()
-                            .text_size(px(13.))
-                            .text_color(th.secondary)
+                            .flex_1()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .child("Tema"),
                     )
-                    .child(div().flex_1().min_w(px(0.)).child(segmented)),
-            )
+                    .child(div().w(px(300.)).flex_none().child(segmented)),
+            ))
             .child(
                 self.setting_row(
                     th,
@@ -908,10 +1047,6 @@ impl Studio {
                     animated,
                     true,
                 )
-                .mt(px(22.))
-                .pt(px(2.))
-                .border_t_1()
-                .border_color(th.line)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.prefs.paused = !this.prefs.paused;
                     this.persist();
@@ -921,6 +1056,7 @@ impl Studio {
     }
 
     fn about_card(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
+        let auto_update = self.prefs.auto_update;
         let has_update = self.state.update.is_some();
         let downloading = self.state.progress.is_some();
         let label = if downloading {
@@ -932,13 +1068,15 @@ impl Studio {
         } else {
             "Buscar actualizaciones"
         };
+        let found = self.finder.found.clone();
         let link = |id: &'static str, name: &'static str, text: &'static str| {
-            ghost(th, id)
+            let button = ghost(th, id)
                 .h(px(38.))
                 .px(px(14.))
                 .rounded(px(12.))
                 .child(icon(name, 15., th.text))
-                .child(text)
+                .child(text);
+            super::finder::lit(found.as_ref(), th, id, button)
         };
         // Arriba la versión y su acción; debajo, los enlaces en una sola fila.
         let header = div()
@@ -1000,7 +1138,7 @@ impl Studio {
                     }),
             )
             .child(
-                ghost(th, "check-updates")
+                self.lit(th, "check-updates", ghost(th, "check-updates"))
                     .h(px(38.))
                     .px(px(14.))
                     .rounded(px(12.))
@@ -1029,6 +1167,10 @@ impl Studio {
                     .on_click(cx.listener(|this, _, _, cx| this.open_tour(cx))),
             )
             .child(
+                link("open-tutorial", "play", "Tutorial")
+                    .on_click(cx.listener(|this, _, _, cx| this.open_welcome(cx))),
+            )
+            .child(
                 link("open-logs", "folder", "Registros")
                     .on_click(cx.listener(|this, _, _, _| this.controller.send(C::Logs))),
             )
@@ -1049,108 +1191,89 @@ impl Studio {
             .gap(px(20.))
             .px(px(28.))
             .py(px(24.))
-            .when(!self.wide, |d| d.max_w(px(760.)))
             .child(header)
-            .child(div().h(px(1.)).w_full().bg(th.card_border))
+            .child(
+                div()
+                    .border_t_1()
+                    .border_b_1()
+                    .border_color(th.line)
+                    .child(
+                        self.setting_row(
+                            th,
+                            "set-auto-update",
+                            "Actualización automática",
+                            "Descarga cada versión nueva y la instala cuando dejas de usar el equipo unos minutos.",
+                            auto_update,
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.prefs.auto_update = !this.prefs.auto_update;
+                            this.persist();
+                            if this.prefs.auto_update {
+                                // Revisa enseguida en vez de esperar a la próxima búsqueda.
+                                this.controller.send(C::CheckUpdates);
+                            }
+                            cx.notify();
+                        })),
+                    )
+            )
             .child(links)
     }
 
-    pub(super) fn scroll_to_section(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(item) = self.sections.get(&index).map(|slot| slot.get()) else {
-            return;
-        };
-        // La tarjeta se midió ya desplazada.
-        let top = item.top() - self.scroll.offset().y;
-        let to = self.scroll.bounds().top() - top + px(22.);
-        self.scroll_to(f32::from(to), cx);
-    }
-
-    /// Envuelve una tarjeta para saber dónde queda.
-    fn section(&mut self, index: usize, card: Div) -> Div {
-        let slot = self.sections.entry(index).or_default().clone();
-        div()
-            .relative()
-            .flex_none()
-            .w_full()
-            .child(card.w_full())
-            .child(
-                canvas(move |bounds, _, _| slot.set(bounds), |_, _, _, _| {})
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-            )
-    }
-
     pub(super) fn settings(&mut self, th: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut chips = div().flex().flex_wrap().gap(px(6.)).mt(px(8.));
-        for (i, (label, index)) in SECTIONS.iter().enumerate() {
-            let hover_bg = th.ghost_hover;
-            let hover_fg = th.text;
-            let index = *index;
-            chips = chips.child(
-                div()
-                    .id(("chip", i))
-                    .flex()
-                    .items_center()
-                    .h(px(30.))
-                    .px(px(12.))
-                    .rounded_full()
-                    .bg(th.ghost_bg)
-                    .border_1()
-                    .border_color(th.card_border)
-                    .text_size(px(12.))
-                    .text_color(th.secondary)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                    .child(*label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.scroll_to_section(index, cx);
-                    })),
-            );
+        let field = self.finder.field.clone();
+        if std::mem::take(&mut self.finder.leave) && !field.read(cx).text().is_empty() {
+            field.update(cx, |field, cx| field.set(String::new(), cx));
         }
-        let header = div()
+        let wide = if self.wide { 860. } else { 760. };
+        let column = || div().flex_none().w_full().max_w(px(wide));
+        let search = self
+            .search_box(
+                th,
+                "settings-search",
+                &field,
+                self.finder.focused,
+                "Buscar un ajuste",
+                cx,
+            )
+            .w(px(300.));
+        let header = column()
             .flex()
-            .flex_col()
-            .gap(px(14.))
-            .mb(px(4.))
+            .items_center()
+            .justify_between()
+            .gap(px(20.))
             .child(h1(th, "Ajustes"))
-            .child(backed(th, chips))
+            .child(search)
             .into_any_element();
-        let mut cards = [
-            (1, self.shortcuts_card(th, cx)),
-            (2, self.microphone_card(th, cx)),
-            (3, self.behavior_card(th, cx)),
-            (super::space::SECTION, self.space_card(th, cx)),
-            (5, self.appearance_card(th, cx)),
-            (6, self.about_card(th, cx)),
-        ]
-        .map(|(index, card)| Some(self.section(index, card)));
-        if !self.wide {
-            let cards = cards
-                .into_iter()
-                .flatten()
-                .map(IntoElement::into_any_element);
-            return std::iter::once(header).chain(cards).collect();
+        // Solo se construye lo que se ve: la sección elegida o los resultados.
+        if let Some(results) = self.results(th, cx) {
+            return vec![header, column().child(results).into_any_element()];
         }
-        // En una ventana ancha, dos columnas de alto parecido.
-        let mut column = |picked: [usize; 3]| {
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .max_w(px(860.))
-                .flex()
-                .flex_col()
-                .gap(px(24.))
-                .children(picked.map(|at| cards[at].take()).into_iter().flatten())
+        let section = self.finder.section;
+        let tabs = self.segmented(
+            th,
+            "seg-settings",
+            SECTIONS.iter().map(|(_, name)| name.to_string()).collect(),
+            section as usize,
+            false,
+            34.,
+            13.,
+            false,
+            |this, i| this.pick_section(SECTIONS[i].0),
+            cx,
+        );
+        let card = match section {
+            Section::Shortcuts => self.shortcuts_card(th, cx),
+            Section::Recording => self.recording_card(th, cx),
+            Section::Mic => self.microphone_card(th, cx),
+            Section::Space => self.space_card(th, cx),
+            Section::General => self.general_card(th, cx),
+            Section::About => self.about_card(th, cx),
         };
-        let columns = div()
-            .flex()
-            .flex_none()
-            .items_start()
-            .gap(px(24.))
-            .child(column([0, 3, 5]))
-            .child(column([1, 2, 4]));
-        vec![header, columns.into_any_element()]
+        vec![
+            header,
+            column().child(tabs.bg(th.card)).into_any_element(),
+            column().child(card).into_any_element(),
+        ]
     }
 }

@@ -9,9 +9,11 @@ use crate::{
     editor::{
         clip::{Clip, Kind as TrackKind},
         compose::View,
+        draft,
         export::Request,
         job::{self, Event},
         model::{Edit, Framing, Seg, Settings},
+        overlay::{Overlay, Show},
         player::{Play, Screen, Shot, Sound, Thumbs},
     },
     library::{self, Entry, Local},
@@ -86,6 +88,8 @@ pub(super) struct Viewer {
     a: f64,
     b: f64,
     muted: Vec<bool>,
+    /// Cómo se ven las teclas, según lo elegido en el Editor.
+    keys: Overlay,
     tracks_open: bool,
     screen: Screen,
     thumbs: Thumbs,
@@ -199,6 +203,7 @@ impl Viewer {
             trimming: trim,
             a,
             b,
+            keys: draft::keys(&source.path),
             tracks_open: false,
             screen: Screen::playback(move |shot, image| {
                 let _ = shown.send(Event::Shown(shot, image.map_err(|e| e.to_string())));
@@ -327,6 +332,8 @@ impl Viewer {
                     view: View::on_canvas(&Framing::default(), (r.w, r.h), STRIP_SIZE),
                     size: STRIP_SIZE,
                     texts: Vec::new(),
+                    keys: None,
+                    soon: None,
                 })
                 .collect();
             self.thumbs.want(shots);
@@ -413,6 +420,8 @@ impl Viewer {
             view: View::on_canvas(&Framing::default(), (r.w, r.h), size),
             size,
             texts: Vec::new(),
+            keys: self.clip.as_ref().and_then(|clip| self.keys.at(clip, time)),
+            soon: None,
         })
     }
 
@@ -596,6 +605,15 @@ impl Viewer {
             ..Seg::whole(0.)
         };
         let mut edit = self.edit();
+        // El recorte se copia sin perder calidad y lleva las teclas aparte, como el original.
+        edit.keys = Overlay {
+            show: if self.keys.show == Show::Off {
+                Show::Off
+            } else {
+                Show::Apart
+            },
+            ..self.keys
+        };
         edit.video = vec![seg];
         for track in &mut edit.tracks {
             track.segs = vec![seg];
