@@ -17,7 +17,7 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.pages.dev/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
 pub(super) const REPORT_PAGE: &str = "https://cutreplay.pages.dev/reportar/";
 
-const ITEMS: [(&str, &str, &str); 11] = [
+const ITEMS: [(&str, &str, &str); 12] = [
     (
         "discord",
         "20 MB con mucha más calidad",
@@ -31,7 +31,7 @@ const ITEMS: [(&str, &str, &str); 11] = [
     (
         "keyboard",
         "Teclado y mouse en tus clips",
-        "Muestra las teclas y los clics de la partida sobre el video. Actívalo en Ajustes › Grabación; en el Editor puedes moverlo, cambiar su tamaño o quitarlo.",
+        "Muestra las teclas y los clics de la partida en el video, y se ven en cualquier programa. Actívalo en Ajustes › Grabación, donde también eliges su forma, tamaño y lugar, o que se vean solo en Cut para poder quitarlos después.",
     ),
     (
         "swap",
@@ -57,6 +57,11 @@ const ITEMS: [(&str, &str, &str); 11] = [
         "sliders",
         "Ajustes más a mano",
         "Los ajustes se dividen en secciones y tienen un buscador: escribe lo que quieres cambiar y Cut te lleva a la opción.",
+    ),
+    (
+        "wave",
+        "Ondas fieles al sonido",
+        "Las ondas de Captura y del Editor siguen el sonido real de tu clip, con sus golpes y sus pausas. Al abrir Cut, ves también el audio que ya estaba en el replay.",
     ),
     (
         "scissors",

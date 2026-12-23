@@ -33,7 +33,7 @@ struct Step {
     art: fn(&Theme) -> Div,
 }
 
-const STEPS: [Step; 7] = [
+const STEPS: [Step; 8] = [
     Step {
         name: "Discord",
         title: "Tu clip, nítido en 20 MB",
@@ -69,7 +69,7 @@ const STEPS: [Step; 7] = [
     Step {
         name: "Teclado y mouse",
         title: "Que se vea cómo lo hiciste",
-        body: "Muestra las teclas y los clics de la partida sobre el video. Actívalo en Ajustes › Grabación; en el Editor puedes moverlo, cambiar su tamaño o quitarlo.",
+        body: "Muestra las teclas y los clics de la partida en el video, y se ven en cualquier programa. Actívalo en Ajustes › Grabación, donde también eliges su forma, tamaño y lugar, o que se vean solo en Cut para poder quitarlos después.",
         action: "Ir a Ajustes",
         go: Go::Show("set-keys"),
         art: |th| {
@@ -77,7 +77,7 @@ const STEPS: [Step; 7] = [
                 th,
                 &[
                     ("keyboard", "Mostrar teclado y mouse", "Activado", true),
-                    ("pencil", "En el Editor", "Lo quitas si quieres", false),
+                    ("play", "Dónde se ven", "En todas partes", true),
                 ],
             )
         },
@@ -127,6 +127,22 @@ const STEPS: [Step; 7] = [
                 &[
                     ("search", "Buscar un ajuste", "Ctrl F", true),
                     ("sliders", "Secciones", "Todo más cerca", false),
+                ],
+            )
+        },
+    },
+    Step {
+        name: "Ondas",
+        title: "Ves lo que suena",
+        body: "Las ondas de Captura y del Editor siguen el sonido real de tu clip, con sus golpes y sus pausas. Al abrir Cut, ves también el audio que ya estaba en el replay.",
+        action: "Ir a Captura",
+        go: Go::To(Tab::Capture),
+        art: |th| {
+            rows(
+                th,
+                &[
+                    ("wave", "Audio del replay", "Completo", true),
+                    ("mic", "Cada fuente", "En vivo", false),
                 ],
             )
         },
