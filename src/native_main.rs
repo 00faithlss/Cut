@@ -45,6 +45,8 @@ mod library;
 #[cfg(windows)]
 mod link;
 #[cfg(windows)]
+mod log_reader;
+#[cfg(windows)]
 mod logs;
 #[cfg(windows)]
 mod mic_preview;
@@ -75,6 +77,8 @@ mod screenshot;
 #[cfg(windows)]
 mod service;
 #[cfg(windows)]
+mod telemetry;
+#[cfg(windows)]
 mod updates;
 mod wave;
 
@@ -98,9 +102,13 @@ fn main() {
         return;
     }
     if command.as_deref() == Some(std::ffi::OsStr::new(editor::helper::ARG)) {
-        if editor::helper::run().is_err() {
+        logs::init("video");
+        if let Err(error) = editor::helper::run() {
+            log_warn!("El proceso de video terminó con un error: {error}");
+            logs::flush();
             std::process::exit(1);
         }
+        logs::flush();
         return;
     }
     if command.as_deref() == Some(std::ffi::OsStr::new(export_folder::PICKER_ARG)) {

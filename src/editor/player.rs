@@ -4,7 +4,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU64, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -472,65 +472,108 @@ impl Play {
     }
 }
 
+/// Un pedido y su turno: solo suena el del último turno.
+struct Order {
+    turn: u64,
+    play: Option<Play>,
+}
+
 pub struct Sound {
-    orders: mpsc::Sender<Option<Play>>,
-    stop: Arc<AtomicBool>,
+    orders: mpsc::Sender<Order>,
+    turn: Arc<AtomicU64>,
 }
 
 impl Sound {
     pub fn new() -> Self {
         let (orders, inbox) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        let ended = stop.clone();
+        let turn = Arc::new(AtomicU64::new(0));
+        let latest = turn.clone();
         std::thread::spawn(move || {
             if let Ok(_com) = crate::com::Mta::enter() {
-                speaker(&inbox, &ended);
+                speaker(&inbox, &latest);
             }
         });
-        Self { orders, stop }
+        Self { orders, turn }
     }
 
     /// `None` goes silent.
     pub fn play(&self, play: Option<Play>) {
-        let _ = self.orders.send(play);
+        let turn = self.turn.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = self.orders.send(Order { turn, play });
     }
 }
 
 impl Drop for Sound {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        let _ = self.orders.send(None);
+        // Lo que esté sonando deja de ser el último turno; sin más pedidos, el hilo termina.
+        self.turn.fetch_add(1, Ordering::Relaxed);
     }
 }
 
-fn speaker(inbox: &mpsc::Receiver<Option<Play>>, stop: &AtomicBool) {
+fn speaker(inbox: &mpsc::Receiver<Order>, latest: &AtomicU64) {
     let mut open: Option<(Play, Bank)> = None;
-    let mut order = None;
-    while !stop.load(Ordering::Relaxed) {
-        let Some(play) = order.take() else {
-            match inbox.recv() {
-                Ok(next) => order = next,
-                Err(_) => return,
-            }
+    while let Ok(order) = inbox.recv() {
+        let wanted = || latest.load(Ordering::Relaxed) == order.turn;
+        // Al recorrer el video se juntan pedidos: los que ya tienen otro detrás se saltan.
+        let Some(play) = order.play.filter(|_| wanted()) else {
             continue;
         };
         let mut bank = match open.take() {
             Some((known, bank)) if known.same_lanes(&play) => bank,
             _ => Bank::open(&play.clip, &play.sources, &play.edit),
         };
-        // Sin salida de sonido, la vista previa sigue en silencio.
-        order = sound(&play, &mut bank, inbox, stop).unwrap_or(None);
+        perform(&play, &mut bank, &wanted);
         open = Some((play, bank));
     }
 }
 
-/// Plays until another order arrives and returns it.
-fn sound(
-    play: &Play,
-    bank: &mut Bank,
-    inbox: &mpsc::Receiver<Option<Play>>,
-    stop: &AtomicBool,
-) -> Result<Option<Play>> {
+/// Segundos de sonido listos de antemano. Leer y decodificar puede demorarse si el disco
+/// está ocupado, y la salida solo guarda una décima de segundo.
+const AHEAD: f64 = 2.;
+/// Muestras de cada bloque: 20 ms.
+const BLOCK: usize = 960;
+/// Muestras que el sonido puede alejarse de la imagen antes de corregirlo: 60 ms.
+const DRIFT: f64 = 0.06 * RATE as f64;
+/// Muestras en que el sonido vuelve a su volumen tras un salto, para que no chasquee.
+const FADE: usize = 240;
+
+/// Mezcla por adelantado mientras otro hilo alimenta la salida, hasta que llegue otro pedido.
+fn perform(play: &Play, bank: &mut Bank, wanted: &(impl Fn() -> bool + Sync)) {
+    let ready = Mutex::new(Ready::default());
+    std::thread::scope(|scope| {
+        // Sin salida de sonido, la vista previa sigue en silencio.
+        let output = scope.spawn(|| feed(play, &ready, wanted).is_ok());
+        let step = play.speed / f64::from(RATE);
+        let end = play.edit.span().1;
+        let mut at = play.now();
+        while wanted() && !output.is_finished() {
+            let now = play.now();
+            // Lo que ya debería haber sonado no se recupera.
+            at = at.max(now);
+            if at >= end || at - now >= AHEAD * play.speed {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            let mut sound = vec![[0.; 2]; BLOCK];
+            if bank
+                .mix(&play.edit, play.solo, at, step, &mut sound)
+                .is_err()
+            {
+                sound.fill([0.; 2]);
+            }
+            ready.lock().unwrap().blocks.push_back((at, sound));
+            at += step * BLOCK as f64;
+        }
+    });
+}
+
+/// Entrega a la salida lo mezclado, cada muestra en su momento.
+fn feed(play: &Play, ready: &Mutex<Ready>, wanted: &impl Fn() -> bool) -> Result<()> {
+    let _com = crate::com::Mta::enter()?;
+    let _boost = crate::priority::boost_thread(
+        "Audio",
+        windows::Win32::System::Threading::THREAD_PRIORITY_HIGHEST,
+    );
     let mut client = DeviceEnumerator::new()?
         .get_default_device(Direction::Render)?
         .get_iaudioclient()?;
@@ -544,47 +587,82 @@ fn sound(
         None,
     )?;
     let render = client.get_audiorenderclient()?;
+    let size = client.get_buffer_size()? as usize;
     let step = play.speed / f64::from(RATE);
-    let end = play.edit.span().1;
-    // Lo que tardó en abrirse la salida ya pasó en pantalla.
-    let mut at = play.now();
-    let mut queue = VecDeque::new();
-    let mut block = vec![[0f32; 2]; 960];
+    let (mut sound, mut bytes) = (Vec::new(), VecDeque::new());
     let mut started = false;
-    loop {
-        match inbox.try_recv() {
-            Ok(next) => {
-                let _ = client.stop_stream();
-                return Ok(next);
-            }
-            Err(mpsc::TryRecvError::Disconnected) => return Ok(None),
-            Err(mpsc::TryRecvError::Empty) => {}
-        }
-        if stop.load(Ordering::Relaxed) {
-            return Ok(None);
-        }
+    while wanted() {
         let space = client.get_available_space_in_frames()? as usize;
-        while queue.len() / 8 < space {
-            let mixed = at < end
-                && bank
-                    .mix(&play.edit, play.solo, at, step, &mut block)
-                    .is_ok();
-            if !mixed {
-                block.fill([0.; 2]);
-            }
-            for sample in block.iter().flatten() {
-                queue.extend(sample.clamp(-1., 1.).to_le_bytes());
-            }
-            at += step * block.len() as f64;
+        // Lo que se entregue ahora se oye después de lo que la salida ya tiene.
+        let due = play.now() + size.saturating_sub(space) as f64 * step;
+        sound.clear();
+        let mut queue = ready.lock().unwrap();
+        if space == size {
+            // La salida se quedó sin nada: lo que siga empieza de nuevo junto a la imagen.
+            queue.since = 0;
         }
-        if space > 0 {
-            render.write_to_device_from_deque(space, &mut queue, None)?;
-        }
-        if !started {
-            client.start_stream()?;
-            started = true;
+        queue.take(due, step, space, &mut sound);
+        drop(queue);
+        if !sound.is_empty() {
+            for sample in sound.iter().flatten() {
+                bytes.extend(sample.clamp(-1., 1.).to_le_bytes());
+            }
+            render.write_to_device_from_deque(sound.len(), &mut bytes, None)?;
+            if !started {
+                client.start_stream()?;
+                started = true;
+            }
         }
         std::thread::sleep(Duration::from_millis(8));
+    }
+    if started {
+        client.stop_stream()?;
+    }
+    Ok(())
+}
+
+/// Lo mezclado que falta entregar: bloques seguidos, cada uno con su lugar en el montaje.
+#[derive(Default)]
+struct Ready {
+    blocks: VecDeque<(f64, Vec<[f32; 2]>)>,
+    /// Muestras del primer bloque que ya se entregaron.
+    used: usize,
+    /// Muestras entregadas desde el último salto. En cero, lo que siga se alinea justo.
+    since: usize,
+}
+
+impl Ready {
+    /// Pasa a `out` hasta `room` muestras; la primera se oirá en el tiempo `due`. Si el
+    /// sonido se atrasó, se salta lo que ya pasó en vez de seguir atrás de la imagen.
+    fn take(&mut self, due: f64, step: f64, room: usize, out: &mut Vec<[f32; 2]>) {
+        while out.len() < room {
+            let Some((at, block)) = self.blocks.front() else {
+                return;
+            };
+            // Muestras que faltan para que le toque: negativo si ya pasó.
+            let early = (at - due) / step + self.used as f64 - out.len() as f64;
+            let limit = if self.since == 0 { 1. } else { DRIFT };
+            if early < -limit {
+                let late = (-early).round() as usize;
+                self.used = (self.used + late).min(block.len());
+                self.since = 0;
+            } else if early > limit {
+                let wait = (early.round() as usize).min(room - out.len());
+                out.resize(out.len() + wait, [0.; 2]);
+                self.since = 0;
+                continue;
+            }
+            for sample in block.iter().skip(self.used).take(room - out.len()) {
+                let volume = (self.since as f32 / FADE as f32).min(1.);
+                out.push(sample.map(|v| v * volume));
+                self.used += 1;
+                self.since += 1;
+            }
+            if self.used >= block.len() {
+                self.used = 0;
+                self.blocks.pop_front();
+            }
+        }
     }
 }
 
@@ -602,6 +680,65 @@ mod tests {
         assert!(!latest.pending());
         latest.close();
         assert_eq!(latest.wait(), None);
+    }
+
+    const STEP: f64 = 1. / RATE as f64;
+
+    /// Un segundo de sonido desde `at`; cada muestra vale su propio tiempo.
+    fn mixed(at: f64) -> Ready {
+        let blocks = (0..50).map(|n| {
+            let at = at + (n * BLOCK) as f64 * STEP;
+            let sound = (0..BLOCK).map(|i| [(at + i as f64 * STEP) as f32; 2]);
+            (at, sound.collect())
+        });
+        Ready {
+            blocks: blocks.collect(),
+            ..Ready::default()
+        }
+    }
+
+    fn taken(ready: &mut Ready, due: f64, room: usize) -> Vec<[f32; 2]> {
+        let mut out = Vec::new();
+        ready.take(due, STEP, room, &mut out);
+        out
+    }
+
+    #[test]
+    fn el_sonido_sale_seguido_aunque_la_medida_varie_un_poco() {
+        let mut ready = mixed(5.);
+        let mut out = taken(&mut ready, 5., 4800);
+        // El reloj de la salida avanza de a 10 ms: no es motivo para saltar.
+        for (n, noise) in [0.01, -0.02, 0.03].into_iter().enumerate() {
+            let due = 5. + (n + 1) as f64 * 0.1 + noise;
+            out.extend(taken(&mut ready, due, 4800));
+        }
+        assert_eq!(out.len(), 4 * 4800);
+        for (i, sample) in out.iter().enumerate().skip(FADE) {
+            let time = 5. + i as f64 * STEP;
+            assert!((f64::from(sample[0]) - time).abs() < 1e-5, "muestra {i}");
+        }
+    }
+
+    #[test]
+    fn tras_una_demora_el_sonido_alcanza_a_la_imagen() {
+        let mut ready = mixed(5.);
+        taken(&mut ready, 5., 4800);
+        // Se entrega medio segundo tarde: sigue desde donde va la imagen.
+        let out = taken(&mut ready, 5.6, 4800);
+        assert_eq!(out.len(), 4800);
+        assert_eq!(out[0], [0.; 2]);
+        assert!((out[4799][0] - 5.7).abs() < 1e-3);
+        // Lo que ya pasó por completo no se oye.
+        assert!(taken(&mut ready, 7., 4800).is_empty());
+        assert!(ready.blocks.is_empty());
+    }
+
+    #[test]
+    fn el_sonido_que_llega_antes_espera_su_momento() {
+        let mut ready = mixed(5.1);
+        let out = taken(&mut ready, 5., 9600);
+        assert!(out[..4800].iter().all(|sample| *sample == [0.; 2]));
+        assert!((out[9599][0] - 5.2).abs() < 1e-3);
     }
 
     #[test]

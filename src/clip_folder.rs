@@ -163,6 +163,17 @@ const APPS: &[&str] = &[
     "cut",
 ];
 
+/// El escritorio, el menú Inicio y la pantalla de bloqueo.
+const SHELL: &[&str] = &[
+    "explorer",
+    "applicationframehost",
+    "searchhost",
+    "searchapp",
+    "shellexperiencehost",
+    "startmenuexperiencehost",
+    "lockapp",
+];
+
 /// Programas que abren juegos, con sus ventanas y auxiliares.
 const LAUNCHERS: &[&str] = &[
     "steam",
@@ -288,6 +299,41 @@ pub fn open_game() -> Option<String> {
         .filter_map(Window::of)
         .filter(|window| checked.insert(window.process.to_lowercase()))
         .find_map(|window| detect(&window, Seen::Behind))
+}
+
+/// Ruta del programa que está delante.
+pub fn front_process() -> Option<String> {
+    process_path(unsafe { GetForegroundWindow() })
+}
+
+/// Con qué se está grabando: el juego, si hay uno abierto, o el programa que está delante.
+/// Dice también si es un juego.
+pub fn program(captured: Option<isize>) -> (String, bool) {
+    let game = captured
+        .and_then(Window::of)
+        .and_then(|window| detect(&window, Seen::Captured))
+        .or_else(open_game);
+    match game {
+        Some(name) => (name, true),
+        None => (
+            front_process()
+                .and_then(|path| app_name(Path::new(&path)))
+                .unwrap_or_else(|| DESKTOP.into()),
+            false,
+        ),
+    }
+}
+
+/// El nombre visible de un programa de escritorio; `None` si es parte de Windows.
+fn app_name(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_string_lossy().into_owned();
+    if SHELL.contains(&stem.to_lowercase().as_str()) {
+        return None;
+    }
+    let name = file_product(path)
+        .filter(|name| name.chars().count() <= 40 && !name.to_lowercase().contains("windows"))
+        .unwrap_or_else(|| pretty(&stem));
+    Some(name).filter(|name| !name.is_empty())
 }
 
 /// Cómo se ve la ventana al guardar el clip.
@@ -508,6 +554,11 @@ fn windows_knows_game(path: &Path) -> bool {
 
 /// Nombre del producto en las propiedades del ejecutable, si dice algo útil.
 fn product_name(path: &Path) -> Option<String> {
+    file_product(path).filter(|name| useful_product(name))
+}
+
+/// El nombre del producto tal como lo escribió quien hizo el programa.
+fn file_product(path: &Path) -> Option<String> {
     use std::{ffi::c_void, os::windows::ffi::OsStrExt};
     use windows::{
         Win32::Storage::FileSystem::{
@@ -553,7 +604,7 @@ fn product_name(path: &Path) -> Option<String> {
     let text = unsafe { std::slice::from_raw_parts(pointer as *const u16, length as usize) };
     let name = String::from_utf16_lossy(text);
     let name = name.trim_end_matches('\0').trim();
-    useful_product(name).then(|| name.to_owned())
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 /// Descarta nombres de motores o del sistema: "UnrealGame", "Java(TM) Platform SE".
@@ -756,6 +807,19 @@ mod tests {
         assert_eq!(detect(&w, Seen::Behind), None);
         let w = window("Spotify.exe", "Spotify", true);
         assert_eq!(detect(&w, Seen::Behind), None);
+    }
+
+    #[test]
+    fn el_escritorio_no_es_un_programa() {
+        assert_eq!(app_name(Path::new("explorer.exe")), None);
+        assert_eq!(
+            app_name(Path::new("Discord.exe")).as_deref(),
+            Some("Discord")
+        );
+        assert_eq!(
+            app_name(Path::new("mi_programa.exe")).as_deref(),
+            Some("Mi programa")
+        );
     }
 
     #[test]

@@ -23,6 +23,20 @@ pub struct Update {
     size: u64,
 }
 
+/// En qué quedó la última búsqueda, mientras no haya una versión nueva.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Check {
+    /// Todavía no se ha buscado.
+    #[default]
+    Idle,
+    /// Se está buscando porque se pidió.
+    Searching,
+    /// La instalada es la última.
+    Current,
+    /// Se pidió buscar y no se pudo.
+    Failed,
+}
+
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,

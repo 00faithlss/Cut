@@ -20,8 +20,12 @@ pub(super) struct Tour {
 #[derive(Clone, Copy)]
 enum Go {
     To(Tab),
-    /// A una opción de Ajustes, que queda señalada.
+    /// A una opción de Ajustes, que queda señalada. No todas las versiones tienen un paso así.
+    #[allow(dead_code)]
     Show(&'static str),
+    /// Abre el menú «Más» del lateral.
+    #[allow(dead_code)]
+    More,
 }
 
 struct Step {
@@ -33,134 +37,109 @@ struct Step {
     art: fn(&Theme) -> Div,
 }
 
-const STEPS: [Step; 8] = [
+const STEPS: [Step; 6] = [
+    Step {
+        name: "Editor",
+        title: "Sonido y video a la par",
+        body: "Corregimos un fallo que podía cortar el sonido del Editor y dejarlo atrasado respecto de la imagen, sobre todo al avanzar por la línea de tiempo.",
+        action: "Ir a la Biblioteca",
+        go: Go::To(Tab::Library),
+        art: |th| {
+            rows(
+                th,
+                &[
+                    ("clock", "Línea de tiempo", "Avanza el clip", false),
+                    ("sound", "Sonido", "Junto a la imagen", true),
+                ],
+            )
+        },
+    },
     Step {
         name: "Discord",
-        title: "Tu clip, nítido en 20 MB",
-        body: "«Copiar para Discord» y la opción Liviano del Editor aprovechan mejor el espacio: un clip de 30 segundos suele conservar 1080p y 60 FPS. La copia tarda un poco más en prepararse.",
+        title: "Copiar un tramo para Discord",
+        body: "En Recorte rápido, elige una parte del clip y cópiala lista para pegar en Discord, sin guardar un clip nuevo en la Biblioteca.",
         action: "Ir a la Biblioteca",
         go: Go::To(Tab::Library),
         art: |th| {
             rows(
                 th,
                 &[
-                    ("film", "Clip de 30 segundos", "1080p · 60 FPS", false),
-                    ("discord", "Copiar para Discord", "Hasta 20 MB", true),
+                    ("scissors", "Recorte rápido", "Elige el tramo", false),
+                    ("discord", "Copiar para Discord", "Pega con Ctrl V", true),
                 ],
             )
         },
     },
     Step {
-        name: "Guardado",
-        title: "Edita sin miedo a perderlo",
-        body: "El Editor guarda tu trabajo mientras editas. Al volver a abrir el clip, sigues donde lo dejaste.",
-        action: "Ir a la Biblioteca",
-        go: Go::To(Tab::Library),
+        name: "Rendimiento",
+        title: "Cut descansa si no estás",
+        body: "El replay se apaga tras 10 minutos sin teclado, mouse, sonido ni un juego abierto, y vuelve solo cuando regresas. Además, mostrar las teclas en todas partes le quita menos tiempo a la captura mientras juegas.",
+        action: "Ver la opción",
+        go: Go::Show("set-pause-away"),
         art: |th| {
             rows(
                 th,
                 &[
-                    ("pencil", "Cierras el Editor", "Se guarda solo", false),
-                    ("save", "Vuelves a abrir el clip", "Sigues igual", true),
+                    ("moon", "Nadie usa el PC", "El replay descansa", false),
+                    ("play", "Vuelves", "Graba de nuevo solo", true),
                 ],
             )
         },
     },
     Step {
-        name: "Teclado y mouse",
-        title: "Que se vea cómo lo hiciste",
-        body: "Muestra las teclas y los clics de la partida en el video, y se ven en cualquier programa. Actívalo en Ajustes › Grabación, donde eliges su forma, tamaño y lugar con una vista previa, o que se vean solo en Cut para poder quitarlos después.",
-        action: "Ir a Ajustes",
-        go: Go::Show("set-keys"),
+        name: "Lateral",
+        title: "Un lateral más simple",
+        body: "El botón Más reúne las actualizaciones, la web, el repositorio y los reportes. Las pestañas y los menús cambian con más suavidad.",
+        action: "Abrir Más",
+        go: Go::More,
         art: |th| {
             rows(
                 th,
                 &[
-                    ("keyboard", "Mostrar teclado y mouse", "Activado", true),
-                    ("play", "Dónde se ven", "En todas partes", true),
+                    ("refresh", "Actualizaciones", "Búscalas en Más", true),
+                    ("globe", "Web, repositorio y reportes", "A un clic", false),
                 ],
             )
         },
     },
     Step {
-        name: "Fragmentos",
-        title: "Ordena, repite y congela",
-        body: "Cambia el orden de los fragmentos con Ctrl y las flechas, o repite uno con Ctrl+D. El audio, los textos y los zooms se mueven con ellos. Con la tecla H detienes la imagen en el mejor momento.",
-        action: "Ir a la Biblioteca",
-        go: Go::To(Tab::Library),
+        name: "Telemetría",
+        title: "Cuánto consume Cut",
+        body: "En Ajustes › Telemetría, mira el promedio y el pico de procesador, gráfica y memoria, y con qué juego o programa Cut consume más. Las mediciones se quedan en tu PC.",
+        action: "Ver el consumo",
+        go: Go::Show("usage-tiles"),
         art: |th| {
             rows(
                 th,
                 &[
-                    ("swap", "Mover", "Ctrl ← →", false),
-                    ("copy", "Duplicar", "Ctrl D", false),
-                    ("freeze", "Congelar la imagen", "H", true),
+                    (
+                        "chart",
+                        "Procesador, gráfica y memoria",
+                        "Promedio y pico",
+                        true,
+                    ),
+                    (
+                        "game",
+                        "Tus juegos y programas",
+                        "Con cuál consume más",
+                        false,
+                    ),
                 ],
             )
         },
     },
     Step {
-        name: "Color y texto",
-        title: "Dale tu estilo",
-        body: "Ajusta la luz, el contraste y el color, o empieza con los estilos Vivo, Cine y B/N. Elige también si el texto aparece, sube o salta al entrar, y usa el nuevo tamaño XL.",
-        action: "Ir a la Biblioteca",
-        go: Go::To(Tab::Library),
+        name: "Registros",
+        title: "Registros a la vista",
+        body: "En Ajustes › Registros, revisa qué hizo Cut cada día, filtra los avisos y errores, y busca o copia lo que necesites. Ahora anotan más detalles y se entienden mejor.",
+        action: "Ver los registros",
+        go: Go::Show("records-list"),
         art: |th| {
             rows(
                 th,
                 &[
-                    ("sun", "Color del video", "Vivo, Cine o B/N", true),
-                    ("text", "Textos con entrada", "Hasta XL", true),
-                ],
-            )
-        },
-    },
-    Step {
-        name: "Ajustes",
-        title: "Encuentra cada cosa",
-        body: "Los ajustes se dividen en secciones y tienen un buscador: escribe lo que quieres cambiar y Cut te lleva a la opción. En Acerca de está también el nuevo tutorial, un recorrido corto que muestra cómo guardar un clip y dónde está cada cosa.",
-        action: "Ir a Ajustes",
-        go: Go::To(Tab::Settings),
-        art: |th| {
-            rows(
-                th,
-                &[
-                    ("search", "Buscar un ajuste", "Ctrl F", true),
-                    ("sliders", "Secciones", "Todo más cerca", false),
-                    ("play", "Tutorial", "Acerca de", false),
-                ],
-            )
-        },
-    },
-    Step {
-        name: "Ondas",
-        title: "Ves lo que suena",
-        body: "Las ondas de Captura y del Editor siguen el sonido real de tu clip, con sus golpes y sus pausas. Al abrir Cut, ves también el audio que ya estaba en el replay.",
-        action: "Ir a Captura",
-        go: Go::To(Tab::Capture),
-        art: |th| {
-            rows(
-                th,
-                &[
-                    ("wave", "Audio del replay", "Completo", true),
-                    ("mic", "Cada fuente", "En vivo", false),
-                ],
-            )
-        },
-    },
-    Step {
-        name: "Precisión",
-        title: "Cortes más fluidos y precisos",
-        body: "La vista previa pasa de un fragmento a otro sin la pausa que se notaba en los cortes. Acerca la línea de tiempo hasta 32×, usa las velocidades 0,75× y 4×, y oye al instante si mantienes el tono.",
-        action: "Ir a la Biblioteca",
-        go: Go::To(Tab::Library),
-        art: |th| {
-            rows(
-                th,
-                &[
-                    ("zoom_in", "Línea de tiempo", "Hasta 32×", true),
-                    ("clock", "Velocidad", "De 0,25× a 4×", false),
-                    ("sound", "Mantener el tono", "Al instante", false),
+                    ("list", "Lo que hizo Cut", "Por día y por hora", false),
+                    ("alert", "Avisos y errores", "Fáciles de encontrar", true),
                 ],
             )
         },
@@ -227,11 +206,12 @@ impl Studio {
         match go {
             Go::To(tab) => self.set_tab(tab, cx),
             Go::Show(option) => self.show_option(option, cx),
+            Go::More => self.more = true,
         }
     }
 
     pub(super) fn tour_dialog(&mut self, th: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let tour = self.tour?;
+        let (tour, shown) = self.fades.tour.step(self.tour, &mut self.beat)?;
         let step = &STEPS[tour.at];
         let last = tour.at + 1 == STEPS.len();
         let go = step.go;
@@ -448,18 +428,12 @@ impl Studio {
                     .child(icon("x", 14., th.secondary))
                     .on_click(cx.listener(|this, _, _, cx| this.close_tour(cx))),
             )
-            .with_animation(
-                "tour-in",
-                Animation::new(Duration::from_millis(480)),
-                |el, d| {
-                    let k = widgets::ease_out(d);
-                    el.opacity(k).mt(px(20. * (1. - k)))
-                },
-            );
+            .mt(px(20. * (1. - shown)));
         Some(
             div()
                 .id("tour-scrim")
                 .occlude()
+                .opacity(shown)
                 .absolute()
                 .top_0()
                 .left_0()

@@ -79,7 +79,7 @@ Ahora la Biblioteca funciona como una ventana independiente, al igual que el edi
 - Con el historial en el disco, un replay de 2 minutos usa cerca de un 60 % menos de RAM.
 - En una partida de 35 minutos, la memoria se mantuvo estable y la CPU rondó el 1 %.
 
-Los resultados cambian según el equipo, la GPU y el controlador.
+Los resultados cambian según el equipo, la GPU y el controlador. En **Ajustes → Telemetría** ves los del tuyo: el promedio y el pico de procesador, gráfica y memoria, y con qué juego o programa Cut consume más. Se guardan 30 días en tu PC, no se envían a ningún lado y puedes borrarlos o apagar la medición.
 
 ## Grabar una partida completa
 
@@ -93,6 +93,10 @@ Los resultados cambian según el equipo, la GPU y el controlador.
 
 Activa la opción en **Ajustes → Grabación** y el replay esperará apagado hasta que abras un juego. Al cerrarlo, se conserva dos minutos para que guardes lo último. Si Cut no reconoce un juego, agrégalo con **Añadir juego…**. Con la captura de una ventana se graba siempre.
 
+## Pausar si no usas el PC
+
+El replay se apaga tras 10 minutos sin teclado, mouse, sonido ni un juego abierto, y vuelve a grabar solo cuando regresas. Una grabación manual nunca se corta, y con la captura de una ventana se graba siempre. Desactívalo en **Ajustes → Grabación**.
+
 ## Biblioteca
 
 La Biblioteca se abre en su propia ventana, desde la barra lateral o desde la bandeja, y no ocupa memoria mientras está cerrada. Para recorrer un clip pasando el mouse por su miniatura, activa **Ajustes → General → Vista previa al pasar el mouse**.
@@ -100,7 +104,7 @@ La Biblioteca se abre en su propia ventana, desde la barra lateral o desde la ba
 - **Favoritos.** Marca la estrella de un clip o pulsa F. Puedes ver solo los favoritos.
 - **Pantallazos.** Aparecen junto a los clips y tienen su propio filtro. Al abrir uno puedes recortarlo con R, copiar la imagen con Ctrl C o guardar el recorte como un PNG nuevo; el original no cambia.
 - **Renombrar.** Desde el menú del clip o con F2; también cambia el nombre del archivo.
-- **Copiar para Discord.** Deja en el portapapeles una copia de menos de 20 MB con la mejor imagen que entra en ese espacio. Los clips de más de 5:20 que no quepan necesitan un recorte antes.
+- **Copiar para Discord.** Deja en el portapapeles una copia de menos de 20 MB con la mejor imagen que entra en ese espacio. Los clips de más de 5:20 que no quepan necesitan un recorte antes. En **Recorte rápido** copia solo el tramo elegido, sin guardar un clip nuevo.
 - **Límite de espacio.** En **Ajustes → Espacio** eliges entre 10 y 100 GB. Al guardar un clip y pasar el límite, los más antiguos van a la papelera. Los favoritos, los pantallazos y los videos que no son de Cut no se tocan.
 
 ## Teclado y mouse
@@ -149,7 +153,8 @@ Las ediciones LTSB 2015/2016, las primeras versiones de Windows 10 y Windows de 
 
 - **Cerrar la ventana** deja Cut capturando en la bandeja y libera la memoria de la interfaz. Desde su menú puedes abrir Cut o la **Biblioteca**, pausar o reanudar la captura, guardar un clip, iniciar una grabación o **Salir de Cut**. Al iniciar con Windows, Cut arranca directo en la bandeja. Si prefieres que la X minimice la ventana, activa **Ajustes → General → Minimizar al cerrar**.
 - **Editor.** Abre **Editor** desde la barra lateral para recortar un MP4 en su propia ventana. Puedes agregar más videos y audio, escribir textos sobre la imagen, acercarla con zoom, poner un fragmento en cámara lenta o acelerarlo, moverlo, duplicarlo, congelar la imagen, ajustar el color, elegir cómo se ven el teclado y el mouse, revisar el montaje a pantalla completa y exportar mientras Cut sigue capturando. Tu trabajo se guarda solo y sigue ahí al volver a abrir el clip. Pulsa `?` en el Editor para ver sus atajos.
-- **Actualizaciones.** Cut busca versiones nuevas al iniciar y cada seis horas; también puedes buscarlas en **Ajustes → Acerca de**. Cierra Cut Editor antes de instalar. Al aceptar, Cut descarga y verifica el instalador, espera a que terminen los clips pendientes, se actualiza y vuelve a abrirse. Después de cada actualización, una presentación te muestra lo más importante y cómo usarlo; puedes volver a abrirla en **Novedades**.
+- **Actualizaciones.** Cut busca versiones nuevas al iniciar y cada seis horas; también puedes buscarlas desde **Más**, abajo en la barra lateral, o en **Ajustes → Acerca de**. Cierra Cut Editor antes de instalar. Al aceptar, Cut descarga y verifica el instalador, espera a que terminen los clips pendientes, se actualiza y vuelve a abrirse. Después de cada actualización, una presentación te muestra lo más importante y cómo usarlo; puedes volver a abrirla en **Novedades**.
+- **Registros.** En **Ajustes → Registros** ves qué hizo Cut en los últimos 14 días, con filtros para los avisos y errores y un buscador. Se quedan en tu PC. Si reportas un problema, copia desde ahí las líneas de ese momento.
 - **Desinstalar.** Usa antes **Salir de Cut** en la bandeja. La desinstalación conserva tus clips y los ajustes del mezclador.
 
 En **Ajustes** también puedes iniciar Cut con Windows, capturar el cursor, apagar el sonido al guardar y elegir el tema oscuro, claro o el del sistema. Los tiburones del fondo se pueden pausar y se detienen solos al minimizar Cut.

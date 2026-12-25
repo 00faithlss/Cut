@@ -108,7 +108,7 @@ impl Studio {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let which = self.select?;
+        let (which, shown) = self.fades.select.step(self.select, &mut self.beat)?;
         let trigger = *self.select_bounds.get(&which)?.borrow();
         let options = self.options(which);
         let selected = self.selected(which).to_string();
@@ -127,10 +127,12 @@ impl Studio {
             .max(px(360.))
             .min(view.width - margin * 2.);
         let left = (trigger.right() - width).max(margin);
+        // Sale del botón: baja o sube hasta su lugar.
+        let gap = px(6. - 6. * (1. - shown));
         let top = if down {
-            trigger.bottom() + px(6.)
+            trigger.bottom() + gap
         } else {
-            trigger.top() - px(6.) - height
+            trigger.top() - gap - height
         };
 
         let mut list = div()
@@ -199,6 +201,7 @@ impl Studio {
                         .absolute()
                         .left(left)
                         .top(top)
+                        .opacity(shown)
                         .w(width)
                         .h(height)
                         .rounded(px(16.))

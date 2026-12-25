@@ -337,6 +337,12 @@ impl Clip {
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
     }
 
+    /// Nombre de un recorte; el de otro recorte no repite el sufijo.
+    pub fn trimmed_stem(&self) -> String {
+        let stem = self.stem();
+        format!("{}_recorte", stem.split("_recorte").next().unwrap_or(&stem))
+    }
+
     /// Bytes of one video sample, length-prefixed as they are in the file.
     pub fn read(file: &mut File, sample: &Sample, out: &mut Vec<u8>) -> std::io::Result<()> {
         out.resize(sample.size as usize, 0);

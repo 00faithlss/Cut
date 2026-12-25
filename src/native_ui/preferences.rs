@@ -42,6 +42,8 @@ pub struct Preferences {
     pub hover_preview: bool,
     /// El replay solo graba con un juego abierto.
     pub game_only: bool,
+    /// El replay se apaga cuando nadie usa el equipo y vuelve solo.
+    pub pause_away: bool,
     /// Registrar las teclas y el mouse del juego para mostrarlos en los clips.
     pub keys: bool,
     /// Guardarlas aparte de la imagen: solo se ven en Cut y se pueden quitar.
@@ -54,6 +56,8 @@ pub struct Preferences {
     /// Al pasar el límite, los clips antiguos van a la papelera.
     pub limit: bool,
     pub limit_gb: u32,
+    /// Medir cuánto usa Cut, para la sección Telemetría.
+    pub telemetry: bool,
 }
 
 impl Default for Preferences {
@@ -79,6 +83,7 @@ impl Default for Preferences {
             record_overlay: true,
             hover_preview: false,
             game_only: false,
+            pause_away: true,
             keys: false,
             keys_apart: false,
             keys_look: Overlay::default(),
@@ -86,6 +91,7 @@ impl Default for Preferences {
             games: Vec::new(),
             limit: false,
             limit_gb: 50,
+            telemetry: true,
         }
     }
 }

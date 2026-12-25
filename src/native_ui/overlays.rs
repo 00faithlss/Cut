@@ -2,7 +2,7 @@
 //! shortcut-conflict dialog.
 use super::theme::px;
 use super::{
-    Conflict, Shortcut, Studio,
+    Shortcut, Studio,
     theme::{self, Theme, hex, hexa},
     widgets::{cta, ghost, icon, kbd, mark},
 };
@@ -17,71 +17,41 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.pages.dev/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
 pub(super) const REPORT_PAGE: &str = "https://cutreplay.pages.dev/reportar/";
 
-const ITEMS: [(&str, &str, &str); 13] = [
+const ITEMS: [(&str, &str, &str); 7] = [
     (
-        "discord",
-        "20 MB con mucha más calidad",
-        "«Copiar para Discord» y la opción Liviano del Editor aprovechan mejor el espacio: un clip de 30 segundos suele conservar 1080p y 60 FPS. La copia tarda un poco más en prepararse.",
+        "sound",
+        "Sonido y video a la par",
+        "Corregimos un fallo que podía cortar el sonido del Editor y dejarlo atrasado respecto de la imagen, sobre todo al avanzar por la línea de tiempo.",
     ),
     (
-        "save",
-        "Ediciones que no se pierden",
-        "El Editor guarda tu trabajo mientras editas. Al volver a abrir el clip, sigues donde lo dejaste.",
+        "discord",
+        "Copiar un tramo para Discord",
+        "En Recorte rápido, elige una parte del clip y cópiala lista para pegar en Discord, sin guardar un clip nuevo en la Biblioteca.",
+    ),
+    (
+        "moon",
+        "Cut descansa si no estás",
+        "El replay se apaga tras 10 minutos sin teclado, mouse, sonido ni un juego abierto, y vuelve solo cuando regresas. Puedes desactivarlo en Ajustes › Grabación.",
+    ),
+    (
+        "dots",
+        "Un lateral más simple",
+        "El botón Más reúne las actualizaciones, la web, el repositorio y los reportes. Las pestañas y los menús cambian con más suavidad.",
+    ),
+    (
+        "chart",
+        "Cuánto consume Cut",
+        "En Ajustes › Telemetría, mira el promedio y el pico de procesador, gráfica y memoria, y con qué juego o programa Cut consume más. Las mediciones se quedan en tu PC.",
+    ),
+    (
+        "list",
+        "Registros a la vista",
+        "En Ajustes › Registros, revisa qué hizo Cut cada día, filtra los avisos y errores, y busca o copia lo que necesites. Ahora anotan más detalles y se entienden mejor.",
     ),
     (
         "keyboard",
-        "Teclado y mouse en tus clips",
-        "Muestra las teclas y los clics de la partida en el video, y se ven en cualquier programa. Actívalo en Ajustes › Grabación, donde eliges su forma, tamaño y lugar con una vista previa, o que se vean solo en Cut para poder quitarlos después.",
-    ),
-    (
-        "swap",
-        "Mover y duplicar fragmentos",
-        "Cambia el orden de los fragmentos con Ctrl y las flechas, o repite uno con Ctrl+D. El audio, los textos y los zooms se mueven con ellos.",
-    ),
-    (
-        "freeze",
-        "Congelar la imagen",
-        "Detén el video en el mejor momento con la tecla H y elige cuánto dura la pausa.",
-    ),
-    (
-        "sun",
-        "Color del video",
-        "Ajusta la luz, el contraste y el color, o empieza con los estilos Vivo, Cine y B/N.",
-    ),
-    (
-        "text",
-        "Textos con entrada",
-        "Elige si el texto aparece, sube o salta al entrar, y usa el nuevo tamaño XL.",
-    ),
-    (
-        "play",
-        "Tutorial para empezar",
-        "La primera vez que abres Cut, un recorrido corto te muestra cómo guardar un clip y dónde está cada cosa. Puedes verlo cuando quieras en Ajustes › Acerca de.",
-    ),
-    (
-        "sliders",
-        "Ajustes más a mano",
-        "Los ajustes se dividen en secciones y tienen un buscador: escribe lo que quieres cambiar y Cut te lleva a la opción.",
-    ),
-    (
-        "wave",
-        "Ondas fieles al sonido",
-        "Las ondas de Captura y del Editor siguen el sonido real de tu clip, con sus golpes y sus pausas. Al abrir Cut, ves también el audio que ya estaba en el replay.",
-    ),
-    (
-        "scissors",
-        "Cortes más fluidos",
-        "La vista previa del Editor pasa de un fragmento a otro sin la pausa que se notaba en los cortes.",
-    ),
-    (
-        "clock",
-        "Más velocidades y más detalle",
-        "Reproduce un fragmento a 0,75× o 4×, y acerca la línea de tiempo hasta 32× para cortar con precisión.",
-    ),
-    (
-        "sound",
-        "Tono al instante",
-        "Al cambiar la opción de mantener el tono, el cambio se oye sin pausar el video.",
+        "Teclado en pantalla más ligero",
+        "Con «En todas partes», mostrar las teclas en el video le quita menos tiempo a la captura mientras juegas.",
     ),
 ];
 
@@ -317,9 +287,9 @@ impl Studio {
     pub(super) fn conflict_modal(
         &mut self,
         th: &Theme,
-        c: Conflict,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Option<Stateful<Div>> {
+        let (c, shown) = self.fades.conflict.step(self.conflict, &mut self.beat)?;
         let key = c.key.label();
         let title = format!("{key} ya está en uso");
         let body = format!(
@@ -495,26 +465,22 @@ impl Studio {
                     .text_center()
                     .child("Esc cancela y deja los atajos como estaban."),
             )
-            .with_animation(
-                "conflict-pop",
-                Animation::new(Duration::from_millis(450)),
-                |el, d| {
-                    let k = super::widgets::ease_out(d);
-                    el.opacity(k).mt(px(16. * (1. - k)))
-                },
-            );
-        div()
-            .id("conflict-scrim")
-            .occlude()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(24.))
-            .bg(th.modal_scrim)
-            .child(modal)
+            .mt(px(16. * (1. - shown)));
+        Some(
+            div()
+                .id("conflict-scrim")
+                .occlude()
+                .opacity(shown)
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(24.))
+                .bg(th.modal_scrim)
+                .child(modal),
+        )
     }
 }

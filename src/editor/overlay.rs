@@ -396,11 +396,94 @@ impl Pens {
     }
 }
 
+/// Un teclado ya dibujado, con todo apagado y con todo encendido. Las teclas no se tapan
+/// entre ellas, así que cada combinación se arma copiando solo las pulsadas: dibujarla
+/// entera cada vez haría esperar a la captura.
+pub struct Layers {
+    compact: bool,
+    unit: u32,
+    off: Picture,
+    on: Picture,
+    /// El mouse con cada combinación de botones usada: sus piezas sí se tapan.
+    mice: Vec<(u32, Picture)>,
+}
+
+/// Un rectángulo del dibujo, en píxeles: izquierda, arriba, derecha y abajo.
+type Area = (usize, usize, usize, usize);
+
+fn paste(from: &Picture, to: &mut Picture, (left, top, right, bottom): Area) {
+    let row = to.width as usize * 4;
+    let (right, bottom) = (right.min(to.width as usize), bottom.min(to.height as usize));
+    for y in top..bottom {
+        let span = y * row + left * 4..y * row + right * 4;
+        to.data[span.clone()].copy_from_slice(&from.data[span]);
+    }
+}
+
+impl Cell {
+    fn rect(&self, unit: f32) -> D2D_RECT_F {
+        D2D_RECT_F {
+            left: (self.x * unit).round(),
+            top: (self.y * unit).round(),
+            right: ((self.x + self.wide) * unit).round(),
+            bottom: ((self.y + 1.) * unit).round(),
+        }
+    }
+}
+
 impl Writer {
-    pub fn board(&self, board: &Board) -> Result<Picture> {
-        let unit = board.unit as f32;
+    /// El teclado con lo pulsado; reutiliza en `layers` lo que ya está dibujado.
+    pub fn assemble(&self, board: &Board, layers: &mut Option<Layers>) -> Result<Picture> {
         let cells = cells(board.compact);
-        let (right, bottom) = extent(&cells);
+        let draw = |pressed, cells: &[Cell]| self.pieces(&Board { pressed, ..*board }, cells);
+        if layers
+            .as_ref()
+            .is_none_or(|known| (known.compact, known.unit) != (board.compact, board.unit))
+        {
+            *layers = Some(Layers {
+                compact: board.compact,
+                unit: board.unit,
+                off: draw(0, &cells)?,
+                on: draw(!MOUSE, &cells)?,
+                mice: Vec::new(),
+            });
+        }
+        let layers = layers.as_mut().ok_or("No hay teclado.")?;
+        let mouse = board.pressed & MOUSE;
+        if mouse != 0 && !layers.mice.iter().any(|(known, _)| *known == mouse) {
+            layers.mice.push((mouse, draw(mouse, &[])?));
+        }
+        let mut picture = layers.off.clone();
+        for cell in &cells {
+            if board.pressed & bit(cell.key) != 0 {
+                let rect = cell.rect(board.unit as f32);
+                let area = (
+                    rect.left as usize,
+                    rect.top as usize,
+                    rect.right as usize,
+                    rect.bottom as usize,
+                );
+                paste(&layers.on, &mut picture, area);
+            }
+        }
+        if let Some((_, drawn)) = layers.mice.iter().find(|(known, _)| *known == mouse) {
+            let (width, height) = (picture.width as usize, picture.height as usize);
+            // Todo lo que queda a la derecha de las teclas.
+            let left = (extent(&cells).0 * board.unit as f32).round() as usize;
+            paste(drawn, &mut picture, (left, 0, width, height));
+        }
+        Ok(picture)
+    }
+
+    /// El teclado y el mouse dibujados de una vez.
+    pub fn board(&self, board: &Board) -> Result<Picture> {
+        self.pieces(board, &cells(board.compact))
+    }
+
+    /// Las teclas de `drawn` y el mouse, en el lugar que tienen en el teclado completo.
+    fn pieces(&self, board: &Board, drawn: &[Cell]) -> Result<Picture> {
+        let unit = board.unit as f32;
+        let (right, bottom) = extent(&cells(board.compact));
         let (width, height) = board.size();
         let letters = self.format(Font::Title, unit * 0.44)?;
         let words = self.format(Font::Title, unit * 0.34)?;
@@ -415,13 +498,8 @@ impl Writer {
         }
         let data = self.surface(width, height, |target| {
             let pens = Pens::new(&target.cast()?, unit)?;
-            for cell in &cells {
-                let rect = D2D_RECT_F {
-                    left: (cell.x * unit).round(),
-                    top: (cell.y * unit).round(),
-                    right: ((cell.x + cell.wide) * unit).round(),
-                    bottom: ((cell.y + 1.) * unit).round(),
-                };
+            for cell in drawn {
+                let rect = cell.rect(unit);
                 let on = board.pressed & bit(cell.key) != 0;
                 pens.piece(rect, unit * 0.2, on);
                 let name: Vec<u16> = cell.name.encode_utf16().collect();
@@ -543,6 +621,68 @@ mod tests {
         };
         let size = (1920, 1080);
         assert_eq!(compact.board(bit(b'1'), size), compact.board(0, size));
+    }
+
+    #[test]
+    fn armar_el_teclado_por_partes_da_el_mismo_dibujo() {
+        let _com = crate::com::Mta::enter().unwrap();
+        let writer = Writer::new().unwrap();
+        let mut layers = None;
+        let mut random = 0x40529u32;
+        for canvas in [(1920, 1080), (2560, 1440), (1080, 1920), (426, 240)] {
+            for size in 0..UNITS.len() {
+                for compact in [false, true] {
+                    let overlay = Overlay {
+                        size,
+                        compact,
+                        ..Overlay::default()
+                    };
+                    for _ in 0..12 {
+                        random ^= random << 13;
+                        random ^= random >> 17;
+                        random ^= random << 5;
+                        for pressed in [0, u32::MAX, random, random & MOUSE, random & !MOUSE] {
+                            let board = overlay.board(pressed, canvas);
+                            let whole = writer.board(&board).unwrap();
+                            let parts = writer.assemble(&board, &mut layers).unwrap();
+                            assert_eq!((whole.width, whole.height), (parts.width, parts.height));
+                            assert!(whole.data == parts.data, "{canvas:?} {board:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "Mide tiempos: cargo test --release -- --ignored --nocapture"]
+    fn cuanto_tarda_una_combinacion_nueva() {
+        let _com = crate::com::Mta::enter().unwrap();
+        let writer = Writer::new().unwrap();
+        let mut layers = None;
+        for canvas in [(1920, 1080), (3840, 2160)] {
+            let boards: Vec<_> = (0..200u32)
+                .map(|n| Overlay::default().board(n.wrapping_mul(0x9E37_79B9), canvas))
+                .collect();
+            writer.assemble(&boards[0], &mut layers).unwrap();
+            let time = |draw: &mut dyn FnMut(&Board) -> Result<Picture>| {
+                let mut spent: Vec<_> = boards
+                    .iter()
+                    .map(|board| {
+                        let start = std::time::Instant::now();
+                        draw(board).unwrap();
+                        start.elapsed()
+                    })
+                    .collect();
+                spent.sort();
+                (spent[100], spent[198])
+            };
+            println!(
+                "{canvas:?}: entero {:?}, por partes {:?} (mediana y percentil 99)",
+                time(&mut |board| writer.board(board)),
+                time(&mut |board| writer.assemble(board, &mut layers))
+            );
+        }
     }
 
     #[test]

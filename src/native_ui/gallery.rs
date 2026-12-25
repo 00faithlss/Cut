@@ -11,7 +11,7 @@ use super::{
 use crate::{
     editor::{
         compose::View,
-        model::Framing,
+        model::{Edit, Framing},
         player::{Image, Screen, Shot, Thumbs},
     },
     library::{self, Entry, Local, Media},
@@ -241,8 +241,8 @@ pub(super) struct Gallery {
     only_favorites: bool,
     jobs: HashMap<PathBuf, Job>,
     share: Option<Share>,
-    steps_tx: mpsc::Sender<(PathBuf, Step)>,
-    steps_rx: mpsc::Receiver<(PathBuf, Step)>,
+    steps_tx: mpsc::Sender<(PathBuf, Arc<AtomicBool>, Step)>,
+    steps_rx: mpsc::Receiver<(PathBuf, Arc<AtomicBool>, Step)>,
     removed: HashSet<PathBuf>,
     pending: Vec<PathBuf>,
     recycling: Vec<std::thread::JoinHandle<()>>,
@@ -259,6 +259,24 @@ pub(super) struct Gallery {
 fn picture(image: Image) -> Option<Arc<RenderImage>> {
     let buffer = image::RgbaImage::from_raw(image.width, image.height, image.data)?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+}
+
+fn file_name(path: &Path) -> std::borrow::Cow<'_, str> {
+    path.file_name().unwrap_or_default().to_string_lossy()
+}
+
+/// "A la papelera: 3 archivos (a.mp4, b.mp4, c.mp4)." con los primeros nombres.
+fn note_files(what: &str, paths: &[PathBuf]) {
+    const SHOWN: usize = 5;
+    let mut names: Vec<_> = paths.iter().take(SHOWN).map(|p| file_name(p)).collect();
+    if paths.len() > SHOWN {
+        names.push("…".into());
+    }
+    crate::log_info!(
+        "{what}: {} ({}).",
+        plural(paths.len(), "archivo", "archivos"),
+        names.join(", ")
+    );
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -606,6 +624,13 @@ impl Studio {
                 self.read_favorites();
             }
             if done {
+                if self.library && !self.gallery.loaded {
+                    crate::log_info!(
+                        "Biblioteca leída: {} archivos en {} s.",
+                        self.gallery.entries.len(),
+                        crate::logs::tenths(self.gallery.checked.elapsed().as_secs_f64())
+                    );
+                }
                 self.gallery.loaded = true;
                 self.space_stale();
             }
@@ -774,12 +799,15 @@ impl Studio {
         }
         let controller = self.controller.clone();
         self.gallery.recycling.retain(|job| !job.is_finished());
-        self.gallery.recycling.push(std::thread::spawn(move || {
-            if let Err(error) = library::recycle(&paths) {
-                crate::log_warn!("Biblioteca: {error}");
-                controller.notice(format!("No se pudo enviar a la papelera. {error}"));
-            }
-        }));
+        self.gallery
+            .recycling
+            .push(std::thread::spawn(move || match library::recycle(&paths) {
+                Ok(()) => note_files("A la papelera", &paths),
+                Err(error) => {
+                    crate::log_warn!("No se pudo enviar a la papelera: {error}");
+                    controller.notice(format!("No se pudo enviar a la papelera. {error}"));
+                }
+            }));
     }
 
     /// Cerrar con la X no debe cortar un recorte, una copia ni un envío a la papelera.
@@ -801,8 +829,12 @@ impl Studio {
     /// Al salir de Cut: sin esperar al hilo, para que nada quede a medias.
     pub(super) fn gallery_flush_now(&mut self) {
         let paths = std::mem::take(&mut self.gallery.pending);
-        if let Err(error) = library::recycle(&paths) {
-            crate::log_warn!("Biblioteca: {error}");
+        if paths.is_empty() {
+            return;
+        }
+        match library::recycle(&paths) {
+            Ok(()) => note_files("A la papelera", &paths),
+            Err(error) => crate::log_warn!("No se pudo enviar a la papelera: {error}"),
         }
     }
 
@@ -900,7 +932,10 @@ impl Studio {
                         this.gallery.sel.clear();
                         this.say("Pantallazo copiado. Pégalo donde quieras.", false, cx);
                     }
-                    Err(error) => this.say(format!("No se pudo copiar. {error}"), false, cx),
+                    Err(error) => {
+                        crate::log_warn!("No se pudo copiar el pantallazo: {error}");
+                        this.say(format!("No se pudo copiar. {error}"), false, cx);
+                    }
                 }
             });
         })
@@ -918,7 +953,10 @@ impl Studio {
                 self.gallery.sel.clear();
                 self.say(text, false, cx);
             }
-            Err(error) => self.say(format!("No se pudo copiar. {error}"), false, cx),
+            Err(error) => {
+                crate::log_warn!("No se pudieron copiar los archivos: {error}");
+                self.say(format!("No se pudo copiar. {error}"), false, cx);
+            }
         }
     }
 
@@ -930,6 +968,11 @@ impl Studio {
 
     fn toggle_favorite(&mut self, path: &Path, cx: &mut Context<Self>) {
         let on = !self.gallery.favorites.contains(path);
+        crate::log_detail!(
+            "Favorito {}: {}.",
+            if on { "añadido" } else { "quitado" },
+            file_name(path)
+        );
         let text = match crate::clip_space::set_favorite(path, on) {
             Ok(()) if on && self.is_photo(&path.to_path_buf()) => "Añadido a favoritos.".into(),
             Ok(()) if on => {
@@ -1003,6 +1046,7 @@ impl Studio {
         let from = rename.path.clone();
         match crate::clip_space::rename(&from, &name) {
             Ok(to) => {
+                crate::log_info!("Renombrado: {} → {}.", file_name(&from), file_name(&to));
                 let g = &mut self.gallery;
                 g.rename = None;
                 g.hover = None;
@@ -1016,7 +1060,7 @@ impl Studio {
                 self.rescan();
             }
             Err(error) => {
-                crate::log_warn!("Biblioteca: no se pudo renombrar. {error}");
+                crate::log_warn!("No se pudo renombrar {}: {error}", file_name(&from));
                 if let Some(rename) = &mut self.gallery.rename {
                     rename.error = Some(format!("No se pudo renombrar. {error}"));
                 }
@@ -1031,14 +1075,11 @@ impl Studio {
         cx.notify();
     }
 
-    fn copy_for_discord(&mut self, path: &PathBuf, cx: &mut Context<Self>) {
+    /// Copia el clip entero o, desde Recorte rápido, solo el tramo de `trimmed`.
+    fn copy_for_discord(&mut self, path: &PathBuf, trimmed: Option<Edit>, cx: &mut Context<Self>) {
         self.gallery.menu = None;
-        if self
-            .gallery
-            .jobs
-            .get(path)
-            .is_some_and(|job| job.done.is_none())
-        {
+        let running = self.gallery.jobs.get(path).filter(|job| job.done.is_none());
+        if running.is_some() && trimmed.is_none() {
             return;
         }
         let Some(clip) = self
@@ -1048,6 +1089,10 @@ impl Studio {
         else {
             return;
         };
+        // Un tramo nuevo reemplaza la copia que se estaba preparando de ese clip.
+        if let Some(job) = running {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
         self.gallery.toast = None;
         let cancel = Arc::new(AtomicBool::new(false));
         self.gallery.jobs.insert(
@@ -1064,17 +1109,41 @@ impl Studio {
         });
         let (tx, path) = (self.gallery.steps_tx.clone(), path.clone());
         std::thread::spawn(move || {
-            let mut last = Instant::now();
-            let result = crate::discord::prepare(&clip, &mut |value| {
+            use crate::logs::tenths;
+            let began = Instant::now();
+            crate::log_info!(
+                target: "discord",
+                "Preparando {}{}.",
+                file_name(&path),
+                trimmed
+                    .as_ref()
+                    .map_or_else(String::new, |edit| format!(", {} s", tenths(edit.total())))
+            );
+            let mut last = began;
+            let result = crate::discord::prepare(&clip, trimmed, &mut |value| {
                 if last.elapsed() >= Duration::from_millis(120) {
                     last = Instant::now();
-                    let _ = tx.send((path.clone(), Step::Progress(value)));
+                    let _ = tx.send((path.clone(), cancel.clone(), Step::Progress(value)));
                 }
                 !cancel.load(Ordering::Relaxed)
             });
+            let took = tenths(began.elapsed().as_secs_f64());
+            match &result {
+                Ok((file, bytes)) => crate::log_info!(
+                    target: "discord",
+                    "Listo para pegar: {} ({}) en {took} s.",
+                    file_name(file),
+                    crate::library::size(*bytes)
+                ),
+                Err(_) if cancel.load(Ordering::Relaxed) => {
+                    crate::log_info!(target: "discord", "Copia cancelada tras {took} s.");
+                }
+                // El fallo se anota al recibirlo, junto con los del portapapeles.
+                Err(_) => {}
+            }
             if !cancel.load(Ordering::Relaxed) {
                 let result = result.map_err(|error| error.to_string());
-                let _ = tx.send((path, Step::Done(result)));
+                let _ = tx.send((path, cancel, Step::Done(result)));
             }
         });
         cx.notify();
@@ -1087,7 +1156,11 @@ impl Studio {
             .jobs
             .retain(|_, job| job.done.is_none_or(|(_, at)| at.elapsed() < COPIED));
         let mut redraw = before != self.gallery.jobs.len();
-        while let Ok((path, step)) = self.gallery.steps_rx.try_recv() {
+        while let Ok((path, cancel, step)) = self.gallery.steps_rx.try_recv() {
+            // Un aviso atrasado de una copia cancelada no es de la que la reemplazó.
+            if cancel.load(Ordering::Relaxed) {
+                continue;
+            }
             redraw = true;
             match step {
                 Step::Progress(value) => {
@@ -1096,7 +1169,6 @@ impl Studio {
                     }
                 }
                 Step::Done(result) => {
-                    // Cancelada: ya no hay nadie esperando la copia.
                     let Some(job) = self.gallery.jobs.get_mut(&path) else {
                         continue;
                     };
@@ -1111,7 +1183,7 @@ impl Studio {
                             Shared::Ready(file, bytes)
                         }
                         Err(error) => {
-                            crate::log_warn!("Copiar para Discord: {error}");
+                            crate::log_warn!(target: "discord", "No se pudo copiar: {error}");
                             self.gallery.jobs.remove(&path);
                             Shared::Failed(error)
                         }
@@ -1128,7 +1200,7 @@ impl Studio {
         std::thread::spawn(move || {
             let _com = crate::com::Mta::enter();
             if let Err(error) = library::reveal(&paths) {
-                crate::log_warn!("Biblioteca: no se pudo mostrar en la carpeta. {error}");
+                crate::log_warn!("No se pudo mostrar en la carpeta: {error}");
             }
         });
     }
@@ -1142,7 +1214,10 @@ impl Studio {
                     .unwrap_or_default();
                 self.say(format!("{file} se abre en Cut Editor."), false, cx);
             }
-            Err(error) => self.say(format!("No se pudo abrir Cut Editor. {error}"), false, cx),
+            Err(error) => {
+                crate::log_error!("No se pudo abrir Cut Editor: {error}");
+                self.say(format!("No se pudo abrir Cut Editor. {error}"), false, cx);
+            }
         }
     }
 
@@ -1205,6 +1280,9 @@ impl Studio {
         match event {
             ViewerEvent::Close => {}
             ViewerEvent::Editor(path) => self.open_editor(&path.clone(), cx),
+            ViewerEvent::Discord(path, trimmed) => {
+                self.copy_for_discord(path, Some((**trimmed).clone()), cx);
+            }
             ViewerEvent::Saved(path, muted) => {
                 let file = path
                     .file_name()
@@ -1832,7 +1910,7 @@ impl Studio {
                         anchored()
                             .anchor(Corner::TopRight)
                             .snap_to_window_with_margin(px(8.))
-                            .child(menu),
+                            .child(widgets::drop_in(menu)),
                     )
                     .with_priority(2),
                 ),
@@ -1874,15 +1952,18 @@ impl Studio {
                         })),
                 );
             }
-            sort =
-                sort.child(
-                    deferred(div().absolute().top(px(52.)).right_0().child(
-                        menu.on_mouse_down_out(
+            sort = sort.child(
+                deferred(
+                    div()
+                        .absolute()
+                        .top(px(52.))
+                        .right_0()
+                        .child(widgets::drop_in(menu.on_mouse_down_out(
                             cx.listener(|this, _, _, cx| this.dismiss_menu(Menu::Sort, cx)),
-                        ),
-                    ))
-                    .with_priority(2),
-                );
+                        ))),
+                )
+                .with_priority(2),
+            );
         }
 
         let only = self.gallery.only_favorites;
@@ -1936,29 +2017,14 @@ impl Studio {
     fn view_toggle(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
         let list = self.prefs.library_list;
         let on = usize::from(list);
-        let mem = self.seg.get("lib-view").copied().unwrap_or(super::SegMem {
-            from: on as f32,
-            to: on,
-            generation: 0,
-        });
-        let mem = if mem.to != on {
-            super::SegMem {
-                from: mem.to as f32,
-                to: on,
-                generation: mem.generation + 1,
-            }
-        } else {
-            mem
-        };
-        self.seg.insert("lib-view", mem);
-        let (from, to) = (mem.from, mem.to as f32);
+        let mark = self
+            .seg
+            .entry("lib-view")
+            .or_insert_with(|| super::motion::Spring::new(on as f32));
+        let at = mark.toward(on as f32, &mut self.beat);
         let button = |i: usize, name: &'static str, cx: &mut Context<Self>| {
             let active = i == on;
-            let color = if active {
-                th.chip_on_text
-            } else {
-                th.secondary
-            };
+            let color = widgets::tint(th.secondary, th.chip_on_text, super::motion::near(at, i));
             let hover = th.text;
             div()
                 .id(("lib-view", i))
@@ -1999,18 +2065,9 @@ impl Studio {
                             .top_0()
                             .h_full()
                             .w(relative(0.5))
-                            .left(relative(from / 2.))
+                            .left(relative(at / 2.))
                             .rounded(px(10.))
-                            .bg(th.chip_on)
-                            .with_animation(
-                                ("lib-view-ind", 1000 + mem.generation),
-                                Animation::new(Duration::from_millis(240)),
-                                move |el, d| {
-                                    el.left(relative(
-                                        (from + (to - from) * widgets::ease_out(d)) / 2.,
-                                    ))
-                                },
-                            ),
+                            .bg(th.chip_on),
                     ),
             )
             .child(
@@ -2082,7 +2139,7 @@ impl Studio {
             .on_click(cx.listener(move |this, _, window, cx| this.ask_rename(&p, window, cx)));
         let p = path.clone();
         let discord = item("lib-m-discord", "discord", "Copiar para Discord", "20 MB")
-            .on_click(cx.listener(move |this, _, _, cx| this.copy_for_discord(&p, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.copy_for_discord(&p, None, cx)));
         let p = path.clone();
         let copy = item(
             "lib-m-copy",
@@ -2220,7 +2277,7 @@ impl Studio {
                 deferred(
                     anchored()
                         .anchor(Corner::TopRight)
-                        .child(self.clip_menu(th, path, cx)),
+                        .child(widgets::drop_in(self.clip_menu(th, path, cx))),
                 )
                 .with_priority(2),
             )
