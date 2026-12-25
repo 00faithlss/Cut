@@ -3,6 +3,7 @@ use super::{
     Studio, Tab,
     editor::field::Field,
     finder::{Section, plain},
+    motion,
     theme::{self, Theme, px},
     widgets::{card, ghost, h2, icon, mono_text},
 };
@@ -21,6 +22,8 @@ use std::{
 const REFRESH: Duration = Duration::from_secs(2);
 /// Lo que se ve "Copiado".
 const COPIED: Duration = Duration::from_millis(1500);
+/// Desde qué fila de arriba se ofrece volver al registro más reciente.
+const FAR: usize = 5;
 
 /// Lo que se copió hace un momento.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -42,6 +45,8 @@ pub(super) struct Records {
     /// Cambió el filtro: se aplica al dibujar, donde se puede leer el buscador.
     stale: bool,
     list: ListState,
+    /// El botón para volver al registro más reciente.
+    back: motion::Shown<()>,
     loading: bool,
     read: Option<Instant>,
     copied: Option<(Copied, Instant)>,
@@ -70,6 +75,7 @@ impl Records {
             shown: Rc::default(),
             stale: false,
             list: ListState::new(0, ListAlignment::Top, gpui::px(200.)),
+            back: motion::Shown::default(),
             loading: false,
             read: None,
             copied: None,
@@ -258,6 +264,12 @@ impl Studio {
             self.filter_records(cx);
             self.records.list.reset(self.records.shown.len());
         }
+        let far = self.records.list.logical_scroll_top().item_ix >= FAR;
+        let back = self
+            .records
+            .back
+            .step(far.then_some(()), &mut self.beat)
+            .map(|(_, shown)| self.latest_button(th, shown, cx));
         let field = self.records.field.clone();
         let search = self.search_box(
             th,
@@ -328,9 +340,44 @@ impl Studio {
                     "records-list",
                     div()
                         .mt(px(14.))
+                        .relative()
                         .h(px(height))
-                        .child(self.records_list(th, cx)),
+                        .child(self.records_list(th, cx))
+                        .children(back),
                 ),
+            )
+    }
+
+    /// Va arriba de la lista: ahí nunca tapa los últimos renglones, que no se pueden subir más.
+    fn latest_button(&self, th: &Theme, shown: f32, cx: &mut Context<Self>) -> Div {
+        div()
+            .absolute()
+            .top(px(12. - 8. * (1. - shown)))
+            .left_0()
+            .w_full()
+            .flex()
+            .justify_center()
+            .opacity(shown)
+            .child(
+                // El fondo va aparte: el del botón es translúcido y dejaría ver las filas.
+                div()
+                    .rounded(px(11.))
+                    .bg(th.menu)
+                    .shadow_lg()
+                    // Un clic aquí no copia la fila de abajo; la rueda sigue moviendo la lista.
+                    .block_mouse_except_scroll()
+                    .child(
+                        ghost(th, "records-latest")
+                            .child(
+                                icon("chev", 14., th.text)
+                                    .with_transformation(Transformation::rotate(percentage(0.5))),
+                            )
+                            .child("Ir al más reciente")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.records.list.scroll_to(ListOffset::default());
+                                cx.notify();
+                            })),
+                    ),
             )
     }
 
