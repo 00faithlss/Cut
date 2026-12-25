@@ -34,7 +34,7 @@ struct Step {
     art: fn(&Theme) -> Div,
 }
 
-const STEPS: [Step; 2] = [
+const STEPS: [Step; 4] = [
     Step {
         name: "Editor",
         title: "Sonido y video a la par",
@@ -63,6 +63,48 @@ const STEPS: [Step; 2] = [
                 &[
                     ("scissors", "Recorte rápido", "Elige el tramo", false),
                     ("discord", "Copiar para Discord", "Pega con Ctrl V", true),
+                ],
+            )
+        },
+    },
+    Step {
+        name: "Telemetría",
+        title: "Cuánto consume Cut",
+        body: "En Ajustes › Telemetría, mira el promedio y el pico de procesador, gráfica y memoria, y con qué juego o programa Cut consume más. Las mediciones se quedan en tu PC.",
+        action: "Ver el consumo",
+        go: Go::Show("usage-tiles"),
+        art: |th| {
+            rows(
+                th,
+                &[
+                    (
+                        "chart",
+                        "Procesador, gráfica y memoria",
+                        "Promedio y pico",
+                        true,
+                    ),
+                    (
+                        "game",
+                        "Tus juegos y programas",
+                        "Con cuál consume más",
+                        false,
+                    ),
+                ],
+            )
+        },
+    },
+    Step {
+        name: "Registros",
+        title: "Registros a la vista",
+        body: "En Ajustes › Registros, revisa qué hizo Cut cada día, filtra los avisos y errores, y busca o copia lo que necesites. Ahora anotan más detalles y se entienden mejor.",
+        action: "Ver los registros",
+        go: Go::Show("records-list"),
+        art: |th| {
+            rows(
+                th,
+                &[
+                    ("list", "Lo que hizo Cut", "Por día y por hora", false),
+                    ("alert", "Avisos y errores", "Fáciles de encontrar", true),
                 ],
             )
         },

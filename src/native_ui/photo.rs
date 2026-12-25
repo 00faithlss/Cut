@@ -263,7 +263,7 @@ impl PhotoViewer {
                 .map_err(|error| error.to_string())?;
             // Sin la marca, el recorte de un pantallazo renombrado no saldría en la lista.
             if let Err(error) = crate::clip_space::adopt(&saved) {
-                crate::log_warn!("Biblioteca: no se pudo marcar el recorte. {error}");
+                crate::log_warn!("No se pudo marcar el recorte: {error}");
             }
             Ok::<_, String>(saved)
         });
@@ -272,8 +272,17 @@ impl PhotoViewer {
             let _ = this.update(cx, |this, cx| {
                 this.saving = false;
                 match result {
-                    Ok(path) => cx.emit(PhotoEvent::Saved(path)),
-                    Err(error) => this.error = Some(format!("No se pudo guardar. {error}")),
+                    Ok(path) => {
+                        crate::log_info!(
+                            "Recorte de pantallazo guardado: {}.",
+                            path.file_name().unwrap_or_default().to_string_lossy()
+                        );
+                        cx.emit(PhotoEvent::Saved(path));
+                    }
+                    Err(error) => {
+                        crate::log_warn!("No se pudo guardar el recorte del pantallazo: {error}");
+                        this.error = Some(format!("No se pudo guardar. {error}"));
+                    }
                 }
                 cx.notify();
             });

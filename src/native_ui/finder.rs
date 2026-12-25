@@ -18,15 +18,19 @@ pub(super) enum Section {
     Mic,
     Space,
     General,
+    Usage,
+    Records,
     About,
 }
 
-pub(super) const SECTIONS: [(Section, &str); 6] = [
+pub(super) const SECTIONS: [(Section, &str); 8] = [
     (Section::Shortcuts, "Atajos"),
     (Section::Recording, "Grabación"),
     (Section::Mic, "Micrófono"),
     (Section::Space, "Espacio"),
     (Section::General, "General"),
+    (Section::Usage, "Telemetría"),
+    (Section::Records, "Registros"),
     (Section::About, "Acerca de"),
 ];
 
@@ -47,10 +51,10 @@ impl Place {
 }
 
 use Place::{Clips, In};
-use Section::{About, General, Mic, Recording, Shortcuts, Space};
+use Section::{About, General, Mic, Recording, Records, Shortcuts, Space, Usage};
 
 /// Cada opción: su identificador, dónde está, su nombre y otras formas de buscarla.
-const OPTIONS: [(&str, Place, &str, &str); 39] = [
+const OPTIONS: [(&str, Place, &str, &str); 43] = [
     (
         "cap-save",
         In(Shortcuts),
@@ -185,6 +189,36 @@ const OPTIONS: [(&str, Place, &str, &str); 39] = [
         "apariencia fondo animacion rendimiento",
     ),
     (
+        "set-telemetry",
+        In(Usage),
+        "Medir el consumo",
+        "uso recursos rendimiento estadisticas cpu gpu ram",
+    ),
+    (
+        "usage-tiles",
+        In(Usage),
+        "Promedio y pico",
+        "uso consumo procesador grafica memoria maximo cpu gpu ram",
+    ),
+    (
+        "usage-programs",
+        In(Usage),
+        "Con qué consume más",
+        "uso consumo juego programa app aplicacion",
+    ),
+    (
+        "records-list",
+        In(Records),
+        "Registros de Cut",
+        "logs error fallo aviso diagnostico historial sucesos",
+    ),
+    (
+        "open-logs",
+        In(Records),
+        "Abrir la carpeta de registros",
+        "logs archivos diagnostico",
+    ),
+    (
         "check-updates",
         In(About),
         "Buscar actualizaciones",
@@ -207,12 +241,6 @@ const OPTIONS: [(&str, Place, &str, &str); 39] = [
         In(About),
         "Tutorial",
         "ayuda recorrido guia primeros pasos bienvenida aprender",
-    ),
-    (
-        "open-logs",
-        In(About),
-        "Registros",
-        "logs error fallo diagnostico",
     ),
     ("open-website", In(About), "Página web", "sitio ayuda"),
     (
@@ -263,7 +291,7 @@ const OPTIONS: [(&str, Place, &str, &str); 39] = [
 ];
 
 /// En minúsculas y sin tildes: «microfono» encuentra «Micrófono».
-fn plain(text: &str) -> String {
+pub(super) fn plain(text: &str) -> String {
     text.chars()
         .flat_map(char::to_lowercase)
         .map(|c| match c {
@@ -437,13 +465,15 @@ impl Studio {
 
     /// Vacía el buscador. Dice si había algo que cerrar.
     pub(super) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let field = self.finder.field.clone();
-        let open = !field.read(cx).text().is_empty() || field.read(cx).focused(window);
-        if open {
-            field.update(cx, |field, cx| field.set(String::new(), cx));
-            window.focus(&self.focus);
+        for field in [self.finder.field.clone(), self.records.field.clone()] {
+            let open = !field.read(cx).text().is_empty() || field.read(cx).focused(window);
+            if open {
+                field.update(cx, |field, cx| field.set(String::new(), cx));
+                window.focus(&self.focus);
+                return true;
+            }
         }
-        open
+        false
     }
 
     pub(super) fn settings_key(
@@ -673,6 +703,8 @@ mod tests {
         let pages = [
             include_str!("settings.rs"),
             include_str!("space.rs"),
+            include_str!("telemetry.rs"),
+            include_str!("records.rs"),
             include_str!("clips.rs"),
             include_str!("../export_folder.rs"),
         ]

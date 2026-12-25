@@ -54,6 +54,8 @@ pub struct Preferences {
     /// Al pasar el límite, los clips antiguos van a la papelera.
     pub limit: bool,
     pub limit_gb: u32,
+    /// Medir cuánto usa Cut, para la sección Telemetría.
+    pub telemetry: bool,
 }
 
 impl Default for Preferences {
@@ -86,6 +88,7 @@ impl Default for Preferences {
             games: Vec::new(),
             limit: false,
             limit_gb: 50,
+            telemetry: true,
         }
     }
 }

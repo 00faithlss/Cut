@@ -121,6 +121,78 @@ fn describe(profile: &Profile, label: Option<&str>) -> String {
     )
 }
 
+fn yes(on: bool) -> &'static str {
+    if on { "sí" } else { "no" }
+}
+
+fn keys_label(mode: crate::keys::Mode) -> &'static str {
+    match mode {
+        crate::keys::Mode::Off => "no",
+        crate::keys::Mode::Apart => "aparte de la imagen",
+        crate::keys::Mode::Painted(_) => "en la imagen",
+    }
+}
+
+fn shortcuts(keys: crate::hotkey::Keys) -> [(&'static str, Option<crate::hotkey::Binding>); 4] {
+    [
+        ("guardar", Some(keys.save)),
+        ("clip corto", keys.short),
+        ("grabar", keys.record),
+        ("pantallazo", keys.shot),
+    ]
+}
+
+fn note_keys(old: crate::hotkey::Keys, new: crate::hotkey::Keys) {
+    for ((name, old), (_, new)) in shortcuts(old).into_iter().zip(shortcuts(new)) {
+        if old != new {
+            crate::log_info!(target: "atajos", "Atajo de {name}: {}.", key_label(new));
+        }
+    }
+}
+
+fn key_label(key: Option<crate::hotkey::Binding>) -> String {
+    key.map_or_else(|| "desactivado".into(), crate::hotkey::Binding::label)
+}
+
+/// Anota lo que cambió del audio entre dos momentos.
+fn note_audio(
+    old: &audio::Settings,
+    new: &audio::Settings,
+    names: &std::collections::HashMap<String, String>,
+) {
+    let name = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_owned());
+    if old.push_to_talk != new.push_to_talk {
+        crate::log_info!(
+            target: "atajos",
+            "Atajo de hablar: {}.",
+            key_label(new.push_to_talk)
+        );
+    }
+    for change in new.changes(old, name) {
+        crate::log_info!(target: "audio", "{change}.");
+    }
+}
+
+fn note_devices(old: &audio::Catalog, new: &audio::Catalog) {
+    let names = |list: Vec<&audio::Source>| {
+        let names: Vec<_> = list.into_iter().map(|s| s.label.as_str()).collect();
+        names.join(", ")
+    };
+    let missing = |from: &audio::Catalog, other: &audio::Catalog| {
+        let gone = from.devices.iter().filter(|s| !other.devices.contains(s));
+        names(gone.collect())
+    };
+    let (added, removed) = (missing(new, old), missing(old, new));
+    if old.devices.is_empty() && !added.is_empty() {
+        crate::log_info!(target: "audio", "Micrófonos: {added}.");
+    } else if !added.is_empty() {
+        crate::log_info!(target: "audio", "Se conectó: {added}.");
+    }
+    if !removed.is_empty() {
+        crate::log_info!(target: "audio", "Se desconectó: {removed}.");
+    }
+}
+
 fn profile_should_start(paused: bool) -> bool {
     !paused
 }
@@ -248,6 +320,19 @@ pub struct State {
     #[serde(default)]
     pub talk: bool,
 }
+impl State {
+    /// Cómo se llama cada fuente de audio conocida.
+    fn names(&self) -> std::collections::HashMap<String, String> {
+        self.devices
+            .devices
+            .iter()
+            .chain(&self.tracks)
+            .map(|source| (source.id.clone(), source.label.clone()))
+            .chain([("mic".into(), "Micrófono".into())])
+            .collect()
+    }
+}
+
 #[derive(serde::Deserialize, serde::Serialize)]
 pub enum Command {
     Profile(Profile),
@@ -311,6 +396,8 @@ pub enum Command {
     Logs,
     /// Un aviso para la ventana, sin anotarlo en el registro.
     Notice(String),
+    /// Encender, apagar o borrar la medición del consumo.
+    Telemetry(crate::telemetry::Order),
 }
 
 fn folder_path(folder: Folder) -> PathBuf {
@@ -430,12 +517,19 @@ impl Controller {
     pub(crate) fn notice(&self, message: impl Into<String>) {
         self.change(|s| s.notice = message.into());
     }
+    /// Un aviso para la ventana que también queda en el registro.
+    fn warn(&self, message: impl Into<String>) {
+        let message = message.into();
+        crate::log_warn!(target: "cut", "{message}");
+        self.notice(message);
+    }
     fn run(self, rx: mpsc::Receiver<Command>) {
         let _com = crate::com::Mta::enter();
         let settings = Arc::new(Mutex::new(Arc::new(self.read(|s| s.settings.clone()))));
         let prefs = crate::native_ui::preferences::Preferences::load();
         crate::clip_folder::set_added(&prefs.games);
         crate::keys::set_mode(prefs.keys_mode());
+        crate::telemetry::start(prefs.telemetry);
         let mut watch = GameWatch {
             enabled: prefs.game_only,
             ..GameWatch::default()
@@ -476,12 +570,16 @@ impl Controller {
         let mut retiring = false;
         let mut pending: Option<Profile> = None;
         let mut saving = false;
+        let mut save_began = Instant::now();
         let mut queued: Option<(Snapshot, PathBuf)> = None;
         // Pantallazos que todavía se están escribiendo.
         let mut shots = 0_usize;
         let mut exiting = false;
         let mut visible = true;
         let mut persist_at: Option<Instant> = None;
+        // Lo último que se anotó del audio: arrastrar un volumen lo cambia muchas veces.
+        let mut noted = self.read(|s| s.settings.clone());
+        let mut heard = std::collections::HashSet::<String>::new();
         let mut monitor = None;
         let mut next_update = Instant::now();
         let mut manual_check = false;
@@ -497,8 +595,9 @@ impl Controller {
         let mut next_retry = Instant::now() + Duration::from_secs(3);
         crate::logs::system_report();
         if !registered && std::env::var_os("CUT_NATIVE_VALIDATION").is_none() {
-            crate::log_warn!("No se pudieron registrar los atajos globales de teclado y mouse.");
+            crate::log_warn!(target: "atajos", "No se pudieron registrar los atajos globales de teclado y mouse.");
         }
+        self.note_start(&prefs, *keys.lock().unwrap());
         self.refresh_sources();
         let stored = std::fs::read(MixerCache::path().with_file_name("captura.json"))
             .ok()
@@ -732,14 +831,26 @@ impl Controller {
                                 replay.stop_recording();
                                 replay.pause();
                             }
+                            crate::log_info!("Se pausó la captura.");
                             self.change(|s| s.paused = true);
                         } else {
+                            crate::log_info!("Se reanudó la captura.");
                             self.change(|s| s.paused = false);
                             self.send(Command::StartCurrent);
                         }
                     }
-                    Command::Keys(mode) => crate::keys::set_mode(mode),
+                    Command::Keys(mode) => {
+                        crate::log_info!(target: "ajustes", "Teclado y mouse en los clips: {}.", keys_label(mode));
+                        crate::keys::set_mode(mode);
+                    }
+                    Command::Telemetry(order) => {
+                        if let crate::telemetry::Order::Enable(on) = order {
+                            crate::log_info!(target: "ajustes", "Medir el consumo: {}.", yes(on));
+                        }
+                        crate::telemetry::send(order);
+                    }
                     Command::GameOnly(enabled) => {
+                        crate::log_info!(target: "ajustes", "Grabar solo con un juego abierto: {}.", yes(enabled));
                         watch.enabled = enabled;
                         watch.forced = false;
                         watch.seen = None;
@@ -761,6 +872,14 @@ impl Controller {
                         }
                     }
                     Command::Force(forced) => {
+                        crate::log_info!(
+                            "{}",
+                            if forced {
+                                "Se pidió grabar sin esperar un juego."
+                            } else {
+                                "Se vuelve a esperar un juego."
+                            }
+                        );
                         watch.forced = forced;
                         if !forced {
                             watch.seen = None;
@@ -781,10 +900,11 @@ impl Controller {
                         };
                         // El atajo de voz no cambia aquí: solo se compara con él.
                         if let Err(error) = validate_shortcuts(next, talk, true) {
-                            self.notice(error);
+                            self.warn(error);
                             continue;
                         }
-                        *keys.lock().unwrap() = next;
+                        let old = std::mem::replace(&mut *keys.lock().unwrap(), next);
+                        note_keys(old, next);
                         crate::hotkey::refresh_mouse_hook();
                     }
                     Command::Record if !exiting => {
@@ -819,10 +939,9 @@ impl Controller {
                                     .to_string_lossy()
                                     .into_owned();
                                 let bytes = std::fs::metadata(&done.path).map_or(0, |m| m.len());
-                                crate::log_info!(
-                                    "Grabación guardada: {file} ({} s, {:.1} MB)",
+                                crate::log_info!(target: "grabación", "Grabación guardada: {file} ({} s, {})",
                                     done.seconds,
-                                    bytes as f64 / 1e6
+                                    crate::library::size(bytes)
                                 );
                                 let prefs = crate::native_ui::preferences::Preferences::load();
                                 if prefs.sound {
@@ -839,9 +958,12 @@ impl Controller {
                                         .map_or_else(String::new, |note| format!(". {note}"))
                                 )
                             }
-                            Ok(None) => "Grabación descartada. No se guardó nada.".into(),
+                            Ok(None) => {
+                                crate::log_info!(target: "grabación", "Grabación manual descartada.");
+                                "Grabación descartada. No se guardó nada.".into()
+                            }
                             Err(error) => {
-                                crate::log_error!("Falló la grabación: {error}");
+                                crate::log_error!(target: "grabación", "Falló la grabación: {error}");
                                 self.notice(format!("No se pudo guardar la grabación. {error}"));
                                 String::new()
                             }
@@ -870,14 +992,17 @@ impl Controller {
                         }
                         match value.save() {
                             Ok(()) => {
-                                keys.lock().unwrap().save = value;
+                                let old = *keys.lock().unwrap();
+                                let next = crate::hotkey::Keys { save: value, ..old };
+                                *keys.lock().unwrap() = next;
+                                note_keys(old, next);
                                 crate::hotkey::refresh_mouse_hook();
                                 self.change(|s| {
                                     s.hotkey = value;
                                     s.notice = format!("Guardar clip → {}", value.label());
                                 });
                             }
-                            Err(e) => self.notice(e.to_string()),
+                            Err(e) => self.warn(format!("No se pudo guardar el atajo: {e}")),
                         }
                     }
                     Command::Shortcuts {
@@ -898,22 +1023,25 @@ impl Controller {
                         })
                         .save(&path)
                         {
-                            self.notice(format!("No se pudieron guardar los atajos: {error}"));
+                            self.warn(format!("No se pudieron guardar los atajos: {error}"));
                             continue;
                         }
                         if let Err(error) = save.save() {
                             let rollback = (MixerCache { settings: previous }).save(&path);
-                            self.notice(match rollback {
+                            self.warn(match rollback {
                                 Ok(()) => format!("No se pudieron guardar los atajos: {error}"),
                                 Err(rollback) => format!("No se pudieron guardar los atajos: {error}. No se pudo restaurar la configuración: {rollback}"),
                             });
                             continue;
                         }
                         *settings.lock().unwrap() = Arc::new(next.clone());
-                        *keys.lock().unwrap() = *next_keys;
+                        let old = std::mem::replace(&mut *keys.lock().unwrap(), *next_keys);
+                        note_keys(old, *next_keys);
                         crate::hotkey::refresh_mouse_hook();
                         crate::hotkey::configure_talk(talk);
                         persist_at = None;
+                        note_audio(&noted, &next, &self.read(|s| s.names()));
+                        noted = next.clone();
                         self.change(|s| {
                             s.hotkey = save;
                             s.settings = next;
@@ -944,7 +1072,7 @@ impl Controller {
                                 Ok(preview) => mic_preview = Some(preview),
                                 Err(error) => {
                                     self.change(|s| s.mic_preview = false);
-                                    self.notice(format!("No se pudo probar el micrófono: {error}"));
+                                    self.warn(format!("No se pudo probar el micrófono: {error}"));
                                 }
                             }
                         }
@@ -967,7 +1095,7 @@ impl Controller {
                                     s.mic_preview_ready = false;
                                     s.mic_preview_level = 0.;
                                 });
-                                crate::log_warn!("Prueba de micrófono interrumpida: {error}");
+                                crate::log_warn!(target: "audio", "Prueba de micrófono interrumpida: {error}");
                                 self.notice(format!(
                                     "No se pudo continuar la prueba de micrófono: {error}"
                                 ));
@@ -1006,16 +1134,30 @@ impl Controller {
                         {
                             Ok(snapshot) => {
                                 let directory = self.read(|s| s.directory.clone());
+                                crate::log_info!(target: "clips", "Se pidió {}: {}{}.",
+                                    if last.is_some() {
+                                        "un clip corto"
+                                    } else {
+                                        "un clip"
+                                    },
+                                    snapshot.describe(),
+                                    if saving {
+                                        ", en espera del anterior"
+                                    } else {
+                                        ""
+                                    }
+                                );
                                 if saving {
                                     queued = Some((snapshot, directory));
                                     self.notice("Segundo clip en espera.");
                                 } else {
                                     saving = true;
+                                    save_began = Instant::now();
                                     self.export(snapshot, directory);
                                 }
                             }
                             Err(error) => {
-                                crate::log_warn!("No se pudo tomar el clip: {error}");
+                                crate::log_warn!(target: "clips", "No se pudo tomar el clip: {error}");
                                 self.notice(error.to_string());
                             }
                         }
@@ -1024,10 +1166,10 @@ impl Controller {
                         saving = false;
                         match result {
                             Ok(path) => {
-                                crate::log_info!(
-                                    "Clip guardado: {} ({:.1} MB)",
+                                crate::log_info!(target: "clips", "Clip guardado: {} ({}) en {} s.",
                                     path.file_name().unwrap_or_default().to_string_lossy(),
-                                    std::fs::metadata(&path).map_or(0., |m| m.len() as f64) / 1e6
+                                    crate::library::size(std::fs::metadata(&path).map_or(0, |m| m.len())),
+                                    crate::logs::tenths(save_began.elapsed().as_secs_f64())
                                 );
                                 let prefs = crate::native_ui::preferences::Preferences::load();
                                 if prefs.sound {
@@ -1039,12 +1181,18 @@ impl Controller {
                                 }
                             }
                             Err(error) => {
-                                crate::log_error!("No se pudo guardar el clip: {error}");
+                                let free = crate::clip_space::free_space(
+                                    &self.read(|s| s.directory.clone()),
+                                );
+                                crate::log_error!(target: "clips", "No se pudo guardar el clip: {error} (espacio libre: {})",
+                                    free.map_or_else(|| "desconocido".into(), crate::library::size)
+                                );
                                 self.notice(format!("No se pudo guardar el clip. {error}"))
                             }
                         }
                         if let Some((snapshot, path)) = queued.take() {
                             saving = true;
+                            save_began = Instant::now();
                             self.export(snapshot, path);
                         }
                     }
@@ -1077,8 +1225,7 @@ impl Controller {
                         shots = shots.saturating_sub(1);
                         match result {
                             Ok(path) => {
-                                crate::log_info!(
-                                    "Pantallazo guardado: {}",
+                                crate::log_info!(target: "pantallazo", "Pantallazo guardado: {}",
                                     path.file_name().unwrap_or_default().to_string_lossy()
                                 );
                                 if crate::native_ui::preferences::Preferences::load().sound {
@@ -1087,27 +1234,46 @@ impl Controller {
                                 self.notice(format!("Pantallazo guardado en {}", path.display()));
                             }
                             Err(error) => {
-                                crate::log_error!("No se pudo guardar el pantallazo: {error}");
+                                crate::log_error!(target: "pantallazo", "No se pudo guardar el pantallazo: {error}");
                                 self.notice(format!("No se pudo guardar el pantallazo. {error}"));
                             }
                         }
                     }
                     Command::Sources => self.refresh_sources(),
-                    Command::Devices(value) => self.change(|s| s.devices = value),
-                    Command::Tracks(value) => self.change(|s| s.tracks = value),
+                    Command::Devices(value) => {
+                        note_devices(&self.read(|s| s.devices.clone()), &value);
+                        self.change(|s| s.devices = value);
+                    }
+                    Command::Tracks(value) => {
+                        for source in &value {
+                            if heard.insert(source.id.clone()) {
+                                crate::log_detail!(
+                                    target: "audio",
+                                    "Fuente en el mezclador: {} ({}).",
+                                    source.label,
+                                    if self.read(|s| s.settings.gain(&source.id).include) {
+                                        "incluida"
+                                    } else {
+                                        "excluida"
+                                    }
+                                );
+                            }
+                        }
+                        self.change(|s| s.tracks = value);
+                    }
                     Command::Error(error) => {
-                        crate::log_warn!("{error}");
+                        crate::log_warn!(target: "cut", "{error}");
                         self.notice(error);
                     }
                     Command::Notice(message) => self.notice(message),
                     Command::Logs => {
                         if let Err(e) = crate::export_folder::open(&crate::logs::directory()) {
-                            self.notice(format!("No se pudo abrir la carpeta de registros: {e}"));
+                            self.warn(format!("No se pudo abrir la carpeta de registros: {e}"));
                         }
                     }
                     Command::Directory(folder) => {
                         if let Err(e) = crate::export_folder::open(&self.folder(folder)) {
-                            self.notice(e.to_string());
+                            self.warn(e.to_string());
                         }
                     }
                     Command::ChooseDirectory(folder, owner) if !choosing => {
@@ -1124,19 +1290,27 @@ impl Controller {
                         choosing = false;
                         match result {
                             Ok(Some(path)) => match crate::export_folder::remember(folder, &path) {
-                                Ok(()) => self.change(|s| match folder {
-                                    Folder::Clips => s.directory = path,
-                                    Folder::Photos => s.photos = path,
-                                }),
-                                Err(e) => self.notice(e.to_string()),
+                                Ok(()) => {
+                                    crate::log_info!(target: "clips", "{}: {}.", folder.title(), path.display());
+                                    self.change(|s| match folder {
+                                        Folder::Clips => s.directory = path,
+                                        Folder::Photos => s.photos = path,
+                                    });
+                                }
+                                Err(e) => self.warn(e.to_string()),
                             },
-                            Err(e) => self.notice(e),
+                            Err(e) => self.warn(e),
                             _ => {}
                         }
                     }
                     Command::Startup(enabled) => match set_startup(enabled) {
-                        Ok(()) => self.change(|s| s.startup = enabled),
-                        Err(e) => self.notice(e.to_string()),
+                        Ok(()) => {
+                            crate::log_info!(target: "ajustes", "Iniciar con Windows: {}.", yes(enabled));
+                            self.change(|s| s.startup = enabled);
+                        }
+                        Err(e) => {
+                            self.warn(format!("No se pudo cambiar el inicio con Windows: {e}"));
+                        }
                     },
                     Command::Visible(value) => {
                         if visible && !value {
@@ -1168,6 +1342,20 @@ impl Controller {
                         match result {
                             Ok(value) => {
                                 let found = value.clone();
+                                match &value {
+                                    Some(update) if self.read(|s| s.update.is_none()) => {
+                                        crate::log_info!(
+                                            target: "actualización",
+                                            "Hay una versión nueva: {}.",
+                                            update.version
+                                        );
+                                    }
+                                    None if manual => crate::log_info!(
+                                        target: "actualización",
+                                        "Cut ya tiene la última versión."
+                                    ),
+                                    _ => {}
+                                }
                                 self.change(|s| {
                                     s.update = value;
                                     if s.update.is_some() {
@@ -1181,8 +1369,7 @@ impl Controller {
                                     && ready.is_none()
                                     && self.read(|s| s.progress.is_none())
                                 {
-                                    crate::log_info!(
-                                        "Descargando la versión {} automáticamente.",
+                                    crate::log_info!(target: "actualización", "Descargando la versión {} automáticamente.",
                                         release.version
                                     );
                                     auto_download = true;
@@ -1190,7 +1377,7 @@ impl Controller {
                                 }
                             }
                             Err(e) => {
-                                crate::log_warn!("No se pudo buscar actualizaciones: {e}");
+                                crate::log_warn!(target: "actualización", "No se pudo buscar actualizaciones: {e}");
                                 if manual {
                                     self.notice(e);
                                 }
@@ -1219,8 +1406,7 @@ impl Controller {
                     Command::Progress(value) => self.change(|s| s.progress = Some(value)),
                     Command::Download(result) => match result {
                         Ok(value) if auto_download => {
-                            crate::log_info!(
-                                "Actualización descargada; se instalará cuando no uses el equipo."
+                            crate::log_info!(target: "actualización", "Actualización descargada; se instalará cuando no uses el equipo."
                             );
                             ready = Some(value);
                             self.change(|s| {
@@ -1230,7 +1416,7 @@ impl Controller {
                         }
                         Ok(value) => self.install_update(value),
                         Err(e) => {
-                            crate::log_error!("No se pudo descargar la actualización: {e}");
+                            crate::log_error!(target: "actualización", "No se pudo descargar la actualización: {e}");
                             self.change(|s| s.progress = None);
                             if !auto_download {
                                 self.notice(e);
@@ -1238,6 +1424,7 @@ impl Controller {
                         }
                     },
                     Command::Exit => {
+                        crate::log_info!(target: "cut", "Cerrando Cut.");
                         mic_preview = None;
                         self.change(|s| {
                             s.mic_preview = false;
@@ -1263,12 +1450,15 @@ impl Controller {
             }
             if persist_at.is_some_and(|at| Instant::now() >= at) || exiting {
                 persist_at = None;
+                let current = self.read(|s| s.settings.clone());
+                note_audio(&noted, &current, &self.read(|s| s.names()));
+                noted = current;
                 if let Err(e) = (MixerCache {
                     settings: self.read(|s| s.settings.clone()),
                 })
                 .save(&MixerCache::path())
                 {
-                    self.notice(format!("No se pudo guardar la configuración: {e}"));
+                    self.warn(format!("No se pudo guardar la configuración: {e}"));
                 }
             }
             if ready.is_some()
@@ -1288,7 +1478,7 @@ impl Controller {
                     && auto_update_enabled()
                     && !crate::instance::editor_is_open()
                 {
-                    crate::log_info!("Instalando la actualización descargada.");
+                    crate::log_info!(target: "actualización", "Instalando la actualización descargada.");
                     if let Some(download) = ready.take() {
                         self.install_update(download);
                     }
@@ -1376,6 +1566,14 @@ impl Controller {
                 }
                 was_active = active;
             }
+            crate::telemetry::capturing(
+                active,
+                self.read(|s| {
+                    (!s.profile.monitor)
+                        .then(|| s.profile.id.parse().ok())
+                        .flatten()
+                }),
+            );
             if self.read(|s| s.active) != active {
                 self.change(|s| s.active = active);
             }
@@ -1390,7 +1588,7 @@ impl Controller {
                     let _ = tx.send(Command::Recorded(result));
                 }) {
                     Ok(Some(value)) => {
-                        crate::log_info!("Grabación manual iniciada.");
+                        crate::log_info!(target: "grabación", "Grabación manual iniciada.");
                         record_when_ready = false;
                         recording = Some(value);
                         self.change(|s| {
@@ -1401,7 +1599,7 @@ impl Controller {
                     // Falta el primer fotograma clave: se intenta en la próxima vuelta.
                     Ok(None) => {}
                     Err(error) => {
-                        crate::log_error!("No se pudo iniciar la grabación: {error}");
+                        crate::log_error!(target: "grabación", "No se pudo iniciar la grabación: {error}");
                         record_when_ready = false;
                         self.notice(format!("No se pudo iniciar la grabación. {error}"));
                     }
@@ -1454,7 +1652,7 @@ impl Controller {
             if notices != previous_notices {
                 for (id, message) in &notices {
                     if previous_notices.get(id) != Some(message) {
-                        crate::log_warn!("Audio «{id}»: {message}");
+                        crate::log_warn!(target: "audio", "Audio «{id}»: {message}");
                     }
                 }
                 previous_notices.clone_from(&notices);
@@ -1500,6 +1698,36 @@ impl Controller {
             }
         }
     }
+    /// Con qué empieza la sesión: lo primero que hace falta para entender un problema.
+    fn note_start(
+        &self,
+        prefs: &crate::native_ui::preferences::Preferences,
+        keys: crate::hotkey::Keys,
+    ) {
+        let state = self.snapshot();
+        let shortcuts: Vec<_> = shortcuts(keys)
+            .into_iter()
+            .chain([("hablar", state.settings.push_to_talk)])
+            .filter_map(|(name, key)| Some(format!("{name} {}", key?.label())))
+            .collect();
+        crate::log_info!(target: "atajos", "Atajos: {}.", shortcuts.join(", "));
+        crate::log_info!(target: "ajustes", "Opciones: solo con un juego abierto {}, teclado y mouse {}, límite de espacio {}, inicio con Windows {}, medir el consumo {}.",
+            yes(prefs.game_only),
+            keys_label(prefs.keys_mode()),
+            if prefs.limit {
+                format!("{} GB", prefs.limit_gb)
+            } else {
+                "no".into()
+            },
+            yes(state.startup),
+            yes(prefs.telemetry)
+        );
+        let free = crate::clip_space::free_space(&state.directory)
+            .map_or_else(String::new, |free| {
+                format!(", con {} libres", crate::library::size(free))
+            });
+        crate::log_info!(target: "clips", "Carpeta de clips: {}{free}.", state.directory.display());
+    }
     /// Busca un juego abierto cada dos segundos, solo mientras la opción está activa.
     fn watch_games(&self, enabled: Arc<std::sync::atomic::AtomicBool>) {
         let tx = self.tx.clone();
@@ -1523,7 +1751,7 @@ impl Controller {
             match crate::clip_space::enforce(&directory, limit_gb, &saved) {
                 Ok(0) => {}
                 Ok(count) => {
-                    crate::log_info!("Límite de espacio: {count} clips a la papelera.");
+                    crate::log_info!(target: "clips", "Límite de espacio: {count} clips a la papelera.");
                     controller.notice(if count == 1 {
                         "Límite de espacio: 1 clip antiguo fue a la papelera.".to_string()
                     } else {
@@ -1531,7 +1759,7 @@ impl Controller {
                     });
                 }
                 Err(error) => {
-                    crate::log_warn!("No se pudo aplicar el límite de espacio: {error}");
+                    crate::log_warn!(target: "clips", "No se pudo aplicar el límite de espacio: {error}");
                     controller.notice(format!("No se pudo aplicar el límite de espacio. {error}"));
                 }
             }
@@ -1569,7 +1797,7 @@ impl Controller {
         match crate::updates::install(download) {
             Ok(()) => self.send(Command::Exit),
             Err(e) => {
-                crate::log_error!("No se pudo instalar la actualización: {e}");
+                crate::log_error!(target: "actualización", "No se pudo instalar la actualización: {e}");
                 self.change(|s| {
                     s.progress = None;
                     s.update_ready = false;

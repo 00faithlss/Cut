@@ -57,8 +57,10 @@ pub fn run(background: bool) -> crate::replay::Result<()> {
         None
     } else {
         let Some(instance) = crate::instance::Instance::open(!background)? else {
+            crate::logs::already_open();
             return Ok(());
         };
+        crate::logs::check_previous();
         crate::controller::refresh_startup();
         Some(instance)
     };
@@ -128,7 +130,8 @@ pub fn run(background: bool) -> crate::replay::Result<()> {
             indicator.stop();
             window.close();
             library.close();
-            crate::log_info!("Cut se cerró.");
+            crate::telemetry::flush();
+            crate::logs::closed();
             crate::logs::flush();
             break;
         }
@@ -149,6 +152,7 @@ struct Window {
     target: Target,
     child: Option<Child>,
     tx: Option<mpsc::Sender<ToWindow>>,
+    opened: Instant,
     returning: bool,
     tray: bool,
 }
@@ -159,6 +163,7 @@ impl Window {
             target,
             child: None,
             tx: None,
+            opened: Instant::now(),
             returning,
             tray,
         }
@@ -166,6 +171,26 @@ impl Window {
 
     fn main(&self) -> bool {
         self.target == Target::Main
+    }
+
+    fn name(&self) -> &'static str {
+        match self.target {
+            Target::Main => "la ventana",
+            Target::Library => "la Biblioteca",
+        }
+    }
+
+    /// Deja en el registro que se cerró, cuánto estuvo abierta y si fue por un fallo.
+    fn note_closed(&self, status: Option<std::process::ExitStatus>) {
+        crate::telemetry::window(!self.main(), 0);
+        let open = crate::telemetry::duration(self.opened.elapsed().as_secs_f64());
+        match status {
+            Some(status) if !status.success() => crate::log_error!(
+                "Se cerró {} por un fallo ({status}) tras {open} abierta.",
+                self.name()
+            ),
+            _ => crate::log_info!("Se cerró {} tras {open} abierta.", self.name()),
+        }
     }
 
     fn open(&mut self, controller: &Controller, page: Page) {
@@ -194,7 +219,7 @@ impl Window {
         let mut child = match spawned {
             Ok(child) => child,
             Err(error) => {
-                crate::log_error!("No se pudo abrir {:?}: {error}", self.target);
+                crate::log_error!("No se pudo abrir {}: {error}", self.name());
                 controller.send(C::Notice(format!("No se pudo abrir la ventana: {error}")));
                 return;
             }
@@ -250,17 +275,22 @@ impl Window {
         } else {
             LIBRARY_OPEN.store(true, Ordering::SeqCst);
         }
+        crate::log_info!("Se abrió {}.", self.name());
+        crate::telemetry::window(!self.main(), child.id());
+        self.opened = Instant::now();
         self.child = Some(child);
         self.tx = Some(tx);
     }
 
     /// Suelta la ventana si se cerró. Devuelve `true` en ese momento.
     fn check(&mut self, controller: &Controller) -> bool {
-        let closed = self
-            .child
-            .as_mut()
-            .is_some_and(|child| !matches!(child.try_wait(), Ok(None)));
-        if closed {
+        let ended = match self.child.as_mut().map(Child::try_wait) {
+            None | Some(Ok(None)) => None,
+            Some(status) => Some(status.ok().flatten()),
+        };
+        let closed = ended.is_some();
+        if let Some(status) = ended {
+            self.note_closed(status);
             self.child = None;
             self.tx = None;
         }
@@ -289,8 +319,12 @@ impl Window {
         while matches!(child.try_wait(), Ok(None)) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(50));
         }
+        if matches!(child.try_wait(), Ok(None)) {
+            crate::log_warn!("No respondió {} al cerrar Cut: se terminó.", self.name());
+        }
         let _ = child.kill();
         let _ = child.wait();
+        self.note_closed(None);
         if self.main() {
             WINDOW_OPEN.store(false, Ordering::SeqCst);
         } else {

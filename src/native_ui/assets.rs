@@ -19,6 +19,7 @@ icons!(
     "back5",
     "bulb",
     "camera",
+    "chart",
     "check",
     "chev",
     "chevr",

@@ -1171,8 +1171,8 @@ impl Studio {
                     .on_click(cx.listener(|this, _, _, cx| this.open_welcome(cx))),
             )
             .child(
-                link("open-logs", "folder", "Registros")
-                    .on_click(cx.listener(|this, _, _, _| this.controller.send(C::Logs))),
+                link("about-logs", "list", "Registros")
+                    .on_click(cx.listener(|this, _, _, cx| this.open_records(cx))),
             )
             .child(
                 link("open-website", "globe", "Página web")
@@ -1268,6 +1268,8 @@ impl Studio {
             Section::Mic => self.microphone_card(th, cx),
             Section::Space => self.space_card(th, cx),
             Section::General => self.general_card(th, cx),
+            Section::Usage => self.usage_card(th, cx),
+            Section::Records => self.records_card(th, cx),
             Section::About => self.about_card(th, cx),
         };
         vec![

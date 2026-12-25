@@ -260,7 +260,13 @@ pub fn export(
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = cancel.clone();
     std::thread::spawn(move || {
-        let mut last = Instant::now() - Duration::from_secs(1);
+        let began = Instant::now();
+        crate::log_info!(
+            "Exportando {} s de {}.mp4.",
+            crate::logs::tenths(request.edit.total()),
+            clip.stem()
+        );
+        let mut last = began - Duration::from_secs(1);
         let result = helper::render(&clip, &sources, &request, &directory, &mut |value| {
             if last.elapsed() >= Duration::from_millis(90) {
                 let _ = tx.send(Event::Progress(value));
@@ -268,6 +274,23 @@ pub fn export(
             }
             !stop.load(Ordering::Relaxed)
         });
+        let took = crate::logs::tenths(began.elapsed().as_secs_f64());
+        match &result {
+            Ok(done) => crate::log_info!(
+                "Exportado {}: {}x{} a {} FPS, {} en {took} s.",
+                done.path.file_name().unwrap_or_default().to_string_lossy(),
+                done.width,
+                done.height,
+                done.fps,
+                crate::library::size(std::fs::metadata(&done.path).map_or(0, |m| m.len()))
+            ),
+            Err(_) if stop.load(Ordering::Relaxed) => {
+                crate::log_info!("Se canceló la exportación tras {took} s.");
+            }
+            Err(error) => {
+                crate::log_error!("Falló la exportación tras {took} s: {error}");
+            }
+        }
         let _ = tx.send(Event::Exported(result.map_err(|error| error.to_string())));
     });
     cancel
@@ -284,7 +307,10 @@ pub fn frame(
     std::thread::spawn(move || {
         let event = match save_frame(&directory, &clip, &sources, &request, time) {
             Ok(()) => Event::FrameSaved,
-            Err(error) => Event::Error(error.to_string()),
+            Err(error) => {
+                crate::log_warn!("No se pudo guardar el fotograma: {error}");
+                Event::Error(error.to_string())
+            }
         };
         let _ = tx.send(event);
     });

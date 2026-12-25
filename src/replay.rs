@@ -539,6 +539,18 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// "28 s de Hades, 1680 fotogramas" para los registros.
+    pub fn describe(&self) -> String {
+        let first = self.samples.first().map_or(Duration::ZERO, |s| s.timestamp);
+        let last = self.samples.last().map_or(first, |s| s.timestamp);
+        format!(
+            "{:.0} s de {}, {} fotogramas",
+            last.saturating_sub(first).as_secs_f64(),
+            self.folder,
+            self.samples.len()
+        )
+    }
+
     pub fn save(mut self, directory: &Path) -> Result<PathBuf> {
         // El hilo de exportación espera al audio pendiente del instante en que se pulsó guardar.
         thread::sleep(
@@ -1063,10 +1075,10 @@ impl CaptureStats {
             return;
         }
         let seconds = elapsed.as_secs_f64();
-        crate::log_info!(
-            "Captura, últimos {seconds:.0} s: {:.1} imágenes nuevas/s y {:.1} repetidas/s (objetivo {} FPS); {} huecos por retraso; {} esperas del codificador.",
-            self.fresh as f64 / seconds,
-            self.repeated as f64 / seconds,
+        crate::log_detail!(
+            "Captura, últimos {seconds:.0} s: {} imágenes nuevas/s y {} repetidas/s (objetivo {} FPS); {} huecos por retraso; {} esperas del codificador.",
+            crate::logs::tenths(self.fresh as f64 / seconds),
+            crate::logs::tenths(self.repeated as f64 / seconds),
             self.fps,
             self.late,
             self.busy

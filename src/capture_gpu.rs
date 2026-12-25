@@ -609,8 +609,8 @@ impl WindowCapture {
         let interval = 10_000_000 / i64::from(fps.max(30) * 2);
         match session.SetMinUpdateInterval(windows::Foundation::TimeSpan { Duration: interval }) {
             Ok(()) => crate::log_info!(
-                "Captura de ventana: intervalo mínimo {:.1} ms.",
-                interval as f64 / 10_000.
+                "Captura de ventana: intervalo mínimo {} ms.",
+                crate::logs::tenths(interval as f64 / 10_000.)
             ),
             Err(error) => crate::log_warn!(
                 "Esta versión de Windows no permite ajustar el intervalo de la captura de ventana ({error}); puede quedar limitada a unos 60 FPS."

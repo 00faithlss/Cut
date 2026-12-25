@@ -12,11 +12,13 @@ mod overlays;
 mod photo;
 pub(crate) mod preferences;
 pub(crate) mod recorder;
+mod records;
 mod sea;
 mod select;
 mod settings;
 mod space;
 mod tape;
+mod telemetry;
 mod theme;
 mod tour;
 pub(crate) mod tray;
@@ -232,6 +234,9 @@ struct Studio {
     seg_last: HashMap<&'static str, usize>,
     /// Espacio de los clips y juegos que ya tienen carpeta.
     space: space::Space,
+    /// Lo que muestran Telemetría y Registros.
+    usage: telemetry::Usage,
+    records: records::Records,
     sliders: HashMap<Slider, Rc<RefCell<Bounds<Pixels>>>>,
     track_ids: Vec<String>,
     drag: Option<(Slider, u16)>,
@@ -281,7 +286,11 @@ impl Studio {
                 cx.notify();
             }
         });
-        for field in [&self.gallery.search, &self.finder.field] {
+        for field in [
+            &self.gallery.search,
+            &self.finder.field,
+            &self.records.field,
+        ] {
             field.update(cx, |field, cx| {
                 if field.light != light {
                     field.light = light;
@@ -1212,6 +1221,7 @@ impl Render for Studio {
             let _ = window.drop_image(image);
         }
         self.finder.focused = self.finder.field.read(cx).focused(window);
+        self.records.focused = self.records.field.read(cx).focused(window);
         self.gallery.search_focused = self.gallery.search.read(cx).focused(window);
         let th = self.theme();
         let tab = self.tab;
@@ -1436,6 +1446,7 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                         let tutorial = !library && !updated && prefs.tutorial;
                         let gallery = gallery::Gallery::new(light, cx);
                         let finder = finder::Finder::new(light, cx);
+                        let records = records::Records::new(light, cx);
                         let sea = cx.new(|_| sea::SeaView::new(paused, light));
                         let tape = cx.new(|_| tape::TapeView::new(light));
                         // Biblioteca: miniaturas y el cuadro bajo el mouse llegan rápido
@@ -1532,6 +1543,8 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                         let mut redraw = this.sync_state() || restored;
                                         redraw |= this.discord_poll();
                                         this.space_poll(cx);
+                                        this.usage_poll(cx);
+                                        this.records_poll(cx);
                                         if let Some(target) = this.editing {
                                             redraw = true;
                                             if let Some(binding) = this.controller.take_captured() {
@@ -1669,6 +1682,8 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                             seg: HashMap::new(),
                             seg_last: HashMap::new(),
                             space: space::Space::default(),
+                            usage: telemetry::Usage::default(),
+                            records,
                             sliders: HashMap::new(),
                             track_ids: Vec::new(),
                             drag: None,

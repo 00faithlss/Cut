@@ -128,6 +128,48 @@ impl Settings {
             volume: 100,
         })
     }
+
+    /// Lo que cambió desde `old`, una frase por ajuste. El atajo de voz va con los atajos.
+    pub fn changes(&self, old: &Self, name: impl Fn(&str) -> String) -> Vec<String> {
+        let yes = |on| if on { "sí" } else { "no" };
+        let mut list = Vec::new();
+        if self.device != old.device {
+            list.push(if self.device.is_empty() {
+                "Micrófono: el predeterminado de Windows".into()
+            } else {
+                format!("Micrófono: {}", name(&self.device))
+            });
+        }
+        if self.mono != old.mono {
+            list.push(format!("Micrófono en mono: {}", yes(self.mono)));
+        }
+        if self.noise_suppression != old.noise_suppression {
+            list.push(format!("Reducir ruido: {}", yes(self.noise_suppression)));
+        }
+        if self.clip_audio != old.clip_audio {
+            list.push(format!(
+                "Audio del clip: {}",
+                match self.clip_audio {
+                    ClipAudio::Separate => "pistas separadas",
+                    ClipAudio::Mixed => "una sola mezcla",
+                }
+            ));
+        }
+        let mut ids: Vec<_> = self.tracks.keys().chain(old.tracks.keys()).collect();
+        ids.sort();
+        ids.dedup();
+        for id in ids {
+            let (now, before) = (self.gain(id), old.gain(id));
+            if now != before {
+                list.push(if now.include {
+                    format!("{}: volumen {} %", name(id), now.volume)
+                } else {
+                    format!("{}: fuera de los clips", name(id))
+                });
+            }
+        }
+        list
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -1303,7 +1345,7 @@ pub fn run(
                     .map(|input| std::mem::take(&mut input.timeline.corrections))
                     .sum();
                 if corrected > 0 {
-                    crate::log_info!(
+                    crate::log_detail!(
                         "Audio de {id}: {corrected} paquetes alineados por muestras en los últimos 30 s."
                     );
                 }

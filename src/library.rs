@@ -89,6 +89,22 @@ impl Local {
         }
     }
 
+    /// "2026-12-24 15:38"; la hora puede faltar.
+    pub fn parse(text: &str) -> Option<Self> {
+        let number = |from: usize, to: usize| text.get(from..to)?.parse::<u8>().ok();
+        let mut day = Self {
+            year: text.get(..4)?.parse().ok()?,
+            month: number(5, 7)?,
+            day: number(8, 10)?,
+            hour: number(11, 13).unwrap_or(0),
+            minute: number(14, 16).unwrap_or(0),
+            weekday: 0,
+        };
+        // El día 0 de `ordinal` fue miércoles.
+        day.weekday = (day.ordinal() + 3).rem_euclid(7) as u8;
+        Some(day)
+    }
+
     /// Días desde una fecha fija: sirve para agrupar y para "Hoy" y "Ayer".
     pub fn ordinal(&self) -> i64 {
         let (y, m, d) = (
@@ -666,6 +682,17 @@ pub fn when_label(day: Local, today: Local) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn una_fecha_escrita_se_lee_con_su_dia_de_la_semana() {
+        let day = Local::parse("2026-12-24 15:38").unwrap();
+        assert_eq!((day.year, day.month, day.day), (2026, 12, 24));
+        assert_eq!((day.hour, day.minute), (15, 38));
+        assert_eq!(WEEKDAYS[usize::from(day.weekday)], "jueves");
+        let today = Local::parse("2026-12-25").unwrap();
+        assert_eq!(when_label(day, today), "Ayer · 15:38");
+        assert!(Local::parse("ayer").is_none());
+    }
 
     #[test]
     fn el_nombre_da_el_juego_y_el_tipo() {

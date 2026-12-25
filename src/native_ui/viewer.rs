@@ -400,7 +400,10 @@ impl Viewer {
                 self.save_in(directory);
             }
             Event::Open(clip) => self.clip = Some(Arc::new(clip)),
-            Event::Error(error) => self.error = Some(error),
+            Event::Error(error) => {
+                crate::log_warn!("Reproductor: {error}");
+                self.error = Some(error);
+            }
             _ => {}
         }
     }

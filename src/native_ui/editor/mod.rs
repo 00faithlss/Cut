@@ -563,6 +563,15 @@ impl Editor {
     fn load(&mut self, clip: Arc<Clip>, cx: &mut Context<Self>) {
         self.epoch += 1;
         self.close_time();
+        crate::log_info!(
+            "Se abrió {}.mp4: {} s, {}x{} a {} FPS, {} pistas de audio.",
+            clip.stem(),
+            crate::logs::tenths(clip.dur),
+            clip.recorded.w,
+            clip.recorded.h,
+            clip.recorded.fps,
+            clip.tracks.len()
+        );
         let names = clip.tracks.iter().map(|t| t.name.clone()).collect();
         self.name_field.update(cx, |field, cx| {
             field.set(format!("{}_recorte", clip.stem()), cx);
@@ -806,6 +815,7 @@ impl Editor {
                 }
                 Err(error) => {
                     self.playing = false;
+                    crate::log_warn!("No se pudo reproducir el video: {error}");
                     self.fail(format!("No se pudo reproducir el video. {error}"));
                 }
             },

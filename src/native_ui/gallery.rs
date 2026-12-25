@@ -261,6 +261,24 @@ fn picture(image: Image) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
+fn file_name(path: &Path) -> std::borrow::Cow<'_, str> {
+    path.file_name().unwrap_or_default().to_string_lossy()
+}
+
+/// "A la papelera: 3 archivos (a.mp4, b.mp4, c.mp4)." con los primeros nombres.
+fn note_files(what: &str, paths: &[PathBuf]) {
+    const SHOWN: usize = 5;
+    let mut names: Vec<_> = paths.iter().take(SHOWN).map(|p| file_name(p)).collect();
+    if paths.len() > SHOWN {
+        names.push("…".into());
+    }
+    crate::log_info!(
+        "{what}: {} ({}).",
+        plural(paths.len(), "archivo", "archivos"),
+        names.join(", ")
+    );
+}
+
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
@@ -606,6 +624,13 @@ impl Studio {
                 self.read_favorites();
             }
             if done {
+                if self.library && !self.gallery.loaded {
+                    crate::log_info!(
+                        "Biblioteca leída: {} archivos en {} s.",
+                        self.gallery.entries.len(),
+                        crate::logs::tenths(self.gallery.checked.elapsed().as_secs_f64())
+                    );
+                }
                 self.gallery.loaded = true;
                 self.space_stale();
             }
@@ -774,12 +799,15 @@ impl Studio {
         }
         let controller = self.controller.clone();
         self.gallery.recycling.retain(|job| !job.is_finished());
-        self.gallery.recycling.push(std::thread::spawn(move || {
-            if let Err(error) = library::recycle(&paths) {
-                crate::log_warn!("Biblioteca: {error}");
-                controller.notice(format!("No se pudo enviar a la papelera. {error}"));
-            }
-        }));
+        self.gallery
+            .recycling
+            .push(std::thread::spawn(move || match library::recycle(&paths) {
+                Ok(()) => note_files("A la papelera", &paths),
+                Err(error) => {
+                    crate::log_warn!("No se pudo enviar a la papelera: {error}");
+                    controller.notice(format!("No se pudo enviar a la papelera. {error}"));
+                }
+            }));
     }
 
     /// Cerrar con la X no debe cortar un recorte, una copia ni un envío a la papelera.
@@ -801,8 +829,12 @@ impl Studio {
     /// Al salir de Cut: sin esperar al hilo, para que nada quede a medias.
     pub(super) fn gallery_flush_now(&mut self) {
         let paths = std::mem::take(&mut self.gallery.pending);
-        if let Err(error) = library::recycle(&paths) {
-            crate::log_warn!("Biblioteca: {error}");
+        if paths.is_empty() {
+            return;
+        }
+        match library::recycle(&paths) {
+            Ok(()) => note_files("A la papelera", &paths),
+            Err(error) => crate::log_warn!("No se pudo enviar a la papelera: {error}"),
         }
     }
 
@@ -900,7 +932,10 @@ impl Studio {
                         this.gallery.sel.clear();
                         this.say("Pantallazo copiado. Pégalo donde quieras.", false, cx);
                     }
-                    Err(error) => this.say(format!("No se pudo copiar. {error}"), false, cx),
+                    Err(error) => {
+                        crate::log_warn!("No se pudo copiar el pantallazo: {error}");
+                        this.say(format!("No se pudo copiar. {error}"), false, cx);
+                    }
                 }
             });
         })
@@ -918,7 +953,10 @@ impl Studio {
                 self.gallery.sel.clear();
                 self.say(text, false, cx);
             }
-            Err(error) => self.say(format!("No se pudo copiar. {error}"), false, cx),
+            Err(error) => {
+                crate::log_warn!("No se pudieron copiar los archivos: {error}");
+                self.say(format!("No se pudo copiar. {error}"), false, cx);
+            }
         }
     }
 
@@ -930,6 +968,11 @@ impl Studio {
 
     fn toggle_favorite(&mut self, path: &Path, cx: &mut Context<Self>) {
         let on = !self.gallery.favorites.contains(path);
+        crate::log_detail!(
+            "Favorito {}: {}.",
+            if on { "añadido" } else { "quitado" },
+            file_name(path)
+        );
         let text = match crate::clip_space::set_favorite(path, on) {
             Ok(()) if on && self.is_photo(&path.to_path_buf()) => "Añadido a favoritos.".into(),
             Ok(()) if on => {
@@ -1003,6 +1046,7 @@ impl Studio {
         let from = rename.path.clone();
         match crate::clip_space::rename(&from, &name) {
             Ok(to) => {
+                crate::log_info!("Renombrado: {} → {}.", file_name(&from), file_name(&to));
                 let g = &mut self.gallery;
                 g.rename = None;
                 g.hover = None;
@@ -1016,7 +1060,7 @@ impl Studio {
                 self.rescan();
             }
             Err(error) => {
-                crate::log_warn!("Biblioteca: no se pudo renombrar. {error}");
+                crate::log_warn!("No se pudo renombrar {}: {error}", file_name(&from));
                 if let Some(rename) = &mut self.gallery.rename {
                     rename.error = Some(format!("No se pudo renombrar. {error}"));
                 }
@@ -1065,7 +1109,17 @@ impl Studio {
         });
         let (tx, path) = (self.gallery.steps_tx.clone(), path.clone());
         std::thread::spawn(move || {
-            let mut last = Instant::now();
+            use crate::logs::tenths;
+            let began = Instant::now();
+            crate::log_info!(
+                target: "discord",
+                "Preparando {}{}.",
+                file_name(&path),
+                trimmed
+                    .as_ref()
+                    .map_or_else(String::new, |edit| format!(", {} s", tenths(edit.total())))
+            );
+            let mut last = began;
             let result = crate::discord::prepare(&clip, trimmed, &mut |value| {
                 if last.elapsed() >= Duration::from_millis(120) {
                     last = Instant::now();
@@ -1073,6 +1127,20 @@ impl Studio {
                 }
                 !cancel.load(Ordering::Relaxed)
             });
+            let took = tenths(began.elapsed().as_secs_f64());
+            match &result {
+                Ok((file, bytes)) => crate::log_info!(
+                    target: "discord",
+                    "Listo para pegar: {} ({}) en {took} s.",
+                    file_name(file),
+                    crate::library::size(*bytes)
+                ),
+                Err(_) if cancel.load(Ordering::Relaxed) => {
+                    crate::log_info!(target: "discord", "Copia cancelada tras {took} s.");
+                }
+                // El fallo se anota al recibirlo, junto con los del portapapeles.
+                Err(_) => {}
+            }
             if !cancel.load(Ordering::Relaxed) {
                 let result = result.map_err(|error| error.to_string());
                 let _ = tx.send((path, cancel, Step::Done(result)));
@@ -1115,7 +1183,7 @@ impl Studio {
                             Shared::Ready(file, bytes)
                         }
                         Err(error) => {
-                            crate::log_warn!("Copiar para Discord: {error}");
+                            crate::log_warn!(target: "discord", "No se pudo copiar: {error}");
                             self.gallery.jobs.remove(&path);
                             Shared::Failed(error)
                         }
@@ -1132,7 +1200,7 @@ impl Studio {
         std::thread::spawn(move || {
             let _com = crate::com::Mta::enter();
             if let Err(error) = library::reveal(&paths) {
-                crate::log_warn!("Biblioteca: no se pudo mostrar en la carpeta. {error}");
+                crate::log_warn!("No se pudo mostrar en la carpeta: {error}");
             }
         });
     }
@@ -1146,7 +1214,10 @@ impl Studio {
                     .unwrap_or_default();
                 self.say(format!("{file} se abre en Cut Editor."), false, cx);
             }
-            Err(error) => self.say(format!("No se pudo abrir Cut Editor. {error}"), false, cx),
+            Err(error) => {
+                crate::log_error!("No se pudo abrir Cut Editor: {error}");
+                self.say(format!("No se pudo abrir Cut Editor. {error}"), false, cx);
+            }
         }
     }
 
