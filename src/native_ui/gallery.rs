@@ -1910,7 +1910,7 @@ impl Studio {
                         anchored()
                             .anchor(Corner::TopRight)
                             .snap_to_window_with_margin(px(8.))
-                            .child(menu),
+                            .child(widgets::drop_in(menu)),
                     )
                     .with_priority(2),
                 ),
@@ -1952,15 +1952,18 @@ impl Studio {
                         })),
                 );
             }
-            sort =
-                sort.child(
-                    deferred(div().absolute().top(px(52.)).right_0().child(
-                        menu.on_mouse_down_out(
+            sort = sort.child(
+                deferred(
+                    div()
+                        .absolute()
+                        .top(px(52.))
+                        .right_0()
+                        .child(widgets::drop_in(menu.on_mouse_down_out(
                             cx.listener(|this, _, _, cx| this.dismiss_menu(Menu::Sort, cx)),
-                        ),
-                    ))
-                    .with_priority(2),
-                );
+                        ))),
+                )
+                .with_priority(2),
+            );
         }
 
         let only = self.gallery.only_favorites;
@@ -2014,29 +2017,14 @@ impl Studio {
     fn view_toggle(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
         let list = self.prefs.library_list;
         let on = usize::from(list);
-        let mem = self.seg.get("lib-view").copied().unwrap_or(super::SegMem {
-            from: on as f32,
-            to: on,
-            generation: 0,
-        });
-        let mem = if mem.to != on {
-            super::SegMem {
-                from: mem.to as f32,
-                to: on,
-                generation: mem.generation + 1,
-            }
-        } else {
-            mem
-        };
-        self.seg.insert("lib-view", mem);
-        let (from, to) = (mem.from, mem.to as f32);
+        let mark = self
+            .seg
+            .entry("lib-view")
+            .or_insert_with(|| super::motion::Spring::new(on as f32));
+        let at = mark.toward(on as f32, &mut self.beat);
         let button = |i: usize, name: &'static str, cx: &mut Context<Self>| {
             let active = i == on;
-            let color = if active {
-                th.chip_on_text
-            } else {
-                th.secondary
-            };
+            let color = widgets::tint(th.secondary, th.chip_on_text, super::motion::near(at, i));
             let hover = th.text;
             div()
                 .id(("lib-view", i))
@@ -2077,18 +2065,9 @@ impl Studio {
                             .top_0()
                             .h_full()
                             .w(relative(0.5))
-                            .left(relative(from / 2.))
+                            .left(relative(at / 2.))
                             .rounded(px(10.))
-                            .bg(th.chip_on)
-                            .with_animation(
-                                ("lib-view-ind", 1000 + mem.generation),
-                                Animation::new(Duration::from_millis(240)),
-                                move |el, d| {
-                                    el.left(relative(
-                                        (from + (to - from) * widgets::ease_out(d)) / 2.,
-                                    ))
-                                },
-                            ),
+                            .bg(th.chip_on),
                     ),
             )
             .child(
@@ -2298,7 +2277,7 @@ impl Studio {
                 deferred(
                     anchored()
                         .anchor(Corner::TopRight)
-                        .child(self.clip_menu(th, path, cx)),
+                        .child(widgets::drop_in(self.clip_menu(th, path, cx))),
                 )
                 .with_priority(2),
             )

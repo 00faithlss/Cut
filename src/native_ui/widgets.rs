@@ -17,7 +17,8 @@ impl SwitchMotion {
     }
 }
 
-fn tint(from: Hsla, to: Hsla, at: f32) -> Hsla {
+/// Un color entre otros dos.
+pub fn tint(from: Hsla, to: Hsla, at: f32) -> Hsla {
     Hsla {
         h: from.h + (to.h - from.h) * at,
         s: from.s + (to.s - from.s) * at,
@@ -44,6 +45,33 @@ pub fn icon(name: &str, size_px: f32, color: Hsla) -> Svg {
         .h(px(size_px))
         .flex_none()
         .text_color(color)
+}
+
+/// Un menú que aparece bajando un poco hasta su lugar.
+pub fn drop_in<E: Styled + IntoElement + 'static>(menu: E) -> impl IntoElement {
+    menu.with_animation(
+        "drop-in",
+        Animation::new(Duration::from_millis(180)),
+        |el, d| {
+            let k = ease_out(d);
+            el.opacity(k).mt(px(-6. * (1. - k)))
+        },
+    )
+}
+
+/// Las flechas de buscar o actualizar, que giran mientras dura la espera.
+pub fn spinner(color: Hsla, size_px: f32, busy: bool) -> AnyElement {
+    let arrows = icon("refresh", size_px, color);
+    if !busy {
+        return arrows.into_any_element();
+    }
+    arrows
+        .with_animation(
+            "spin",
+            Animation::new(Duration::from_millis(800)).repeat(),
+            |svg, d| svg.with_transformation(Transformation::rotate(percentage(d))),
+        )
+        .into_any_element()
 }
 
 /// The Cut hammerhead, drawn as stacked single-tint layers.

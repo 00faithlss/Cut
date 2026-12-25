@@ -23,6 +23,9 @@ enum Go {
     /// A una opción de Ajustes, que queda señalada. No todas las versiones tienen un paso así.
     #[allow(dead_code)]
     Show(&'static str),
+    /// Abre el menú «Más» del lateral.
+    #[allow(dead_code)]
+    More,
 }
 
 struct Step {
@@ -34,7 +37,7 @@ struct Step {
     art: fn(&Theme) -> Div,
 }
 
-const STEPS: [Step; 5] = [
+const STEPS: [Step; 6] = [
     Step {
         name: "Editor",
         title: "Sonido y video a la par",
@@ -79,6 +82,22 @@ const STEPS: [Step; 5] = [
                 &[
                     ("moon", "Nadie usa el PC", "El replay descansa", false),
                     ("play", "Vuelves", "Graba de nuevo solo", true),
+                ],
+            )
+        },
+    },
+    Step {
+        name: "Lateral",
+        title: "Un lateral más simple",
+        body: "El botón Más reúne las actualizaciones, la web, el repositorio y los reportes. Las pestañas y los menús cambian con más suavidad.",
+        action: "Abrir Más",
+        go: Go::More,
+        art: |th| {
+            rows(
+                th,
+                &[
+                    ("refresh", "Actualizaciones", "Búscalas en Más", true),
+                    ("globe", "Web, repositorio y reportes", "A un clic", false),
                 ],
             )
         },
@@ -187,11 +206,12 @@ impl Studio {
         match go {
             Go::To(tab) => self.set_tab(tab, cx),
             Go::Show(option) => self.show_option(option, cx),
+            Go::More => self.more = true,
         }
     }
 
     pub(super) fn tour_dialog(&mut self, th: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let tour = self.tour?;
+        let (tour, shown) = self.fades.tour.step(self.tour, &mut self.beat)?;
         let step = &STEPS[tour.at];
         let last = tour.at + 1 == STEPS.len();
         let go = step.go;
@@ -408,18 +428,12 @@ impl Studio {
                     .child(icon("x", 14., th.secondary))
                     .on_click(cx.listener(|this, _, _, cx| this.close_tour(cx))),
             )
-            .with_animation(
-                "tour-in",
-                Animation::new(Duration::from_millis(480)),
-                |el, d| {
-                    let k = widgets::ease_out(d);
-                    el.opacity(k).mt(px(20. * (1. - k)))
-                },
-            );
+            .mt(px(20. * (1. - shown)));
         Some(
             div()
                 .id("tour-scrim")
                 .occlude()
+                .opacity(shown)
                 .absolute()
                 .top_0()
                 .left_0()

@@ -11,7 +11,7 @@ use super::{
 };
 use crate::controller::Command as C;
 use gpui::{prelude::*, *};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const RAMP: [char; 8] = ['·', ':', ';', '+', 'x', 'X', '%', '#'];
 
@@ -63,7 +63,7 @@ impl Studio {
         self.controller.send(C::Sources);
     }
 
-    fn source_menu(&mut self, th: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn source_menu(&mut self, th: &Theme, shown: f32, cx: &mut Context<Self>) -> AnyElement {
         let monitor = self.state.profile.monitor;
         let item =
             |id: &'static str, ic: &'static str, title: &'static str, sub: String, on: bool| {
@@ -114,8 +114,9 @@ impl Studio {
         deferred(
             div()
                 .absolute()
-                .top(px(46.))
+                .top(px(46. - 6. * (1. - shown)))
                 .left_0()
+                .opacity(shown)
                 .w(px(300.))
                 .p(px(6.))
                 .rounded(px(16.))
@@ -179,6 +180,7 @@ impl Studio {
                 ),
         )
         .with_priority(10)
+        .into_any_element()
     }
 
     fn mixer(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
@@ -338,21 +340,7 @@ impl Studio {
                     )
                     .child(
                         ghost(th, "mixer-refresh")
-                            .child(if spinning {
-                                icon("refresh", 15., th.text)
-                                    .with_animation(
-                                        "spin",
-                                        Animation::new(Duration::from_millis(800)).repeat(),
-                                        |svg, d| {
-                                            svg.with_transformation(Transformation::rotate(
-                                                percentage(d),
-                                            ))
-                                        },
-                                    )
-                                    .into_any_element()
-                            } else {
-                                icon("refresh", 15., th.text).into_any_element()
-                            })
+                            .child(widgets::spinner(th.text, 15., spinning))
                             .child("Buscar pistas")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.refresh_sources();
@@ -586,6 +574,12 @@ impl Studio {
             .text_size(px(11.))
             .font_family(theme::mono())
             .text_color(th.muted);
+        // En una tarjeta angosta, la última marca se montaría sobre «ahora».
+        let narrow = self
+            .tape_slot
+            .get()
+            .is_some_and(|tape| tape.size.width < px(372.));
+        let labels = labels.into_iter().take(if narrow { 3 } else { 4 });
         for (back, at) in labels {
             ticks = ticks.child(
                 div()
@@ -612,6 +606,7 @@ impl Studio {
                 // Room for the tape; `Shell` draws it here on its own layer. A changed
                 // position asks for one full redraw so the layer follows.
                 let slot = self.tape_slot.clone();
+                let shift = self.shift;
                 div()
                     .relative()
                     .map(|d| {
@@ -624,7 +619,12 @@ impl Studio {
                     .mx(px(-2.))
                     .child(
                         canvas(
-                            move |bounds, window, _| {
+                            move |mut bounds, window, _| {
+                                // Sin lo que falta para que la página llegue: la capa
+                                // lo agrega sola y no hay que redibujar toda la ventana.
+                                bounds.origin.y -= shift;
+                                let bounds =
+                                    bounds.map(|v| gpui::px((f32::from(v) * 8.).round() / 8.));
                                 if slot.get() != Some(bounds) {
                                     slot.set(Some(bounds));
                                     window.refresh();
@@ -716,6 +716,12 @@ impl Studio {
     pub(super) fn capture(&mut self, th: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let monitor = self.state.profile.monitor;
         let p = self.state.profile.clone();
+        let open = self.menu.then_some(());
+        let menu = self
+            .fades
+            .source
+            .step(open, &mut self.beat)
+            .map(|(_, shown)| self.source_menu(th, shown, cx));
         let source_row = div()
             .relative()
             .flex()
@@ -774,7 +780,7 @@ impl Studio {
                     .child(icon("chevr", 13., th.muted))
                     .on_click(cx.listener(|this, _, _, cx| this.set_tab(Tab::Clips, cx))),
             )
-            .when(self.menu, |d| d.child(self.source_menu(th, cx)));
+            .children(menu);
 
         let wide = self.wide;
         let left = div()
@@ -782,7 +788,9 @@ impl Studio {
             .flex_col()
             .flex_grow()
             .flex_shrink()
-            .flex_basis(px(520.))
+            // Las dos columnas caben así en la ventana más chica. Si tuvieran que
+            // encogerse, GPUI calcularía de más el alto de la página.
+            .flex_basis(px(460.))
             .min_w(px(420.))
             .max_w(px(640.))
             .gap(px(28.))
@@ -807,7 +815,13 @@ impl Studio {
             .min_w(px(340.))
             .justify_end()
             .gap(px(16.))
-            .when(!wide, |d| d.pt(px(24.)).child(self.ptt_card(th, cx)))
+            // En una ventana baja, la página crece y se desplaza: esta columna ocupa lo
+            // que está a la vista, para que guardar un clip no quede más abajo.
+            .when(!wide, |d| {
+                d.min_h(px(self.tall))
+                    .pt(px(24.))
+                    .child(self.ptt_card(th, cx))
+            })
             .when(wide, |d| d.child(self.recent_clips(th, cx)))
             .child(self.replay_card(th, cx));
 
@@ -816,7 +830,13 @@ impl Studio {
                 .flex()
                 .gap(px(40.))
                 .w_full()
-                .h_full()
+                .map(|d| {
+                    if wide {
+                        d.h_full()
+                    } else {
+                        d.flex_none().items_start()
+                    }
+                })
                 .child(left)
                 .child(right)
                 .into_any_element(),

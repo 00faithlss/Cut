@@ -1,13 +1,33 @@
 //! Window chrome: custom title bar (drag area + caption buttons) and the left rail.
 use super::theme::px;
 use super::{
-    Studio, Tab,
+    Studio, Tab, motion,
+    overlays::{REPORT_PAGE, REPOSITORY, WEBSITE},
     theme::{self, Theme, hexa},
     welcome::Spot,
     widgets::{self, icon, mark},
 };
-use crate::controller::Command as C;
+use crate::{controller::Command as C, updates::Check};
 use gpui::{prelude::*, *};
+
+/// Ancho y alto de cada botón de la barra, y la separación entre dos.
+const ITEM: (f32, f32) = (70., 68.);
+const RAIL_GAP: f32 = 8.;
+
+/// El lugar de una pestaña en la barra, contando los botones que abren otra ventana.
+fn rail_place(tab: Tab) -> usize {
+    match tab {
+        Tab::Capture => 0,
+        Tab::Clips => 1,
+        Tab::Library => 2,
+        Tab::Settings => 4,
+    }
+}
+
+/// Fondo del botón elegido.
+fn rail_on(th: &Theme) -> Hsla {
+    theme::hex(if th.light { 0xE1E1DD } else { 0x19191A })
+}
 
 impl Studio {
     pub(super) fn titlebar(&self, th: &Theme) -> Div {
@@ -176,45 +196,51 @@ impl Studio {
             )
     }
 
-    fn nav_item(
+    /// Un botón de la barra: icono y nombre, que se aclaran juntos con el mouse encima.
+    fn rail_item(
         &self,
         th: &Theme,
         id: &'static str,
-        tab: Tab,
-        label: &'static str,
         ic: &'static str,
-        cx: &mut Context<Self>,
+        label: impl IntoElement,
+        color: Hsla,
+        over: Hsla,
     ) -> Stateful<Div> {
-        let on = self.tab == tab;
-        let color = if on { th.text } else { th.muted };
-        let hover_bg = th.hover;
-        let hover_fg = th.text;
+        let text = th.text;
         div()
             .id(id)
+            .group(id)
             .tab_stop(true)
+            .relative()
             .flex()
+            .flex_none()
             .flex_col()
             .items_center()
             .justify_center()
             .gap(px(7.))
-            .w(px(70.))
-            .h(px(68.))
+            .w(px(ITEM.0))
+            .h(px(ITEM.1))
             .rounded(px(16.))
             .cursor_pointer()
             .text_size(px(11.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(color)
-            // Opaque enough that a shark passing behind never fights the label.
-            .bg(if on {
-                theme::hex(if th.light { 0xE1E1DD } else { 0x19191A })
-            } else {
-                hexa(th.bg, 0.85)
-            })
-            .when(!on, move |d| {
-                d.hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-            })
-            .child(icon(ic, 22., color))
+            .hover(move |s| s.bg(over).text_color(text))
+            .child(icon(ic, 22., color).group_hover(id, move |s| s.text_color(text)))
             .child(label)
+    }
+
+    fn nav_item(
+        &self,
+        th: &Theme,
+        nav: (&'static str, Tab, &'static str, &'static str),
+        mark: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (id, tab, label, ic) = nav;
+        // Se enciende a medida que la marca llega.
+        let color = widgets::tint(th.muted, th.text, motion::near(mark, rail_place(tab)));
+        self.rail_item(th, id, ic, label, color, th.hover)
             .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx)))
     }
 
@@ -226,53 +252,48 @@ impl Studio {
         ic: &'static str,
         label: &'static str,
     ) -> Stateful<Div> {
-        let (hover_bg, hover_fg, muted) = (th.hover, th.text, th.muted);
-        div()
-            .id(id)
-            .tab_stop(true)
-            .relative()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(7.))
-            .w(px(70.))
-            .h(px(68.))
-            .rounded(px(16.))
-            .cursor_pointer()
-            .text_size(px(11.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(muted)
-            .bg(hexa(th.bg, 0.85))
-            .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-            .child(
-                div()
-                    .absolute()
-                    .top(px(9.))
-                    .right(px(11.))
-                    .child(icon("external", 12., muted)),
-            )
-            .child(icon(ic, 22., muted))
-            .child(label)
+        let text = th.text;
+        self.rail_item(th, id, ic, label, th.muted, th.hover).child(
+            div().absolute().top(px(10.)).right(px(12.)).child(
+                icon("external", 10., th.faint).group_hover(id, move |s| s.text_color(text)),
+            ),
+        )
     }
 
     pub(super) fn rail(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
-        let paused = self.prefs.paused;
         let light = th.light;
-        let hover_bg = th.hover;
-        let hover_fg = th.text;
-        let muted = th.muted;
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .items_center()
-            .gap(px(8.))
-            .w(px(98.))
-            .py(px(22.))
-            .child(self.nav_item(th, "nav-capture", Tab::Capture, "Captura", "wave", cx))
+        let on = rail_place(self.tab) as f32;
+        let mark = self.rail_mark.toward(on, &mut self.beat);
+        // Un solo fondo por grupo, para que un tiburón que pasa no compita con los nombres.
+        let group = || {
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(px(RAIL_GAP))
+                .rounded(px(16.))
+                .bg(hexa(th.bg, 0.85))
+        };
+        let pages = group()
             .child(
-                self.nav_item(th, "nav-clips", Tab::Clips, "Clips", "film", cx)
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(mark * (ITEM.1 + RAIL_GAP)))
+                    .w(px(ITEM.0))
+                    .h(px(ITEM.1))
+                    .rounded(px(16.))
+                    .bg(rail_on(th)),
+            )
+            .child(self.nav_item(
+                th,
+                ("nav-capture", Tab::Capture, "Captura", "wave"),
+                mark,
+                cx,
+            ))
+            .child(
+                self.nav_item(th, ("nav-clips", Tab::Clips, "Clips", "film"), mark, cx)
                     .children(self.spot(Spot::Clips)),
             )
             // La Biblioteca y el Editor se abren en su propia ventana.
@@ -284,69 +305,259 @@ impl Studio {
             .child(
                 self.window_item(th, "nav-editor", "scissors", "Editor")
                     .children(self.spot(Spot::Editor))
-                    .on_click(cx.listener(move |this, _, _, _| {
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.more = false;
                         if let Err(error) = super::editor::launch(light, &this.state.directory) {
                             this.controller.notice(error.to_string());
                         }
-                    })),
-            )
-            .child(
-                self.nav_item(th, "nav-settings", Tab::Settings, "Ajustes", "sliders", cx)
-                    .children(self.spot(Spot::Settings)),
-            )
-            .child(div().flex_1())
-            // Abre el formulario de la web con la versión instalada.
-            .child(
-                self.window_item(th, "nav-report", "flag", "Reportar")
-                    .on_click(|_, _, cx| {
-                        cx.open_url(&format!(
-                            "{}?v={}",
-                            super::overlays::REPORT_PAGE,
-                            env!("CARGO_PKG_VERSION")
-                        ))
-                    }),
-            )
-            .child(
-                div()
-                    .id("nav-pause")
-                    .tab_stop(true)
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(7.))
-                    .w(px(70.))
-                    .h(px(68.))
-                    .rounded(px(16.))
-                    .cursor_pointer()
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(muted)
-                    .bg(hexa(th.bg, 0.85))
-                    .text_center()
-                    .line_height(relative(1.2))
-                    .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                    .child(icon(if paused { "play" } else { "pause" }, 20., muted))
-                    // Dos líneas fijas: dejar que el texto se parta solo lo movía de
-                    // lugar al cambiar el estilo con el mouse encima.
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .child(div().whitespace_nowrap().child(if paused {
-                                "Animar"
-                            } else {
-                                "Pausar"
-                            }))
-                            .child(div().whitespace_nowrap().child("fondo")),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.prefs.paused = !this.prefs.paused;
-                        this.persist();
                         cx.notify();
                     })),
             )
+            .child(
+                self.nav_item(
+                    th,
+                    ("nav-settings", Tab::Settings, "Ajustes", "sliders"),
+                    mark,
+                    cx,
+                )
+                .children(self.spot(Spot::Settings)),
+            );
+        let folded = self.update_folded().then_some(());
+        let pending = self
+            .fades
+            .pending
+            .step(folded, &mut self.beat)
+            .map(|(_, shown)| self.update_item(th, cx).opacity(shown));
+        let more = self.more;
+        let (color, over) = if more {
+            (th.text, rail_on(th))
+        } else {
+            (th.muted, th.hover)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .items_center()
+            .w(px(98.))
+            .py(px(22.))
+            .child(pages)
+            // El menú no tapa la barra: tocar el espacio libre también lo cierra.
+            .child(
+                div()
+                    .id("rail-space")
+                    .flex_1()
+                    .w_full()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.more = false;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                group().children(pending).child(
+                    self.rail_item(th, "nav-more", "dots", "Más", color, over)
+                        .when(more, |d| d.bg(over))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.more = !this.more;
+                            cx.notify();
+                        })),
+                ),
+            )
+    }
+
+    /// La actualización que se dejó para después: vuelve a abrir su tarjeta.
+    fn update_item(&self, th: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let label = match self.state.progress {
+            Some(done) => format!("{done} %"),
+            None if self.state.update_ready => "Instalar".into(),
+            None => "Actualizar".into(),
+        };
+        let mut over = th.accent;
+        over.a = 0.18;
+        self.rail_item(th, "nav-update", "upload", label, th.accent_text, over)
+            .bg(th.accent_soft)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.update_hidden = None;
+                this.more = false;
+                cx.notify();
+            }))
+    }
+
+    /// Lo que no es una pestaña: actualizaciones, enlaces y el fondo animado.
+    pub(super) fn more_menu(&mut self, th: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.more.then_some(());
+        let (_, shown) = self.fades.more.step(open, &mut self.beat)?;
+        let hover = th.nav_on;
+        let row = |id: &'static str, ic: AnyElement| {
+            div()
+                .id(id)
+                .tab_stop(true)
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .min_h(px(40.))
+                .px(px(12.))
+                .rounded(px(11.))
+                .text_size(px(13.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .child(ic)
+        };
+        let link = |id: &'static str, ic: &'static str, label: &'static str, url: String| {
+            row(id, icon(ic, 17., th.secondary).into_any_element())
+                .child(div().flex_1().child(label))
+                .child(icon("external", 12., th.muted))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.more = false;
+                    cx.open_url(&url);
+                    cx.notify();
+                }))
+        };
+        let version = env!("CARGO_PKG_VERSION");
+        let line = || div().mx(px(12.)).my(px(6.)).child(widgets::divider(th));
+        let (title, note, tone) = self.update_words(th);
+        let searching = self.state.check == Check::Searching;
+        let update = match &self.state.update {
+            Some(_) => icon("upload", 17., th.accent).into_any_element(),
+            None => widgets::spinner(th.secondary, 17., searching),
+        };
+        let menu = div()
+            .id("more-menu")
+            .occlude()
+            .absolute()
+            .left(px(94. - 8. * (1. - shown)))
+            .bottom(px(22.))
+            .w(px(290.))
+            .p(px(6.))
+            .opacity(shown)
+            .rounded(px(18.))
+            .bg(th.menu)
+            .border_1()
+            .border_color(th.ghost_border)
+            .shadow_lg()
+            .child(
+                row("more-update", update)
+                    .py(px(10.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                            .child(div().text_size(px(12.)).text_color(tone).child(note)),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.state.update.is_some() {
+                            // La tarjeta explica qué pasa al instalar.
+                            this.update_hidden = None;
+                            this.more = false;
+                        } else if this.state.check != Check::Searching {
+                            this.controller.send(C::CheckUpdates);
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(line())
+            .child(link("more-website", "globe", "Página web", WEBSITE.into()))
+            .child(link(
+                "more-repository",
+                "github",
+                "Repositorio",
+                REPOSITORY.into(),
+            ))
+            // Abre el formulario de la web con la versión instalada.
+            .child(link(
+                "more-report",
+                "flag",
+                "Reportar un problema",
+                format!("{REPORT_PAGE}?v={version}"),
+            ))
+            .child(line())
+            .child(
+                row(
+                    "more-sharks",
+                    icon("mark_body", 17., th.secondary).into_any_element(),
+                )
+                .child(div().flex_1().child("Tiburones animados"))
+                .child(widgets::switch(
+                    th,
+                    "more-sharks-switch",
+                    !self.prefs.paused,
+                ))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.prefs.paused = !this.prefs.paused;
+                    this.persist();
+                    cx.notify();
+                })),
+            );
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                // Todo menos la barra: desde ahí se cambia de pestaña con un solo clic.
+                .when(self.more, |d| {
+                    d.child(
+                        div()
+                            .id("more-backdrop")
+                            .occlude()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(98.))
+                            .right_0()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.more = false;
+                                cx.notify();
+                            })),
+                    )
+                })
+                .child(menu)
+                .into_any_element(),
+        )
+    }
+
+    /// En qué están las actualizaciones: título, detalle y color del detalle.
+    fn update_words(&self, th: &Theme) -> (String, String, Hsla) {
+        let version = env!("CARGO_PKG_VERSION");
+        if let Some(update) = &self.state.update {
+            let note = match self.state.progress {
+                Some(done) => format!("Descargando… {done} %"),
+                None if self.state.update_ready => "Descargada y lista para instalar".into(),
+                None => "Ver la actualización".into(),
+            };
+            return (
+                format!("Cut {} disponible", update.version),
+                note,
+                th.accent_text,
+            );
+        }
+        let (title, note, tone) = match self.state.check {
+            Check::Searching => (
+                "Buscando actualizaciones…",
+                format!("Tienes Cut {version}"),
+                th.muted,
+            ),
+            Check::Current => (
+                "Buscar actualizaciones",
+                format!("Cut {version} es la última versión"),
+                th.muted,
+            ),
+            Check::Failed => (
+                "Buscar actualizaciones",
+                "No se pudo. Revisa tu conexión".into(),
+                th.warn_text,
+            ),
+            Check::Idle => (
+                "Buscar actualizaciones",
+                format!("Tienes Cut {version}"),
+                th.muted,
+            ),
+        };
+        (title.into(), note, tone)
     }
 
     /// Used by the tray-less path and by the CTA: ask the engine to save.

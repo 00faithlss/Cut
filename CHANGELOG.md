@@ -5,6 +5,7 @@
 - **Sonido y video a la par.** Corregimos un fallo que podía cortar el sonido del Editor y dejarlo atrasado respecto de la imagen, sobre todo al avanzar por la línea de tiempo.
 - **Copiar un tramo para Discord.** En Recorte rápido, elige una parte del clip y cópiala lista para pegar en Discord, sin guardar un clip nuevo en la Biblioteca.
 - **Cut descansa si no estás.** El replay se apaga tras 10 minutos sin teclado, mouse, sonido ni un juego abierto, y vuelve solo cuando regresas. Puedes desactivarlo en Ajustes › Grabación.
+- **Un lateral más simple.** El botón Más reúne las actualizaciones, la web, el repositorio y los reportes. Las pestañas y los menús cambian con más suavidad.
 - **Cuánto consume Cut.** En Ajustes › Telemetría, mira el promedio y el pico de procesador, gráfica y memoria, y con qué juego o programa Cut consume más. Las mediciones se quedan en tu PC.
 - **Registros a la vista.** En Ajustes › Registros, revisa qué hizo Cut cada día, filtra los avisos y errores, y busca o copia lo que necesites. Ahora anotan más detalles y se entienden mejor.
 - **Teclado en pantalla más ligero.** Con «En todas partes», mostrar las teclas en el video le quita menos tiempo a la captura mientras juegas.

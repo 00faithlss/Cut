@@ -3,6 +3,7 @@ use crate::{
     export_folder::Folder,
     mixer_cache::MixerCache,
     replay::{Profile, Replay, Snapshot},
+    updates::Check,
 };
 
 use std::{
@@ -353,6 +354,8 @@ pub struct State {
     pub hotkey: crate::hotkey::Binding,
     pub startup: bool,
     pub update: Option<crate::updates::Update>,
+    #[serde(default)]
+    pub check: Check,
     pub progress: Option<u64>,
     /// La actualización ya se descargó sola y espera a instalarse.
     pub update_ready: bool,
@@ -527,6 +530,7 @@ impl Controller {
             hotkey: crate::hotkey::Binding::load(),
             startup: startup_value(),
             update: None,
+            check: Check::Idle,
             progress: None,
             update_ready: false,
             exit_ready: false,
@@ -1396,7 +1400,7 @@ impl Controller {
                     Command::CheckUpdates => {
                         next_update = Instant::now();
                         manual_check = true;
-                        self.notice("Buscando actualizaciones…");
+                        self.change(|s| s.check = Check::Searching);
                     }
                     Command::Update(result) => {
                         checking = false;
@@ -1425,10 +1429,10 @@ impl Controller {
                                 }
                                 self.change(|s| {
                                     s.update = value;
+                                    s.check = Check::Current;
                                     if s.update.is_some() {
+                                        s.check = Check::Idle;
                                         s.notice = "Hay una actualización disponible.".into();
-                                    } else if manual {
-                                        s.notice = "Tienes la última versión.".into();
                                     }
                                 });
                                 if let Some(release) = found
@@ -1446,7 +1450,7 @@ impl Controller {
                             Err(e) => {
                                 crate::log_warn!(target: "actualización", "No se pudo buscar actualizaciones: {e}");
                                 if manual {
-                                    self.notice(e);
+                                    self.change(|s| s.check = Check::Failed);
                                 }
                             }
                         }

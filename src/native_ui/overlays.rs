@@ -2,7 +2,7 @@
 //! shortcut-conflict dialog.
 use super::theme::px;
 use super::{
-    Conflict, Shortcut, Studio,
+    Shortcut, Studio,
     theme::{self, Theme, hex, hexa},
     widgets::{cta, ghost, icon, kbd, mark},
 };
@@ -17,7 +17,7 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.pages.dev/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
 pub(super) const REPORT_PAGE: &str = "https://cutreplay.pages.dev/reportar/";
 
-const ITEMS: [(&str, &str, &str); 6] = [
+const ITEMS: [(&str, &str, &str); 7] = [
     (
         "sound",
         "Sonido y video a la par",
@@ -32,6 +32,11 @@ const ITEMS: [(&str, &str, &str); 6] = [
         "moon",
         "Cut descansa si no estás",
         "El replay se apaga tras 10 minutos sin teclado, mouse, sonido ni un juego abierto, y vuelve solo cuando regresas. Puedes desactivarlo en Ajustes › Grabación.",
+    ),
+    (
+        "dots",
+        "Un lateral más simple",
+        "El botón Más reúne las actualizaciones, la web, el repositorio y los reportes. Las pestañas y los menús cambian con más suavidad.",
     ),
     (
         "chart",
@@ -282,9 +287,9 @@ impl Studio {
     pub(super) fn conflict_modal(
         &mut self,
         th: &Theme,
-        c: Conflict,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Option<Stateful<Div>> {
+        let (c, shown) = self.fades.conflict.step(self.conflict, &mut self.beat)?;
         let key = c.key.label();
         let title = format!("{key} ya está en uso");
         let body = format!(
@@ -460,26 +465,22 @@ impl Studio {
                     .text_center()
                     .child("Esc cancela y deja los atajos como estaban."),
             )
-            .with_animation(
-                "conflict-pop",
-                Animation::new(Duration::from_millis(450)),
-                |el, d| {
-                    let k = super::widgets::ease_out(d);
-                    el.opacity(k).mt(px(16. * (1. - k)))
-                },
-            );
-        div()
-            .id("conflict-scrim")
-            .occlude()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(24.))
-            .bg(th.modal_scrim)
-            .child(modal)
+            .mt(px(16. * (1. - shown)));
+        Some(
+            div()
+                .id("conflict-scrim")
+                .occlude()
+                .opacity(shown)
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(24.))
+                .bg(th.modal_scrim)
+                .child(modal),
+        )
     }
 }

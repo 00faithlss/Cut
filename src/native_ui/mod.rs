@@ -8,6 +8,7 @@ mod finder;
 pub(crate) mod fonts;
 mod gallery;
 mod keys_preview;
+mod motion;
 mod overlays;
 mod photo;
 pub(crate) mod preferences;
@@ -124,14 +125,6 @@ struct Conflict {
     key: Binding,
 }
 
-/// Memory for the sliding indicator of a segmented control.
-#[derive(Clone, Copy)]
-struct SegMem {
-    from: f32,
-    to: usize,
-    generation: usize,
-}
-
 /// Desplazamiento suavizado: la rueda fija un destino y cada fotograma recorre
 /// parte del camino que falta, en vez de saltar de golpe.
 #[derive(Default)]
@@ -189,9 +182,20 @@ struct Studio {
     prefs: preferences::Preferences,
     light: bool,
     tab: Tab,
-    tab_gen: usize,
+    /// El paso de una pestaña a otra, con la que se va y su desplazamiento.
+    turn: motion::Turn<(Tab, ScrollHandle)>,
+    /// Lo corrida que está la página en este cuadro.
+    shift: Pixels,
+    /// El cuadro que se está dibujando, para todo lo que se mueve.
+    beat: motion::Beat,
+    /// La marca de la pestaña elegida, en la barra lateral.
+    rail_mark: motion::Spring,
+    /// El menú «Más» de la barra lateral.
+    more: bool,
     /// Ventana ancha: las páginas reparten su contenido en más columnas.
     wide: bool,
+    /// Alto a la vista para el contenido de una página, en píxeles de diseño.
+    tall: f32,
     /// Secciones y buscador de Ajustes.
     finder: finder::Finder,
     /// Los dibujos de la vista previa del teclado.
@@ -229,7 +233,7 @@ struct Studio {
     state: crate::controller::State,
     sea: Entity<sea::SeaView>,
     tape: Entity<tape::TapeView>,
-    seg: HashMap<&'static str, SegMem>,
+    seg: HashMap<&'static str, motion::Spring>,
     /// Última opción disponible de un selector; las siguientes quedan apagadas.
     seg_last: HashMap<&'static str, usize>,
     /// Espacio de los clips y juegos que ya tienen carpeta.
@@ -258,6 +262,23 @@ struct Studio {
     tape_slot: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Biblioteca: clips, miniaturas, selección y reproductor.
     gallery: gallery::Gallery,
+    fades: Fades,
+}
+
+/// Lo que se abre sobre la página y sigue dibujado mientras se cierra.
+#[derive(Default)]
+struct Fades {
+    more: motion::Shown<()>,
+    source: motion::Shown<()>,
+    select: motion::Shown<Select>,
+    toast: motion::Shown<String>,
+    update: motion::Shown<crate::updates::Update>,
+    /// El botón de la barra que recuerda una actualización ya cerrada.
+    pending: motion::Shown<()>,
+    conflict: motion::Shown<Conflict>,
+    tour: motion::Shown<tour::Tour>,
+    /// La cinta del replay, que va en su propia capa.
+    tape: motion::Shown<()>,
 }
 
 impl Studio {
@@ -340,13 +361,18 @@ impl Studio {
             self.stop_talk_preview();
             self.finder.leave = true;
             self.finder.found = None;
+            // La que se va conserva su lugar; la nueva empieza arriba.
+            let old = ScrollHandle::new();
+            old.set_offset(self.scroll.offset());
+            self.turn
+                .go((self.tab, old), tab as usize > self.tab as usize);
             self.tab = tab;
-            self.tab_gen += 1;
             self.menu = false;
             self.select = None;
             self.scroll_target = None;
             self.scroll.set_offset(Point::default());
         }
+        self.more = false;
         cx.notify();
     }
 
@@ -716,6 +742,7 @@ impl Studio {
             || old.hotkey != fresh.hotkey
             || old.startup != fresh.startup
             || old.update != fresh.update
+            || old.check != fresh.check
             || old.progress != fresh.progress
             || old.mic_preview != fresh.mic_preview
             || old.mic_preview_ready != fresh.mic_preview_ready
@@ -747,6 +774,18 @@ impl Studio {
                 .as_ref()
                 .is_none_or(welcome::Welcome::shows_tape)
             && self.conflict.is_none()
+    }
+
+    /// Cuánto se ve la cinta en este cuadro, según su página y lo que haya encima.
+    fn tape_alpha(&self) -> f32 {
+        let (page, _) = self.turn.place();
+        let tab = self.turn.leaving().map_or(self.tab, |(tab, _)| *tab);
+        let here = matches!(tab, Tab::Capture | Tab::Library);
+        if here {
+            page * self.fades.tape.alpha()
+        } else {
+            0.
+        }
     }
 
     /// Whether the microphone is currently open to the clip.
@@ -933,51 +972,38 @@ impl Studio {
         apply: fn(&mut Studio, usize),
         cx: &mut Context<Self>,
     ) -> Div {
-        let n = labels.len().max(1);
-        let mem = self.seg.get(id).copied().unwrap_or(SegMem {
-            from: selected as f32,
-            to: selected,
-            generation: 0,
-        });
-        let mem = if mem.to != selected {
-            SegMem {
-                from: mem.to as f32,
-                to: selected,
-                generation: mem.generation + 1,
-            }
-        } else {
-            mem
-        };
-        self.seg.insert(id, mem);
+        let n = labels.len().max(1) as f32;
+        let mark = self
+            .seg
+            .entry(id)
+            .or_insert_with(|| motion::Spring::new(selected as f32));
+        let at = mark.toward(selected as f32, &mut self.beat);
         let last = self.seg_last.get(id).copied().unwrap_or(usize::MAX);
-        let (from, to, nf) = (mem.from, mem.to as f32, n as f32);
         let indicator = div()
             .absolute()
             .top_0()
             .h_full()
-            .w(relative(1. / nf))
-            .left(relative(from / nf))
+            .w(relative(1. / n))
+            .left(relative(at / n))
             .rounded(px(radius - 3.))
-            .bg(if accent { th.accent } else { th.chip_on })
-            .with_animation(
-                (id, 1000 + mem.generation),
-                Animation::new(Duration::from_millis(240)),
-                move |el, d| el.left(relative((from + (to - from) * widgets::ease_out(d)) / nf)),
-            );
+            .bg(if accent { th.accent } else { th.chip_on });
         let mut row = div().relative().flex().w_full();
         for (i, label) in labels.into_iter().enumerate() {
             let on = i == selected;
             let off = i > last;
             let color = if off && !on {
                 th.faint
-            } else if on {
-                if accent {
-                    th.on_accent
-                } else {
-                    th.chip_on_text
-                }
             } else {
-                th.secondary
+                // El texto cambia de color a medida que la marca pasa por debajo.
+                widgets::tint(
+                    th.secondary,
+                    if accent {
+                        th.on_accent
+                    } else {
+                        th.chip_on_text
+                    },
+                    motion::near(at, i),
+                )
             };
             let hover = th.text;
             row = row.child(
@@ -1032,27 +1058,25 @@ impl Studio {
 
     /// Quiet status note (errors and hints from the engine). Success is never shown.
     /// It floats at the bottom of the page so appearing never pushes the layout around.
-    fn notice_toast(&self, th: &Theme) -> Option<AnyElement> {
-        let text = self.state.notice.clone();
-        if text.is_empty()
+    fn notice_toast(&mut self, th: &Theme) -> Option<AnyElement> {
+        let text = &self.state.notice;
+        let quiet = text.is_empty()
             || text.starts_with("Clip guardado")
             || text.starts_with("Pantallazo guardado")
-        {
-            return None;
-        }
+            // La tarjeta de arriba a la derecha ya lo anuncia.
+            || text == "Hay una actualización disponible.";
+        let wanted = (!quiet).then(|| text.clone());
+        let (text, shown) = self.fades.toast.step(wanted, &mut self.beat)?;
         let bad = text.starts_with("No se pudo")
             || text.contains("inválid")
             || text.contains("Elige un atajo");
-        // La tarjeta de arriba a la derecha ya lo anuncia.
-        if text == "Hay una actualización disponible." {
-            return None;
-        }
         Some(
             div()
                 .id("notice-toast")
                 .absolute()
                 .left(px(112.))
-                .bottom(px(18.))
+                .bottom(px(18. - 10. * (1. - shown)))
+                .opacity(shown)
                 .max_w(px(560.))
                 .px(px(14.))
                 .py(px(9.))
@@ -1071,11 +1095,9 @@ impl Studio {
 
     /// Aviso de versión nueva, arriba a la derecha y en el color de acento: el aviso
     /// discreto de abajo pasaba desapercibido.
-    fn update_card(&self, th: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let update = self.state.update.as_ref()?;
-        if self.update_hidden.as_deref() == Some(update.version.as_str()) {
-            return None;
-        }
+    fn update_card(&mut self, th: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let wanted = self.state.update.clone().filter(|_| !self.update_folded());
+        let (update, shown) = self.fades.update.step(wanted, &mut self.beat)?;
         let progress = self.state.progress;
         let ready = self.state.update_ready;
         let detail = match progress {
@@ -1097,7 +1119,8 @@ impl Studio {
             div()
                 .id("update-card")
                 .absolute()
-                .top(px(58.))
+                .top(px(58. - 10. * (1. - shown)))
+                .opacity(shown)
                 .right(px(24.))
                 .w(px(316.))
                 .p(px(16.))
@@ -1180,16 +1203,14 @@ impl Studio {
                             })),
                     )
                 })
-                .with_animation(
-                    ("update-card-in", update.version.len()),
-                    Animation::new(Duration::from_millis(320)),
-                    |el, d| {
-                        let k = widgets::ease_out(d);
-                        el.opacity(k).mt(px(-10. * (1. - k)))
-                    },
-                )
                 .into_any_element(),
         )
+    }
+
+    /// Hay una versión nueva y su tarjeta ya se cerró: queda un botón en la barra.
+    fn update_folded(&self) -> bool {
+        let update = self.state.update.as_ref();
+        update.is_some_and(|u| self.update_hidden.as_deref() == Some(u.version.as_str()))
     }
 
     fn source_label(&self) -> String {
@@ -1214,8 +1235,15 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.beat = motion::Beat::new(std::time::Instant::now());
+        self.turn.step(&mut self.beat);
+        let (alpha, side) = self.turn.place();
+        self.shift = motion::snap(14. * side * theme::scale(), window);
         self.animate_scroll(window);
-        self.wide = f32::from(window.viewport_size().width) / theme::scale() >= 1500.;
+        let view = window.viewport_size();
+        self.wide = f32::from(view.width) / theme::scale() >= 1500.;
+        // Sin la barra de título ni los márgenes de la página.
+        self.tall = (f32::from(view.height) / theme::scale() - 46. - 22. - 56.).floor();
         if self.news {
             self.news_scroll.animate(window);
         }
@@ -1226,15 +1254,28 @@ impl Render for Studio {
         self.records.focused = self.records.field.read(cx).focused(window);
         self.gallery.search_focused = self.gallery.search.read(cx).focused(window);
         let th = self.theme();
-        let tab = self.tab;
+        // Mientras una pestaña se va, sigue siendo la que se dibuja.
+        let (tab, scroll) = self
+            .turn
+            .leaving()
+            .cloned()
+            .unwrap_or_else(|| (self.tab, self.scroll.clone()));
+        if tab != Tab::Capture {
+            self.fades.source = Default::default();
+        }
+        let tape = self.tape_visible().then_some(());
+        self.fades.tape.step(tape, &mut self.beat);
         let page_children: Vec<AnyElement> = match tab {
             Tab::Capture => self.capture(&th, cx),
             Tab::Clips => self.clips(&th, cx),
             Tab::Library => self.library(&th, cx),
-            Tab::Settings => self.settings(&th, cx),
+            Tab::Settings => self.settings(&th, window, cx),
         };
         let page = div()
             .id(("page", tab as usize))
+            .relative()
+            .top(self.shift)
+            .opacity(alpha)
             .flex_1()
             .min_w(px(0.))
             .h_full()
@@ -1248,34 +1289,33 @@ impl Render for Studio {
             .pl(px(if self.library { 40. } else { 14. }))
             // Hidden rather than scroll: the wheel is eased by `scroll_by` instead.
             .overflow_hidden()
-            .track_scroll(&self.scroll)
+            .track_scroll(&scroll)
             .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, window, cx| {
+                if this.turn.leaving().is_some() {
+                    return;
+                }
                 let delta = f32::from(ev.delta.pixel_delta(window.line_height()).y);
                 let from = this
                     .scroll_target
                     .unwrap_or_else(|| f32::from(this.scroll.offset().y));
                 this.scroll_to(from + delta, cx);
             }))
-            .children(page_children)
-            .with_animation(
-                ("page-in", self.tab_gen),
-                Animation::new(Duration::from_millis(260)),
-                |el, d| {
-                    let k = widgets::ease_out(d);
-                    el.opacity(k).mt(px(12. * (1. - k)))
-                },
-            );
+            .children(page_children);
         // La ventana de la Biblioteca es solo la Biblioteca: sin barra de pestañas.
         let rail = (!self.library).then(|| self.rail(&th, cx));
         let news = self.news.then(|| self.news_sheet(&th, cx));
         let tour = self.tour_dialog(&th, cx);
         let welcome = self.welcome_layer(&th, cx);
         let share = self.share_card(&th, cx);
-        let conflict = self.conflict.map(|c| self.conflict_modal(&th, c, cx));
+        let conflict = self.conflict_modal(&th, cx);
         let select = self.select_overlay(&th, window, cx);
         let toast = self.notice_toast(&th);
         let update_card = self.update_card(&th, cx);
+        let more = self.more_menu(&th, cx);
         let library_layers = self.gallery_overlays(&th, cx);
+        if self.beat.moving {
+            window.request_animation_frame();
+        }
         div()
             .id("cut-root")
             .on_action(cx.listener(|_, _: &NextFocus, window, _| window.focus_next()))
@@ -1304,8 +1344,9 @@ impl Render for Studio {
                     s.close_tour(cx);
                 } else if s.welcome.is_some() {
                     s.close_welcome(cx);
-                } else if s.menu {
+                } else if s.menu || s.more {
                     s.menu = false;
+                    s.more = false;
                 } else if s.tab == Tab::Settings {
                     s.close_search(window, cx);
                 }
@@ -1356,6 +1397,7 @@ impl Render for Studio {
             .children(library_layers)
             .children(share)
             .children(update_card)
+            .children(more)
             .children(select)
             .children(news)
             .children(tour)
@@ -1521,6 +1563,7 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                         }
                                         if !visible {
                                             this.select = None;
+                                            this.more = false;
                                             this.cancel_edit("");
                                             this.stop_talk_preview();
                                             this.drag = None;
@@ -1651,8 +1694,13 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                             prefs,
                             light,
                             tab: if library { Tab::Library } else { Tab::Capture },
-                            tab_gen: 0,
+                            turn: motion::Turn::entering(),
+                            shift: Pixels::ZERO,
+                            beat: motion::Beat::new(std::time::Instant::now()),
+                            rail_mark: motion::Spring::new(0.),
+                            more: false,
                             wide: false,
+                            tall: 0.,
                             finder,
                             boards: Default::default(),
                             tour: updated.then(tour::Tour::default),
@@ -1700,6 +1748,7 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                             pending_settings: None,
                             tape_slot: Rc::default(),
                             gallery,
+                            fades: Fades::default(),
                         }
                     });
                     cx.new(|cx| Shell::new(studio, cx))
@@ -1718,6 +1767,8 @@ struct Shell {
     sea: Entity<sea::SeaView>,
     tape: Entity<tape::TapeView>,
     slot: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// Cuánto se vio la cinta en el cuadro anterior.
+    tape_alpha: f32,
 }
 
 impl Shell {
@@ -1759,6 +1810,7 @@ impl Shell {
             sea,
             tape,
             slot,
+            tape_alpha: 0.,
         }
     }
 }
@@ -1768,14 +1820,24 @@ impl Render for Shell {
         let view = window.viewport_size();
         theme::fit(f32::from(view.width), f32::from(view.height));
         let studio = self.studio.read(cx);
-        let tape = self.slot.get().filter(|_| studio.tape_visible());
+        // La cinta acompaña a su página: aparece, se corre y se va con ella.
+        let shown = studio.tape_alpha();
+        let tape = self.slot.get().filter(|_| shown > 0.);
+        let shift = studio.shift;
         // El reproductor va en su propia capa: sus 60 cuadros por segundo no redibujan
         // la página de la biblioteca que queda debajo.
         let viewer = match (&studio.gallery.viewer, &studio.gallery.photo) {
             (Some(viewer), _) => Some(AnyView::from(viewer.clone())),
             (None, photo) => photo.clone().map(AnyView::from),
         };
-        let waiting = studio.state.waiting;
+        // GPUI repite el dibujo guardado aunque cambie su opacidad: mientras la cinta
+        // aparece o se va, se dibuja de nuevo en cada cuadro.
+        let shown = if studio.state.waiting {
+            0.32 * shown
+        } else {
+            shown
+        };
+        let still = std::mem::replace(&mut self.tape_alpha, shown) == shown;
         // The title bar is drawn here, outside the cached page: GPUI does not carry the
         // drag and caption areas over when it reuses a cached view, so inside the page
         // they would vanish on every frame the sea alone redraws.
@@ -1798,15 +1860,17 @@ impl Render for Shell {
                 d.child(
                     div()
                         .absolute()
-                        .opacity(if waiting { 0.32 } else { 1. })
+                        .opacity(shown)
                         .left(b.origin.x)
-                        .top(b.origin.y)
+                        .top(b.origin.y + shift)
                         .w(b.size.width)
                         .h(b.size.height)
-                        .child(
+                        .child(if still {
                             AnyView::from(self.tape.clone())
-                                .cached(StyleRefinement::default().size_full()),
-                        ),
+                                .cached(StyleRefinement::default().size_full())
+                        } else {
+                            self.tape.clone().into()
+                        }),
                 )
             })
             // Encima de la cinta: desde Captura también se abren clips.

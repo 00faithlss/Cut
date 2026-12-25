@@ -3,6 +3,7 @@ use super::theme::px;
 use super::{
     Studio, Tab,
     editor::field::Field,
+    motion,
     theme::Theme,
     widgets::{card, icon},
 };
@@ -361,6 +362,8 @@ pub(super) struct Found {
 
 pub(super) struct Finder {
     pub(super) section: Section,
+    /// El paso de una sección a otra.
+    pub(super) turn: motion::Turn<Section>,
     /// Se eligió una sección: el buscador se vacía al dibujar.
     pub(super) leave: bool,
     pub(super) field: Entity<Field>,
@@ -387,6 +390,7 @@ impl Finder {
         .detach();
         Self {
             section: Section::default(),
+            turn: motion::Turn::settled(),
             leave: false,
             field,
             focused: false,
@@ -453,17 +457,28 @@ impl Studio {
     }
 
     pub(super) fn open_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        let searching = !self.finder.field.read(cx).text().is_empty();
+        let shown = self.tab == Tab::Settings && self.finder.section == section && !searching;
         self.set_tab(Tab::Settings, cx);
         self.pick_section(section);
+        if self.turn.leaving().is_some() {
+            // Llega junto con la pestaña.
+            self.finder.turn = motion::Turn::settled();
+        } else if !shown {
+            // Desde el buscador no hay una sección que despedir.
+            self.finder.turn = motion::Turn::entering();
+        }
         cx.notify();
     }
 
     pub(super) fn pick_section(&mut self, section: Section) {
         self.finder.leave = true;
         self.finder.found = None;
-        if self.finder.section != section {
+        let old = self.finder.section;
+        if old != section {
             self.leave_section();
             self.finder.section = section;
+            self.finder.turn.go(old, section as usize > old as usize);
         }
         self.scroll_target = None;
         self.scroll.set_offset(Point::default());
@@ -523,10 +538,16 @@ impl Studio {
         self.finder.found = Some(found.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
-            // La página tiene que medirse antes de saber si la opción quedó a la vista.
-            cx.background_executor()
-                .timer(Duration::from_millis(80))
-                .await;
+            // La página tiene que medirse antes de saber si la opción quedó a la vista, y
+            // para eso espera a que se vaya la anterior.
+            for _ in 0..12 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(40))
+                    .await;
+                if found.bounds.get().is_some() {
+                    break;
+                }
+            }
             let _ = this.update(cx, |this, cx| {
                 let Some(item) = found.bounds.get() else {
                     return;

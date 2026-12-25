@@ -4,13 +4,15 @@ use super::{
     Select, Shortcut, Slider, Studio,
     clips::{DURATION_LABELS, DURATIONS, set_duration},
     finder::{SECTIONS, Section},
+    motion,
     preferences::Preferences,
     theme::{self, Theme},
-    widgets::{Cap, card, ghost, h1, h2, icon, keycap, mark, switch},
+    widgets::{Cap, card, ghost, h1, h2, icon, keycap, mark, spinner, switch},
 };
 use crate::{
     controller::Command as C,
     editor::overlay::{SPOTS, UNITS},
+    updates::Check,
 };
 use gpui::{prelude::*, *};
 use std::time::Duration;
@@ -1060,8 +1062,11 @@ impl Studio {
         let auto_update = self.prefs.auto_update;
         let has_update = self.state.update.is_some();
         let downloading = self.state.progress.is_some();
+        let searching = self.state.check == Check::Searching;
         let label = if downloading {
             "Descargando…"
+        } else if searching && !has_update {
+            "Buscando…"
         } else if self.state.update_ready {
             "Instalar ahora"
         } else if has_update {
@@ -1073,7 +1078,6 @@ impl Studio {
         let link = |id: &'static str, name: &'static str, text: &'static str| {
             let button = ghost(th, id)
                 .h(px(38.))
-                .px(px(14.))
                 .rounded(px(12.))
                 .child(icon(name, 15., th.text))
                 .child(text);
@@ -1113,11 +1117,18 @@ impl Studio {
                             .child(format!("Cut {}", env!("CARGO_PKG_VERSION"))),
                     )
                     .when(self.state.update.is_none(), |d| {
+                        let failed = self.state.check == Check::Failed;
                         d.child(
                             div()
                                 .text_size(px(12.))
-                                .text_color(th.secondary)
-                                .child("Versión instalada"),
+                                .text_color(if failed { th.warn_text } else { th.secondary })
+                                .child(match self.state.check {
+                                    Check::Current => "Tienes la última versión.",
+                                    Check::Failed => {
+                                        "No se pudo buscar. Revisa tu conexión y vuelve a intentarlo."
+                                    }
+                                    _ => "Versión instalada",
+                                }),
                         )
                     })
                     .when_some(self.state.update.as_ref(), |d, update| {
@@ -1143,10 +1154,10 @@ impl Studio {
                     .h(px(38.))
                     .px(px(14.))
                     .rounded(px(12.))
-                    .child(icon("refresh", 15., th.text))
+                    .child(spinner(th.text, 15., searching))
                     .child(label)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if this.state.progress.is_some() {
+                        if this.state.progress.is_some() || this.state.check == Check::Searching {
                             return;
                         }
                         let command = if this.state.update.is_some() {
@@ -1162,7 +1173,7 @@ impl Studio {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(10.))
+            .gap(px(8.))
             .child(
                 link("open-news", "spark", "Novedades")
                     .on_click(cx.listener(|this, _, _, cx| this.open_tour(cx))),
@@ -1221,9 +1232,16 @@ impl Studio {
             .child(links)
     }
 
-    pub(super) fn settings(&mut self, th: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn settings(
+        &mut self,
+        th: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let field = self.finder.field.clone();
-        if std::mem::take(&mut self.finder.leave) && !field.read(cx).text().is_empty() {
+        // Al irse a otra pestaña, los resultados se quedan hasta que la página desaparece.
+        let here = self.turn.leaving().is_none();
+        if here && std::mem::take(&mut self.finder.leave) && !field.read(cx).text().is_empty() {
             field.update(cx, |field, cx| field.set(String::new(), cx));
         }
         let wide = if self.wide { 860. } else { 760. };
@@ -1263,7 +1281,11 @@ impl Studio {
             |this, i| this.pick_section(SECTIONS[i].0),
             cx,
         );
-        let card = match section {
+        self.finder.turn.step(&mut self.beat);
+        let (alpha, side) = self.finder.turn.place();
+        let shift = motion::snap(18. * side * theme::scale(), window);
+        let shown = self.finder.turn.leaving().copied().unwrap_or(section);
+        let card = match shown {
             Section::Shortcuts => self.shortcuts_card(th, cx),
             Section::Recording => self.recording_card(th, cx),
             Section::Mic => self.microphone_card(th, cx),
@@ -1276,7 +1298,12 @@ impl Studio {
         vec![
             header,
             column().child(tabs.bg(th.card)).into_any_element(),
-            column().child(card).into_any_element(),
+            column()
+                .relative()
+                .left(shift)
+                .opacity(alpha)
+                .child(card)
+                .into_any_element(),
         ]
     }
 }
