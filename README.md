@@ -93,6 +93,10 @@ Los resultados cambian según el equipo, la GPU y el controlador. En **Ajustes �
 
 Activa la opción en **Ajustes → Grabación** y el replay esperará apagado hasta que abras un juego. Al cerrarlo, se conserva dos minutos para que guardes lo último. Si Cut no reconoce un juego, agrégalo con **Añadir juego…**. Con la captura de una ventana se graba siempre.
 
+## Pausar si no usas el PC
+
+El replay se apaga tras 10 minutos sin teclado, mouse, sonido ni un juego abierto, y vuelve a grabar solo cuando regresas. Una grabación manual nunca se corta, y con la captura de una ventana se graba siempre. Desactívalo en **Ajustes → Grabación**.
+
 ## Biblioteca
 
 La Biblioteca se abre en su propia ventana, desde la barra lateral o desde la bandeja, y no ocupa memoria mientras está cerrada. Para recorrer un clip pasando el mouse por su miniatura, activa **Ajustes → General → Vista previa al pasar el mouse**.

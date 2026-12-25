@@ -34,7 +34,7 @@ struct Step {
     art: fn(&Theme) -> Div,
 }
 
-const STEPS: [Step; 4] = [
+const STEPS: [Step; 5] = [
     Step {
         name: "Editor",
         title: "Sonido y video a la par",
@@ -63,6 +63,22 @@ const STEPS: [Step; 4] = [
                 &[
                     ("scissors", "Recorte rápido", "Elige el tramo", false),
                     ("discord", "Copiar para Discord", "Pega con Ctrl V", true),
+                ],
+            )
+        },
+    },
+    Step {
+        name: "Rendimiento",
+        title: "Cut descansa si no estás",
+        body: "El replay se apaga tras 10 minutos sin teclado, mouse, sonido ni un juego abierto, y vuelve solo cuando regresas.",
+        action: "Ver la opción",
+        go: Go::Show("set-pause-away"),
+        art: |th| {
+            rows(
+                th,
+                &[
+                    ("moon", "Nadie usa el PC", "El replay descansa", false),
+                    ("play", "Vuelves", "Graba de nuevo solo", true),
                 ],
             )
         },

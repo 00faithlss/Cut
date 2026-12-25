@@ -43,6 +43,8 @@ enum Status {
     Recording,
     Active,
     Waiting,
+    /// Nadie usa el equipo.
+    Resting,
     Paused,
     Starting,
 }
@@ -68,6 +70,8 @@ impl Tray {
                 Status::Recording
             } else if state.paused {
                 Status::Paused
+            } else if state.waiting && state.away {
+                Status::Resting
             } else if state.waiting {
                 Status::Waiting
             } else if state.active {
@@ -85,6 +89,7 @@ impl Tray {
             (Status::Active, Some(game)) => format!("Cut · Grabando {game}"),
             (Status::Active, None) => "Cut · Captura activa".into(),
             (Status::Waiting, _) => "Cut · Esperando un juego".into(),
+            (Status::Resting, _) => "Cut · El replay descansa".into(),
             (Status::Paused, _) => "Cut · Captura en pausa".into(),
             (Status::Starting, _) => "Cut".into(),
         };
@@ -118,7 +123,7 @@ fn menu(look: Look) -> crate::replay::Result<Menu> {
         } else {
             "Guardar clip"
         },
-        !waiting,
+        !waiting && look.status != Status::Resting,
     ))?;
     if look.status != Status::Paused {
         let label = if look.status == Status::Recording {
@@ -164,7 +169,7 @@ fn icon(status: Status) -> crate::replay::Result<Icon> {
     let (inner, ring) = match status {
         Status::Recording => ([242, 70, 59], dark),
         Status::Active => (accent, dark),
-        Status::Waiting => (dark, gray),
+        Status::Waiting | Status::Resting => (dark, gray),
         Status::Paused | Status::Starting => {
             return Ok(Icon::from_rgba(pixels, info.width, info.height)?);
         }

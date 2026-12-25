@@ -682,6 +682,7 @@ impl Studio {
                 || old.active != fresh.active
                 || old.paused != fresh.paused
                 || old.waiting != fresh.waiting
+                || old.away != fresh.away
                 || old.game != fresh.game
                 || old.recording.map(|r| r.seconds) != fresh.recording.map(|r| r.seconds)
                 || old.profile.monitor != fresh.profile.monitor
@@ -707,6 +708,7 @@ impl Studio {
             || old.active != fresh.active
             || old.paused != fresh.paused
             || old.waiting != fresh.waiting
+            || old.away != fresh.away
             || old.forced != fresh.forced
             || old.recording != fresh.recording
             || old.recorded != fresh.recorded

@@ -509,6 +509,24 @@ impl Studio {
         .detach();
     }
 
+    /// El replay descansa cuando nadie usa el equipo.
+    pub(super) fn pause_away_row(&self, th: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.setting_row(
+            th,
+            "set-pause-away",
+            "Pausar si no usas el PC",
+            "El replay se apaga tras 10 minutos sin teclado, mouse, sonido ni un juego abierto, y vuelve solo cuando regresas.",
+            self.prefs.pause_away,
+            false,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.prefs.pause_away = !this.prefs.pause_away;
+            this.persist();
+            this.controller.send(C::PauseAway(this.prefs.pause_away));
+            cx.notify();
+        }))
+    }
+
     /// Interruptor con su panel de juegos, en Grabación.
     pub(super) fn game_only_rows(&self, th: &Theme, cx: &mut Context<Self>) -> Div {
         let on = self.prefs.game_only;

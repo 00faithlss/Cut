@@ -54,7 +54,7 @@ use Place::{Clips, In};
 use Section::{About, General, Mic, Recording, Records, Shortcuts, Space, Usage};
 
 /// Cada opción: su identificador, dónde está, su nombre y otras formas de buscarla.
-const OPTIONS: [(&str, Place, &str, &str); 43] = [
+const OPTIONS: [(&str, Place, &str, &str); 44] = [
     (
         "cap-save",
         In(Shortcuts),
@@ -90,6 +90,12 @@ const OPTIONS: [(&str, Place, &str, &str); 43] = [
         In(Recording),
         "Grabar solo con un juego abierto",
         "replay automatico juegos reconocidos anadir juego",
+    ),
+    (
+        "set-pause-away",
+        In(Recording),
+        "Pausar si no usas el PC",
+        "replay descansar inactivo ausente espera consumo apagar solo",
     ),
     (
         "set-cursor",

@@ -17,7 +17,7 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.pages.dev/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
 pub(super) const REPORT_PAGE: &str = "https://cutreplay.pages.dev/reportar/";
 
-const ITEMS: [(&str, &str, &str); 4] = [
+const ITEMS: [(&str, &str, &str); 5] = [
     (
         "sound",
         "Sonido y video a la par",
@@ -27,6 +27,11 @@ const ITEMS: [(&str, &str, &str); 4] = [
         "discord",
         "Copiar un tramo para Discord",
         "En Recorte rápido, elige una parte del clip y cópiala lista para pegar en Discord, sin guardar un clip nuevo en la Biblioteca.",
+    ),
+    (
+        "moon",
+        "Cut descansa si no estás",
+        "El replay se apaga tras 10 minutos sin teclado, mouse, sonido ni un juego abierto, y vuelve solo cuando regresas. Puedes desactivarlo en Ajustes › Grabación.",
     ),
     (
         "chart",

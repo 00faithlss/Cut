@@ -18,6 +18,8 @@ impl Studio {
             (format!("Grabando · {time}"), true)
         } else if self.state.paused {
             ("Captura en pausa".to_string(), false)
+        } else if waiting && self.state.away {
+            ("El replay descansa".to_string(), false)
         } else if waiting {
             ("Esperando un juego".to_string(), false)
         } else if self.state.active {

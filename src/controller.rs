@@ -7,7 +7,11 @@ use crate::{
 
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -200,6 +204,47 @@ fn profile_should_start(paused: bool) -> bool {
 /// Cuánto se conserva el replay después de cerrar el juego, para guardar lo último.
 const GAME_GRACE: Duration = Duration::from_secs(120);
 
+/// Cuánto hay que dejar quieto el equipo para que el replay descanse. Es lo que dura el
+/// replay más largo: al apagarse no se pierde nada que alguien haya visto.
+const AWAY_AFTER: Duration = Duration::from_secs(600);
+/// Desde cuándo se escucha si suena algo, con el teclado y el mouse quietos.
+const LISTEN_AFTER: Duration = Duration::from_secs(60);
+
+/// "Pausar si no usas el PC": sin teclado, mouse, sonido ni un juego abierto.
+#[derive(Default)]
+struct Presence {
+    heard: Option<Instant>,
+}
+
+impl Presence {
+    fn away(
+        &mut self,
+        now: Instant,
+        idle: Duration,
+        playing: impl FnOnce() -> bool,
+        game: impl FnOnce() -> bool,
+    ) -> bool {
+        // Mientras alguien usa el equipo no hace falta consultar nada más.
+        if idle < LISTEN_AFTER {
+            return false;
+        }
+        if playing() {
+            self.heard = Some(now);
+        }
+        idle >= AWAY_AFTER
+            && self
+                .heard
+                .is_none_or(|heard| now.saturating_duration_since(heard) >= AWAY_AFTER)
+            && !game()
+    }
+}
+
+/// Lo que consulta `watch_use`, según los Ajustes.
+struct Watching {
+    game: AtomicBool,
+    away: AtomicBool,
+}
+
 /// "Grabar solo con un juego abierto".
 #[derive(Default)]
 struct GameWatch {
@@ -289,8 +334,11 @@ pub struct State {
     pub buffer_bytes: usize,
     pub fresh_fps: Option<u32>,
     pub paused: bool,
-    /// Sin un juego abierto, el replay espera apagado.
+    /// Sin un juego abierto o sin nadie en el equipo, el replay espera apagado.
     pub waiting: bool,
+    /// Espera porque nadie usa el equipo, no por un juego.
+    #[serde(default)]
+    pub away: bool,
     /// Se graba sin juego porque se pidió así.
     pub forced: bool,
     pub recording: Option<Recorded>,
@@ -346,8 +394,12 @@ pub enum Command {
     GameOnly(bool),
     /// Cambió "Mostrar teclado y mouse".
     Keys(crate::keys::Mode),
+    /// Cambió "Pausar si no usas el PC".
+    PauseAway(bool),
     /// El juego abierto ahora, si hay alguno.
     Game(Option<String>),
+    /// Se dejó de usar el equipo o alguien volvió.
+    Away(bool),
     /// Grabar aunque no haya un juego, o volver a esperarlo.
     Force(bool),
     /// Saca un pantallazo de lo que se captura.
@@ -464,6 +516,7 @@ impl Controller {
             fresh_fps: None,
             paused: false,
             waiting: false,
+            away: false,
             forced: false,
             recording: None,
             recorded: String::new(),
@@ -541,15 +594,19 @@ impl Controller {
                 s.notice.clear();
             }
         });
-        let watching = Arc::new(std::sync::atomic::AtomicBool::new(prefs.game_only));
-        self.watch_games(watching.clone());
+        let watching = Arc::new(Watching {
+            game: AtomicBool::new(prefs.game_only),
+            away: AtomicBool::new(prefs.pause_away),
+        });
+        self.watch_use(watching.clone());
+        let mut away = false;
         let keys = Arc::new(Mutex::new(crate::hotkey::Keys {
             save: self.read(|s| s.hotkey),
             short: prefs.short_key.filter(|key| key.valid()),
             record: prefs.record_key.filter(|key| key.valid()),
             shot: prefs.shot_key.filter(|key| key.valid()),
         }));
-        let editing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let editing = Arc::new(AtomicBool::new(false));
         let key_tx = self.tx.clone();
         let registered = std::env::var_os("CUT_NATIVE_VALIDATION").is_none()
             && crate::hotkey::listen(keys.clone(), editing.clone(), move |action| {
@@ -855,7 +912,7 @@ impl Controller {
                         watch.forced = false;
                         watch.seen = None;
                         watch.open = enabled && crate::clip_folder::open_game().is_some();
-                        watching.store(enabled, std::sync::atomic::Ordering::Relaxed);
+                        watching.game.store(enabled, Ordering::Relaxed);
                         self.change(|s| {
                             s.forced = false;
                             s.game = None;
@@ -871,7 +928,15 @@ impl Controller {
                             });
                         }
                     }
+                    Command::PauseAway(enabled) => {
+                        crate::log_info!(target: "ajustes", "Pausar si no se usa el PC: {}.", yes(enabled));
+                        watching.away.store(enabled, Ordering::Relaxed);
+                    }
+                    Command::Away(now) => away = now,
                     Command::Force(forced) => {
+                        // Sin esperar un juego no hay nada que forzar: basta con tocar el
+                        // equipo para que el replay se encienda.
+                        let forced = forced && watch.enabled;
                         crate::log_info!(
                             "{}",
                             if forced {
@@ -1124,7 +1189,9 @@ impl Controller {
                         match replay
                             .as_ref()
                             .ok_or_else(|| {
-                                if self.read(|s| s.waiting) {
+                                if self.read(|s| s.away) {
+                                    "El replay descansaba porque nadie usaba el PC. Ya se está encendiendo.".into()
+                                } else if self.read(|s| s.waiting) {
                                     "Esperando un juego: todavía no hay nada grabado.".into()
                                 } else {
                                     "Activa la captura para llenar el replay.".into()
@@ -1522,14 +1589,26 @@ impl Controller {
                 monitor = None;
             }
             // Una grabación manual mantiene encendida la captura aunque no haya juego.
-            let waiting = watch.waiting(Instant::now())
+            let without_game = watch.waiting(Instant::now());
+            let waiting = (without_game || away)
                 && recording.is_none()
                 && !record_when_ready
                 && self.read(|s| s.profile.monitor);
+            let resting = waiting && !without_game;
+            if !exiting && resting != self.read(|s| s.away) {
+                self.change(|s| s.away = resting);
+            }
             if !exiting && waiting != self.read(|s| s.waiting) {
                 self.change(|s| s.waiting = waiting);
                 if waiting {
-                    crate::log_info!("Sin un juego abierto: el replay queda en espera.");
+                    crate::log_info!(
+                        "{}: el replay queda en espera.",
+                        if resting {
+                            "Nadie usa el equipo"
+                        } else {
+                            "Sin un juego abierto"
+                        }
+                    );
                     pending = None;
                     self.notice("");
                     if let Some(previous) = replay.take() {
@@ -1711,8 +1790,9 @@ impl Controller {
             .filter_map(|(name, key)| Some(format!("{name} {}", key?.label())))
             .collect();
         crate::log_info!(target: "atajos", "Atajos: {}.", shortcuts.join(", "));
-        crate::log_info!(target: "ajustes", "Opciones: solo con un juego abierto {}, teclado y mouse {}, límite de espacio {}, inicio con Windows {}, medir el consumo {}.",
+        crate::log_info!(target: "ajustes", "Opciones: solo con un juego abierto {}, pausar si no se usa el PC {}, teclado y mouse {}, límite de espacio {}, inicio con Windows {}, medir el consumo {}.",
             yes(prefs.game_only),
+            yes(prefs.pause_away),
             keys_label(prefs.keys_mode()),
             if prefs.limit {
                 format!("{} GB", prefs.limit_gb)
@@ -1728,19 +1808,39 @@ impl Controller {
             });
         crate::log_info!(target: "clips", "Carpeta de clips: {}{free}.", state.directory.display());
     }
-    /// Busca un juego abierto cada dos segundos, solo mientras la opción está activa.
-    fn watch_games(&self, enabled: Arc<std::sync::atomic::AtomicBool>) {
+    /// Cada dos segundos busca un juego abierto y mira si se usa el equipo, según lo que
+    /// esté activado.
+    fn watch_use(&self, watching: Arc<Watching>) {
         let tx = self.tx.clone();
         thread::spawn(move || {
+            let _com = crate::com::Mta::enter();
+            let mut presence = Presence::default();
+            let mut away = false;
             loop {
-                if enabled.load(std::sync::atomic::Ordering::Relaxed)
+                if watching.game.load(Ordering::Relaxed)
                     && tx
                         .send(Command::Game(crate::clip_folder::open_game()))
                         .is_err()
                 {
                     return;
                 }
-                thread::sleep(Duration::from_secs(2));
+                let now = watching.away.load(Ordering::Relaxed)
+                    && presence.away(Instant::now(), idle_time(), audio::playing, || {
+                        crate::clip_folder::open_game().is_some()
+                    });
+                if now != away {
+                    away = now;
+                    if tx.send(Command::Away(away)).is_err() {
+                        return;
+                    }
+                }
+                // Al volver alguien, el replay se enciende enseguida.
+                for _ in 0..8 {
+                    thread::sleep(Duration::from_millis(250));
+                    if away && idle_time() < Duration::from_secs(2) {
+                        break;
+                    }
+                }
             }
         });
     }
@@ -2221,6 +2321,35 @@ mod tests {
         for taken in [Some(f9), f10, f8, Some(a)] {
             assert!(!with_shot(taken));
         }
+    }
+
+    #[test]
+    fn el_replay_descansa_cuando_nadie_usa_el_equipo() {
+        let start = Instant::now();
+        let after = |seconds: u64| {
+            (
+                start + Duration::from_secs(seconds),
+                Duration::from_secs(seconds),
+            )
+        };
+        let mut presence = Presence::default();
+        let mut check = |seconds, playing, game| {
+            let (now, idle) = after(seconds);
+            presence.away(now, idle, || playing, || game)
+        };
+        assert!(!check(30, false, false));
+        assert!(!check(599, false, false));
+        assert!(check(600, false, false));
+        // Un juego con mando no mueve el mouse ni el teclado.
+        assert!(!check(610, false, true));
+        // Una película tampoco: cuenta desde lo último que sonó.
+        assert!(!check(700, true, false));
+        assert!(!check(1_299, false, false));
+        assert!(check(1_300, false, false));
+
+        // Con el equipo en uso no se consulta el sonido ni los juegos.
+        let unused = || -> bool { panic!("consulta de más") };
+        assert!(!Presence::default().away(start, Duration::ZERO, unused, unused));
     }
 
     #[test]

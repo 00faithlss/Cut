@@ -268,6 +268,20 @@ fn render_sessions(enumerator: &DeviceEnumerator, mut visit: impl FnMut(AudioSes
     }
 }
 
+/// Si alguna aplicación está sonando en este instante.
+pub fn playing() -> bool {
+    let mut playing = false;
+    if let Ok(enumerator) = DeviceEnumerator::new() {
+        render_sessions(&enumerator, |control| {
+            playing |= control
+                .get_audiometerinformation()
+                .and_then(|meter| meter.get_peak_value())
+                .is_ok_and(|peak| peak >= AUDIBLE);
+        });
+    }
+    playing
+}
+
 fn active_applications(enumerator: &DeviceEnumerator, settings: &Settings) -> CapturePlan {
     let mut pids = HashSet::new();
     render_sessions(enumerator, |control| {
@@ -530,6 +544,9 @@ impl AudibleTracks {
     }
 }
 
+/// Pico desde el que se considera que una aplicación suena.
+const AUDIBLE: f32 = 0.001;
+
 struct RenderMeter {
     source: Source,
     control: AudioSessionControl,
@@ -590,7 +607,7 @@ pub fn monitor_mixer(
                 let audible = session
                     .meter
                     .get_peak_value()
-                    .is_ok_and(|peak| peak >= 0.001);
+                    .is_ok_and(|peak| peak >= AUDIBLE);
                 (&session.source, audible)
             });
         let audible = if mode == AudioMode::System {

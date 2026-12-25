@@ -942,6 +942,7 @@ impl Studio {
                     cx.notify();
                 })),
             )
+            .child(self.pause_away_row(th, cx))
             // Al final, porque la lista de juegos crece.
             .child(self.game_only_rows(th, cx))
     }

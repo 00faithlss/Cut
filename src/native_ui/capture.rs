@@ -481,8 +481,22 @@ impl Studio {
             })
     }
 
-    /// Pie de la tarjeta del replay mientras no hay un juego abierto.
+    /// Pie de la tarjeta del replay mientras no hay un juego abierto o nadie usa el equipo.
     fn waiting_footer(&self, th: &Theme, cx: &mut Context<Self>) -> Div {
+        let away = self.state.away;
+        let (status, title, hint) = if away {
+            (
+                "Nadie usa el PC",
+                "El replay descansa",
+                "Mueve el mouse o pulsa una tecla y vuelve a grabar solo.",
+            )
+        } else {
+            (
+                "Esperando un juego",
+                "No se graba nada todavía",
+                "Abre un juego y el replay empieza solo.",
+            )
+        };
         div()
             .flex()
             .flex_wrap()
@@ -516,36 +530,38 @@ impl Studio {
                                     .border_2()
                                     .border_color(th.muted),
                             )
-                            .child("Esperando un juego"),
+                            .child(status),
                     )
                     .child(
                         div()
                             .text_size(px(26.))
                             .line_height(relative(1.15))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("No se graba nada todavía"),
+                            .child(title),
                     )
                     .child(
                         div()
                             .text_size(px(13.))
                             .line_height(relative(1.6))
                             .text_color(th.secondary)
-                            .child("Abre un juego y el replay empieza solo."),
+                            .child(hint),
                     ),
             )
-            .child(
-                ghost(th, "force-capture")
-                    .gap(px(10.))
-                    .h(px(46.))
-                    .px(px(16.))
-                    .rounded(px(14.))
-                    .text_size(px(13.))
-                    .child(icon("play", 15., th.secondary))
-                    .child("Grabar igual ahora")
-                    .on_click(cx.listener(|this, _, _, _| {
-                        this.controller.send(C::Force(true));
-                    })),
-            )
+            .when(!away, |d| {
+                d.child(
+                    ghost(th, "force-capture")
+                        .gap(px(10.))
+                        .h(px(46.))
+                        .px(px(16.))
+                        .rounded(px(14.))
+                        .text_size(px(13.))
+                        .child(icon("play", 15., th.secondary))
+                        .child("Grabar igual ahora")
+                        .on_click(cx.listener(|this, _, _, _| {
+                            this.controller.send(C::Force(true));
+                        })),
+                )
+            })
     }
 
     fn replay_card(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
