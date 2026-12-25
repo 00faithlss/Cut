@@ -7,6 +7,7 @@
 - **Cut descansa si no estás.** El replay se apaga tras 10 minutos sin teclado, mouse, sonido ni un juego abierto, y vuelve solo cuando regresas. Puedes desactivarlo en Ajustes › Grabación.
 - **Cuánto consume Cut.** En Ajustes › Telemetría, mira el promedio y el pico de procesador, gráfica y memoria, y con qué juego o programa Cut consume más. Las mediciones se quedan en tu PC.
 - **Registros a la vista.** En Ajustes › Registros, revisa qué hizo Cut cada día, filtra los avisos y errores, y busca o copia lo que necesites. Ahora anotan más detalles y se entienden mejor.
+- **Teclado en pantalla más ligero.** Con «En todas partes», mostrar las teclas en el video le quita menos tiempo a la captura mientras juegas.
 
 ## 1.0.0
 

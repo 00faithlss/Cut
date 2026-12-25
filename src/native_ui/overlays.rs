@@ -17,7 +17,7 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.pages.dev/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
 pub(super) const REPORT_PAGE: &str = "https://cutreplay.pages.dev/reportar/";
 
-const ITEMS: [(&str, &str, &str); 5] = [
+const ITEMS: [(&str, &str, &str); 6] = [
     (
         "sound",
         "Sonido y video a la par",
@@ -42,6 +42,11 @@ const ITEMS: [(&str, &str, &str); 5] = [
         "list",
         "Registros a la vista",
         "En Ajustes › Registros, revisa qué hizo Cut cada día, filtra los avisos y errores, y busca o copia lo que necesites. Ahora anotan más detalles y se entienden mejor.",
+    ),
+    (
+        "keyboard",
+        "Teclado en pantalla más ligero",
+        "Con «En todas partes», mostrar las teclas en el video le quita menos tiempo a la captura mientras juegas.",
     ),
 ];
 

@@ -28,6 +28,7 @@ use super::items::{Font, SIZES, Text};
 use crate::{native_ui::fonts::EMBEDDED_FONTS, replay::Result};
 
 /// Un texto ya dibujado: BGRA con el color multiplicado por la opacidad.
+#[derive(Clone)]
 pub struct Picture {
     pub width: u32,
     pub height: u32,

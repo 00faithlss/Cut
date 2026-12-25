@@ -16,7 +16,7 @@ use windows::{
 use super::{
     items::Text,
     model::{Bars, Fit, Framing, Tone},
-    overlay::{Board, Overlay},
+    overlay::{Board, Layers, Overlay},
     text::{Look, Writer},
     video::{describe, texture},
 };
@@ -120,7 +120,8 @@ struct Target {
     size: (u32, u32),
     texture: ID3D11Texture2D,
     view: ID3D11RenderTargetView,
-    staging: ID3D11Texture2D,
+    /// Para leer la imagen desde la CPU. La captura no la lee y no la necesita.
+    staging: Option<ID3D11Texture2D>,
 }
 
 pub struct Compositor {
@@ -144,6 +145,7 @@ struct Labels {
     pixel: ID3D11PixelShader,
     blend: ID3D11BlendState,
     known: Vec<(Drawing, Label)>,
+    keyboard: Option<Layers>,
 }
 
 /// Lo que se dibuja encima de la imagen.
@@ -198,6 +200,7 @@ impl Labels {
             pixel: pixel.ok_or("Falta el shader de los textos.")?,
             blend: blend.ok_or("Falta la mezcla de los textos.")?,
             known: Vec::new(),
+            keyboard: None,
         })
     }
 
@@ -212,7 +215,7 @@ impl Labels {
         }
         let picture = match &look {
             Drawing::Text(look) => self.writer.paint(look)?,
-            Drawing::Keys(board) => self.writer.board(board)?,
+            Drawing::Keys(board) => self.writer.assemble(board, &mut self.keyboard)?,
         };
         let mut desc = describe(picture.width, picture.height, DXGI_FORMAT_B8G8R8A8_UNORM);
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE.0 as u32;
@@ -298,10 +301,6 @@ impl Compositor {
         let mut desc = describe(size.0, size.1, DXGI_FORMAT_B8G8R8A8_UNORM);
         desc.BindFlags = (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32;
         let color = texture(&self.device, &desc)?;
-        desc.BindFlags = 0;
-        desc.Usage = D3D11_USAGE_STAGING;
-        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-        let staging = texture(&self.device, &desc)?;
         let mut view = None;
         unsafe {
             self.device
@@ -311,7 +310,7 @@ impl Compositor {
             size,
             texture: color,
             view: view.ok_or("No se pudo preparar la imagen.")?,
-            staging,
+            staging: None,
         })
     }
 
@@ -597,17 +596,24 @@ impl Compositor {
         }
     }
     /// The last drawn image as tightly packed BGRA rows.
-    pub fn pixels(&self) -> Result<(u32, u32, Vec<u8>)> {
-        let target = self.target.as_ref().ok_or("Todavía no hay imagen.")?;
+    pub fn pixels(&mut self) -> Result<(u32, u32, Vec<u8>)> {
+        let target = self.target.as_mut().ok_or("Todavía no hay imagen.")?;
         let (w, h) = target.size;
+        if target.staging.is_none() {
+            let mut desc = describe(w, h, DXGI_FORMAT_B8G8R8A8_UNORM);
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            target.staging = Some(texture(&self.device, &desc)?);
+        }
+        let staging = target.staging.as_ref().ok_or("Todavía no hay imagen.")?;
         let row = w as usize * 4;
         // Sin rellenar con ceros: cada byte se sobrescribe enseguida.
         let mut out = Vec::with_capacity(row * h as usize);
         unsafe {
-            self.context.CopyResource(&target.staging, &target.texture);
+            self.context.CopyResource(staging, &target.texture);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.context
-                .Map(&target.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
             let base = mapped.pData.cast::<u8>();
             if mapped.RowPitch as usize == row {
                 // Filas contiguas: una sola copia.
@@ -618,7 +624,7 @@ impl Compositor {
                     out.extend_from_slice(std::slice::from_raw_parts(from, row));
                 }
             }
-            self.context.Unmap(&target.staging, 0);
+            self.context.Unmap(staging, 0);
         }
         Ok((w, h, out))
     }

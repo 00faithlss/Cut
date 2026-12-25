@@ -70,7 +70,7 @@ const STEPS: [Step; 5] = [
     Step {
         name: "Rendimiento",
         title: "Cut descansa si no estás",
-        body: "El replay se apaga tras 10 minutos sin teclado, mouse, sonido ni un juego abierto, y vuelve solo cuando regresas.",
+        body: "El replay se apaga tras 10 minutos sin teclado, mouse, sonido ni un juego abierto, y vuelve solo cuando regresas. Además, mostrar las teclas en todas partes le quita menos tiempo a la captura mientras juegas.",
         action: "Ver la opción",
         go: Go::Show("set-pause-away"),
         art: |th| {
