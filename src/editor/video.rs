@@ -55,7 +55,11 @@ pub fn device() -> Result<ID3D11Device> {
             _ => {}
         }
     }
-    Err(format!("No se pudo iniciar Direct3D 11: {last:?}").into())
+    Err(trf!(
+        "No se pudo iniciar Direct3D 11: {last:?}",
+        "Couldn't start Direct3D 11: {last:?}"
+    )
+    .into())
 }
 
 pub fn texture(
@@ -144,7 +148,10 @@ impl Reader {
             let mut manager = None;
             let mut token = 0;
             MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
-            let manager = manager.ok_or("Media Foundation no devolvió un administrador D3D11.")?;
+            let manager = manager.ok_or(tr!(
+                "Media Foundation no devolvió un administrador D3D11.",
+                "Media Foundation didn't return a D3D11 manager."
+            ))?;
             manager.ResetDevice(device, token)?;
             options.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &manager)?;
             options.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
@@ -158,8 +165,10 @@ impl Reader {
             wanted.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
             reader.SetCurrentMediaType(VIDEO, None, &wanted)?;
             let actual = reader.GetCurrentMediaType(VIDEO)?;
-            let coded = clip::pair(&actual, &MF_MT_FRAME_SIZE)
-                .ok_or("No se pudo leer el tamaño del video.")?;
+            let coded = clip::pair(&actual, &MF_MT_FRAME_SIZE).ok_or(tr!(
+                "No se pudo leer el tamaño del video.",
+                "Couldn't read the video size."
+            ))?;
             let size = clip::visible_size(&actual)
                 .filter(|s| s.0 <= coded.0 && s.1 <= coded.1)
                 .unwrap_or(coded);
@@ -297,7 +306,11 @@ impl Reader {
                 );
                 Ok(())
             } else {
-                Err("El decodificador devolvió un fotograma incompleto.".into())
+                Err(tr!(
+                    "El decodificador devolvió un fotograma incompleto.",
+                    "The decoder returned an incomplete frame."
+                )
+                .into())
             };
             let _ = buffer.Unlock();
             result

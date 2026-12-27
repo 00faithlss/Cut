@@ -485,7 +485,10 @@ impl Viewer {
             }
             Event::Shown(_, Err(error)) => {
                 self.playing = false;
-                self.error = Some(format!("No se pudo reproducir el video. {error}"));
+                self.error = Some(trf!(
+                    "No se pudo reproducir el video. {error}",
+                    "Couldn't play the video. {error}"
+                ));
             }
             Event::Thumb(shot, image) => {
                 let i = ((shot.time / self.dur()) * STRIP as f64 - 0.5).round();
@@ -505,7 +508,12 @@ impl Viewer {
                         self.sound.play(None);
                         cx.emit(ViewerEvent::Saved(done.path, self.muted.contains(&true)));
                     }
-                    Err(error) => self.error = Some(format!("No se pudo guardar. {error}")),
+                    Err(error) => {
+                        self.error = Some(trf!(
+                            "No se pudo guardar. {error}",
+                            "Couldn't save. {error}"
+                        ))
+                    }
                 }
             }
             Event::Directory(directory) => {
@@ -717,11 +725,16 @@ impl Viewer {
         self.error = None;
         self.playing = false;
         std::thread::spawn(move || {
-            let event = match crate::export_folder::choose(owner, &current, "Guardar recorte en") {
+            let event = match crate::export_folder::choose(
+                owner,
+                &current,
+                tr!("Guardar recorte en", "Save trim to"),
+            ) {
                 Ok(Some(path)) => Some(Event::Directory(path)),
                 Ok(None) => None,
-                Err(error) => Some(Event::Error(format!(
-                    "No se pudo abrir el selector de carpetas. {error}"
+                Err(error) => Some(Event::Error(trf!(
+                    "No se pudo abrir el selector de carpetas. {error}",
+                    "Couldn't open the folder picker. {error}"
                 ))),
             };
             picking.store(false, Ordering::Release);
@@ -754,8 +767,9 @@ impl Viewer {
             return;
         }
         if discord::too_long(&self.source, self.b - self.a) {
-            self.error = Some(format!(
+            self.error = Some(trf!(
                 "Para que quepa en 20 MB, el tramo puede durar hasta {}.",
+                "To fit in 20 MB, the selection can be up to {} long.",
                 library::clock(discord::MAX_SECONDS)
             ));
             cx.notify();
@@ -961,25 +975,36 @@ impl Viewer {
                 let (ic, name, sub) = if mix || track.is_mix {
                     (
                         "wave",
-                        "Mezcla".to_string(),
-                        "Juego, Discord y micrófono juntos",
+                        tr!("Mezcla", "Mix").to_string(),
+                        tr!(
+                            "Juego, Discord y micrófono juntos",
+                            "Game, Discord, and microphone together"
+                        ),
                     )
                 } else {
                     match track.kind {
                         TrackKind::Game => {
                             let name = track_name(track, &self.entry.game);
                             let (icon, sub) = if crate::clip_folder::is_launcher(&name) {
-                                ("sound", "Audio del launcher")
+                                ("sound", tr!("Audio del launcher", "Launcher audio"))
                             } else if crate::clip_folder::is_desktop_app(&name) {
-                                ("sound", "Audio de la aplicación")
+                                ("sound", tr!("Audio de la aplicación", "App audio"))
                             } else {
-                                ("game", "Audio del juego")
+                                ("game", tr!("Audio del juego", "Game audio"))
                             };
                             (icon, name, sub)
                         }
-                        TrackKind::Discord => ("discord", "Discord".into(), "Chat de voz"),
-                        TrackKind::Spotify => ("spotify", "Spotify".into(), "Música"),
-                        TrackKind::Mic => ("mic", "Micrófono".into(), "Tu voz"),
+                        TrackKind::Discord => (
+                            "discord",
+                            "Discord".into(),
+                            tr!("Chat de voz", "Voice chat"),
+                        ),
+                        TrackKind::Spotify => ("spotify", "Spotify".into(), tr!("Música", "Music")),
+                        TrackKind::Mic => (
+                            "mic",
+                            tr!("Micrófono", "Microphone").into(),
+                            tr!("Tu voz", "Your voice"),
+                        ),
                     }
                 };
                 let label = div()
@@ -1094,11 +1119,16 @@ impl Viewer {
         let live = self.muted.iter().filter(|m| !**m).count();
         let mix = tracks.len() == 1 && tracks[0].is_mix;
         let tracks_label = if tracks.is_empty() {
-            "Sin audio".to_string()
+            tr!("Sin audio", "No audio").to_string()
         } else if mix {
-            if live > 0 { "Mezcla" } else { "Silenciado" }.to_string()
+            if live > 0 {
+                tr!("Mezcla", "Mix")
+            } else {
+                tr!("Silenciado", "Muted")
+            }
+            .to_string()
         } else {
-            format!("{live} de {} pistas", tracks.len())
+            trf!("{live} de {} pistas", "{live} of {} tracks", tracks.len())
         };
         let tracks_open = self.tracks_open && !self.trimming;
         let mut tracks_button = div().relative().flex_none().child(
@@ -1140,7 +1170,7 @@ impl Viewer {
                         .border_color(th.ghost_border)
                         .shadow_lg()
                         .child(
-                            widgets::mono_text("PISTAS DE AUDIO", 11., th.muted)
+                            widgets::mono_text(tr!("PISTAS DE AUDIO", "AUDIO TRACKS"), 11., th.muted)
                                 .font_weight(FontWeight::MEDIUM)
                                 .px(px(4.))
                                 .pb(px(8.)),
@@ -1157,7 +1187,7 @@ impl Viewer {
                                     .text_size(px(12.))
                                     .line_height(relative(1.5))
                                     .text_color(th.muted)
-                                    .child("Este clip se grabó en una sola pista. Para silenciar el juego, Discord o el micrófono por separado, graba con Varias pistas en Clips."),
+                                    .child(tr!("Este clip se grabó en una sola pista. Para silenciar el juego, Discord o el micrófono por separado, graba con Varias pistas en Clips.", "This clip was recorded on a single track. To mute the game, Discord, or your microphone separately, record with Multiple tracks in Clips.")),
                             )
                         })
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -1237,7 +1267,7 @@ impl Viewer {
                             th.secondary
                         },
                     ))
-                    .child("Recorte rápido")
+                    .child(tr!("Recorte rápido", "Quick trim"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_trim(cx))),
             )
             .child(
@@ -1382,20 +1412,29 @@ impl Viewer {
                 TrackKind::Game => track_name(t, &self.entry.game),
                 TrackKind::Discord => "Discord".into(),
                 TrackKind::Spotify => "Spotify".into(),
-                TrackKind::Mic => "Micrófono".into(),
+                TrackKind::Mic => tr!("Micrófono", "Microphone").into(),
             })
             .collect();
         let all_muted = !self.muted.is_empty() && names.len() == self.muted.len();
         let hint = if let Some(error) = &self.error {
             error.clone()
         } else if names.is_empty() {
-            "Se guarda como un clip nuevo junto al original.".to_string()
+            tr!(
+                "Se guarda como un clip nuevo junto al original.",
+                "Saves as a new clip next to the original."
+            )
+            .to_string()
         } else if all_muted {
-            "Se guarda como un clip nuevo junto al original, sin audio.".to_string()
+            tr!(
+                "Se guarda como un clip nuevo junto al original, sin audio.",
+                "Saves as a new clip next to the original, without audio."
+            )
+            .to_string()
         } else {
-            format!(
+            trf!(
                 "Se guarda como un clip nuevo junto al original, sin {}.",
-                names.join(" ni ")
+                "Saves as a new clip next to the original, without {}.",
+                names.join(tr!(" ni ", " or "))
             )
         };
         let tracks = self.track_rows(th, true, cx);
@@ -1429,7 +1468,7 @@ impl Viewer {
                                     .justify_between()
                                     .gap(px(12.))
                                     .child(
-                                        widgets::mono_text("RECORTE RÁPIDO", 11., th.muted)
+                                        widgets::mono_text(tr!("RECORTE RÁPIDO", "QUICK TRIM"), 11., th.muted)
                                             .font_weight(FontWeight::MEDIUM),
                                     )
                                     .child(
@@ -1439,7 +1478,7 @@ impl Viewer {
                                             .font_family(theme::mono())
                                             .text_size(px(12.))
                                             .text_color(th.secondary)
-                                            .child("Duración")
+                                            .child(tr!("Duración", "Length"))
                                             .child(
                                                 div()
                                                     .text_color(th.accent_text)
@@ -1458,7 +1497,7 @@ impl Viewer {
                                     .child(
                                         mark(
                                             "viewer-in",
-                                            "Inicio",
+                                            tr!("Inicio", "Start"),
                                             library::clock_tenths(self.a),
                                             "I",
                                         )
@@ -1467,7 +1506,7 @@ impl Viewer {
                                     .child(
                                         mark(
                                             "viewer-out",
-                                            "Fin",
+                                            tr!("Fin", "End"),
                                             library::clock_tenths(self.b),
                                             "O",
                                         )
@@ -1477,7 +1516,7 @@ impl Viewer {
                                         div()
                                             .text_size(px(12.))
                                             .text_color(th.muted)
-                                            .child("I y O marcan en el cabezal"),
+                                            .child(tr!("I y O marcan en el cabezal", "I and O mark at the playhead")),
                                     ),
                             ),
                     )
@@ -1489,7 +1528,7 @@ impl Viewer {
                             .flex_col()
                             .gap(px(4.))
                             .child(
-                                widgets::mono_text("PISTAS DE AUDIO", 11., th.muted)
+                                widgets::mono_text(tr!("PISTAS DE AUDIO", "AUDIO TRACKS"), 11., th.muted)
                                     .font_weight(FontWeight::MEDIUM)
                                     .pb(px(6.)),
                             )
@@ -1498,7 +1537,7 @@ impl Viewer {
                                     div()
                                         .text_size(px(12.))
                                         .text_color(th.muted)
-                                        .child("Este clip no tiene audio."),
+                                        .child(tr!("Este clip no tiene audio.", "This clip has no audio.")),
                                 )
                             })
                             .children(tracks)
@@ -1510,7 +1549,7 @@ impl Viewer {
                                         .line_height(relative(1.5))
                                         .text_color(th.muted)
                                         .child(
-                                            "Grabado en una sola pista: se silencia todo o nada.",
+                                            tr!("Grabado en una sola pista: se silencia todo o nada.", "Recorded on a single track: mute everything or nothing."),
                                         ),
                                 )
                             }),
@@ -1543,7 +1582,7 @@ impl Viewer {
                             .px(px(16.))
                             .rounded(px(13.))
                             .text_size(px(13.))
-                            .child("Cancelar")
+                            .child(tr!("Cancelar", "Cancel"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(cancel) = this.cancel.take() {
                                     cancel.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1562,7 +1601,7 @@ impl Viewer {
                             .text_size(px(13.))
                             .when(saving.is_some(), |d| d.opacity(0.5))
                             .child(icon("folder", 16., th.secondary))
-                            .child("Guardar en…")
+                            .child(tr!("Guardar en…", "Save to…"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.save_elsewhere(window);
                                 cx.notify();
@@ -1577,7 +1616,7 @@ impl Viewer {
                             .text_size(px(13.))
                             .when(saving.is_some(), |d| d.opacity(0.5))
                             .child(icon("discord", 16., th.secondary))
-                            .child("Copiar para Discord")
+                            .child(tr!("Copiar para Discord", "Copy for Discord"))
                             .on_click(cx.listener(|this, _, _, cx| this.copy_for_discord(cx))),
                     )
                     .child(
@@ -1590,8 +1629,8 @@ impl Viewer {
                             .when(saving.is_some(), |d| d.opacity(0.7))
                             .child(icon("save", 16., th.on_accent))
                             .child(match saving {
-                                Some(p) => format!("Guardando… {} %", (p * 100.).round() as u32),
-                                None => "Guardar recorte".to_string(),
+                                Some(p) => trf!("Guardando… {} %", "Saving… {}%", (p * 100.).round() as u32),
+                                None => tr!("Guardar recorte", "Save trim").to_string(),
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.save();
@@ -1739,7 +1778,7 @@ impl Render for Viewer {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(hex(0xF2F2EF))
                         .child(icon("mute", 13., hex(0xF2F2EF)))
-                        .child("Sin audio"),
+                        .child(tr!("Sin audio", "No audio")),
                 )
             })
             .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx)));
@@ -1783,9 +1822,9 @@ impl Render for Viewer {
             r.fps,
             library::size(entry.bytes),
             match self.source.tracks.len() {
-                0 => "sin audio".to_string(),
-                1 => "audio en una pista".to_string(),
-                n => format!("audio en {n} pistas"),
+                0 => tr!("sin audio", "no audio").to_string(),
+                1 => tr!("audio en una pista", "audio on one track").to_string(),
+                n => trf!("audio en {n} pistas", "audio on {n} tracks"),
             }
         );
         let header = div()
@@ -1830,7 +1869,7 @@ impl Render for Viewer {
                     .gap(px(10.))
                     .rounded(px(12.))
                     .child(icon("scissors", 15., th.secondary))
-                    .child("Abrir en el editor")
+                    .child(tr!("Abrir en el editor", "Open in editor"))
                     .child(keycap(&th, "E"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sound.play(None);
@@ -1926,7 +1965,7 @@ impl Render for Viewer {
 /// Nombre de una pista de juego: el del programa grabado, o el juego del clip.
 fn track_name(track: &crate::editor::clip::AudioTrack, game: &str) -> String {
     let name = track.name.trim();
-    if name.is_empty() || name.eq_ignore_ascii_case("juego") {
+    if name.is_empty() || name.eq_ignore_ascii_case("juego") || name.eq_ignore_ascii_case("game") {
         game.to_string()
     } else {
         name.to_string()

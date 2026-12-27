@@ -91,7 +91,10 @@ impl Pending {
                 None,
                 Some(&mut texture),
             )?;
-            let texture = texture.ok_or("No se pudo preparar la imagen.")?;
+            let texture = texture.ok_or(tr!(
+                "No se pudo preparar la imagen.",
+                "Couldn't prepare the image."
+            ))?;
             context.CopySubresourceRegion(
                 &texture,
                 0,
@@ -166,7 +169,10 @@ impl Pending {
             _ => None,
         };
         unsafe { self.context.Unmap(&self.texture, 0) };
-        let rgb = rgb.ok_or("La pantalla usa un formato de color que Cut no reconoce.")?;
+        let rgb = rgb.ok_or(tr!(
+            "La pantalla usa un formato de color que Cut no reconoce.",
+            "The display uses a color format Cut doesn't recognize."
+        ))?;
         Ok(Image { width, height, rgb }.turned(self.turns))
     }
 }
@@ -321,19 +327,19 @@ fn capture_once(target: CaptureTarget) -> Result<Pending> {
         })?;
         if !received {
             if Instant::now() >= until {
-                return Err("No llegó ninguna imagen. Si capturas una ventana, comprueba que no esté minimizada.".into());
+                return Err(tr!("No llegó ninguna imagen. Si capturas una ventana, comprueba que no esté minimizada.", "No image arrived. If you're capturing a window, make sure it isn't minimized.").into());
             }
             std::thread::sleep(Duration::from_millis(2));
         }
     }
-    image.ok_or_else(|| "No llegó ninguna imagen.".into())
+    image.ok_or_else(|| tr!("No llegó ninguna imagen.", "No image arrived.").into())
 }
 
 pub fn monitor(index: usize) -> Result<HMONITOR> {
-    let monitor = Monitor::enumerate()?
-        .get(index)
-        .copied()
-        .ok_or("La pantalla ya no está conectada.")?;
+    let monitor = Monitor::enumerate()?.get(index).copied().ok_or(tr!(
+        "La pantalla ya no está conectada.",
+        "The display is no longer connected."
+    ))?;
     Ok(HMONITOR(monitor.as_raw_hmonitor()))
 }
 

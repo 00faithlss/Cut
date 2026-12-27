@@ -102,7 +102,11 @@ impl Remote {
             let output = GetStdHandle(STD_OUTPUT_HANDLE)?;
             if input.is_invalid() || output.is_invalid() || input.0.is_null() || output.0.is_null()
             {
-                return Err("La ventana de Cut se abre desde Cut.".into());
+                return Err(tr!(
+                    "La ventana de Cut se abre desde Cut.",
+                    "Cut's window opens from Cut."
+                )
+                .into());
             }
             for handle in [input, output] {
                 let _ = SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0));
@@ -119,7 +123,11 @@ impl Remote {
         let state = loop {
             line.clear();
             if input.read_line(&mut line)? == 0 {
-                return Err("Cut se cerró antes de abrir la ventana.".into());
+                return Err(tr!(
+                    "Cut se cerró antes de abrir la ventana.",
+                    "Cut closed before opening the window."
+                )
+                .into());
             }
             if let ToWindow::State(state) = serde_json::from_str(&line)? {
                 break *state;

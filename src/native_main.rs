@@ -2,6 +2,11 @@
 // Never open a console behind the window, in debug builds either.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+// Primero, porque los demás módulos usan `tr!` y `trf!`.
+#[cfg(windows)]
+#[macro_use]
+mod lang;
+
 #[cfg(windows)]
 mod aac;
 #[cfg(windows)]
@@ -84,6 +89,7 @@ mod wave;
 
 #[cfg(windows)]
 fn main() {
+    lang::init();
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
     if command.as_deref() == Some(std::ffi::OsStr::new(native_ui::editor::ARG)) {
@@ -119,7 +125,7 @@ fn main() {
         let title = args
             .next()
             .map(|value| value.to_string_lossy().into_owned())
-            .unwrap_or_else(|| export_folder::CLIPS_TITLE.to_string());
+            .unwrap_or_else(|| export_folder::Folder::Clips.title().to_string());
         if let Err(error) = export_folder::run_picker(owner, std::path::Path::new(&path), &title) {
             eprintln!("{error}");
             std::process::exit(1);

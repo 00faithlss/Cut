@@ -6,7 +6,7 @@ use windows::Win32::{
     Foundation::HWND,
     UI::WindowsAndMessaging::{
         GetForegroundWindow, IsIconic, IsWindowVisible, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-        SetForegroundWindow, ShowWindow,
+        SetForegroundWindow, SetWindowTextW, ShowWindow,
     },
 };
 pub fn active(hwnd: isize) -> bool {
@@ -23,6 +23,12 @@ pub fn hide(hwnd: isize) {
 pub fn minimize(hwnd: isize) {
     unsafe {
         let _ = ShowWindow(HWND(hwnd as _), SW_MINIMIZE);
+    }
+}
+/// El nombre de la ventana en la barra de tareas.
+pub fn rename(hwnd: isize, title: &str) {
+    unsafe {
+        let _ = SetWindowTextW(HWND(hwnd as _), &windows::core::HSTRING::from(title));
     }
 }
 pub fn show(hwnd: isize) {
@@ -54,6 +60,8 @@ struct Look {
     status: Status,
     /// Se graba sin juego: el menú ofrece volver a esperar.
     forced: bool,
+    /// Para rehacer el menú al cambiar el idioma.
+    english: bool,
 }
 
 pub struct Tray {
@@ -80,17 +88,23 @@ impl Tray {
                 Status::Starting
             },
             forced: state.forced,
+            english: crate::lang::english(),
         };
         let tooltip = match (look.status, &state.game) {
-            (Status::Recording, _) => format!(
+            (Status::Recording, _) => trf!(
                 "Cut · Grabando {}",
+                "Cut · Recording {}",
                 crate::library::clock_long(state.recording.map_or(0, |r| r.seconds))
             ),
-            (Status::Active, Some(game)) => format!("Cut · Grabando {game}"),
-            (Status::Active, None) => "Cut · Captura activa".into(),
-            (Status::Waiting, _) => "Cut · Esperando un juego".into(),
-            (Status::Resting, _) => "Cut · El replay descansa".into(),
-            (Status::Paused, _) => "Cut · Captura en pausa".into(),
+            (Status::Active, Some(game)) => trf!("Cut · Grabando {game}", "Cut · Recording {game}"),
+            (Status::Active, None) => tr!("Cut · Captura activa", "Cut · Capture on").into(),
+            (Status::Waiting, _) => {
+                tr!("Cut · Esperando un juego", "Cut · Waiting for a game").into()
+            }
+            (Status::Resting, _) => {
+                tr!("Cut · El replay descansa", "Cut · Replay is resting").into()
+            }
+            (Status::Paused, _) => tr!("Cut · Captura en pausa", "Cut · Capture paused").into(),
             (Status::Starting, _) => "Cut".into(),
         };
         if tooltip != self.tooltip {
@@ -119,37 +133,48 @@ fn menu(look: Look) -> crate::replay::Result<Menu> {
     menu.append(&item(
         "save",
         if waiting {
-            "Guardar clip (sin juego abierto)"
+            tr!(
+                "Guardar clip (sin juego abierto)",
+                "Save clip (no game open)"
+            )
         } else {
-            "Guardar clip"
+            tr!("Guardar clip", "Save clip")
         },
         !waiting && look.status != Status::Resting,
     ))?;
     if look.status != Status::Paused {
         let label = if look.status == Status::Recording {
-            "Detener y guardar la grabación"
+            tr!("Detener y guardar la grabación", "Stop and save recording")
         } else {
-            "Iniciar grabación manual"
+            tr!("Iniciar grabación manual", "Start manual recording")
         };
         menu.append(&item("record", label, true))?;
     }
     if waiting {
-        menu.append(&item("force", "Grabar igual ahora", true))?;
+        menu.append(&item(
+            "force",
+            tr!("Grabar igual ahora", "Record anyway"),
+            true,
+        ))?;
     } else if look.forced {
-        menu.append(&item("unforce", "Volver a esperar un juego", true))?;
+        menu.append(&item(
+            "unforce",
+            tr!("Volver a esperar un juego", "Go back to waiting for a game"),
+            true,
+        ))?;
     }
     let pause = if look.status == Status::Paused {
-        "Reanudar captura"
+        tr!("Reanudar captura", "Resume capture")
     } else {
-        "Pausar captura"
+        tr!("Pausar captura", "Pause capture")
     };
     menu.append_items(&[
         &item("capture", pause, true),
         &PredefinedMenuItem::separator(),
-        &item("show", "Abrir Cut", true),
-        &item("library", "Abrir Biblioteca", true),
-        &item("editor", "Abrir Cut Editor", true),
-        &item("exit", "Salir de Cut", true),
+        &item("show", tr!("Abrir Cut", "Open Cut"), true),
+        &item("library", tr!("Abrir Biblioteca", "Open Library"), true),
+        &item("editor", tr!("Abrir Cut Editor", "Open Cut Editor"), true),
+        &item("exit", tr!("Salir de Cut", "Quit Cut"), true),
     ])?;
     Ok(menu)
 }
@@ -159,10 +184,15 @@ fn icon(status: Status) -> crate::replay::Result<Icon> {
     // cut.ico lleva una sola imagen: un PNG después de los 22 bytes de cabecera.
     const ICO: &[u8] = include_bytes!("../../scripts/installer/cut.ico");
     let mut reader = png::Decoder::new(std::io::Cursor::new(&ICO[22..])).read_info()?;
-    let mut pixels = vec![0; reader.output_buffer_size().ok_or("Icono inválido.")?];
+    let mut pixels = vec![
+        0;
+        reader
+            .output_buffer_size()
+            .ok_or(tr!("Icono inválido.", "Invalid icon."))?
+    ];
     let info = reader.next_frame(&mut pixels)?;
     if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
-        return Err("Icono inválido.".into());
+        return Err(tr!("Icono inválido.", "Invalid icon.").into());
     }
     pixels.truncate(info.buffer_size());
     let (dark, gray, accent) = ([10u8, 10, 10], [143u8, 143, 138], [255u8, 91, 20]);
@@ -202,6 +232,7 @@ pub fn create() -> crate::replay::Result<Tray> {
     let look = Look {
         status: Status::Starting,
         forced: false,
+        english: crate::lang::english(),
     };
     let icon = TrayIconBuilder::new()
         .with_tooltip("Cut")

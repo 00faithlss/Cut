@@ -19,6 +19,7 @@ use super::{
     overlay::{self, Show},
     video::{self, Picture, Reader},
 };
+use crate::lang::{Label, text};
 use crate::{
     audio::History,
     clip_name,
@@ -31,8 +32,10 @@ use crate::{
     scale::Scaler,
 };
 
-const TOO_BIG: &str =
-    "El archivo supera el tamaño elegido. Acorta el recorte o elige un límite mayor.";
+const TOO_BIG: Label = text(
+    "El archivo supera el tamaño elegido. Acorta el recorte o elige un límite mayor.",
+    "The file is over the size you chose. Shorten the clip or choose a higher limit.",
+);
 
 type Progress<'a> = &'a mut dyn FnMut(f64) -> bool;
 
@@ -40,7 +43,7 @@ fn active(progress: Progress<'_>, fraction: f64) -> Result<()> {
     if progress(fraction) {
         Ok(())
     } else {
-        Err("Exportación cancelada.".into())
+        Err(tr!("Exportación cancelada.", "Export canceled.").into())
     }
 }
 
@@ -141,7 +144,11 @@ pub fn render(
     let _com = crate::com::Mta::enter()?;
     let edit = &request.edit;
     if edit.video.is_empty() || edit.total() <= 0. || !edit.total().is_finite() {
-        return Err("El recorte no contiene video.".into());
+        return Err(tr!(
+            "El recorte no contiene video.",
+            "The clip contains no video."
+        )
+        .into());
     }
     active(progress, 0.)?;
     std::fs::create_dir_all(directory)?;
@@ -207,7 +214,10 @@ pub fn render(
                         offset + (sample.time + sample.dur).min(segment.end) - segment.start;
                     active(progress, 0.82 * relative / edit.total())?;
                     let (key, packet) = if i < part.encode {
-                        let packet = boundary.next().ok_or("Falta un fotograma del corte.")?;
+                        let packet = boundary.next().ok_or(tr!(
+                            "Falta un fotograma del corte.",
+                            "A frame of the cut is missing."
+                        ))?;
                         (
                             packet.is_keyframe,
                             video.parameters.own_sample(packet.data)?,
@@ -239,7 +249,7 @@ pub fn render(
         if request.settings.preset == Preset::Light
             && std::fs::metadata(&temporary)?.len() > u64::from(request.settings.max_mb) * 1_000_000
         {
-            return Err(TOO_BIG.into());
+            return Err(TOO_BIG.get().into());
         }
         let path = clip_name::publish(&temporary, directory, &name)?;
         Ok(Exported {
@@ -271,12 +281,17 @@ pub fn frame(
     let part = edit.video_at(time).map(|i| edit.video[i]);
     let segment = part.unwrap_or(edit.video[0]);
     let source = part.map_or(segment.start, |segment| segment.shown(time));
-    let input =
-        super::clip::media(clip, sources, segment.media).ok_or("Falta un video importado.")?;
+    let input = super::clip::media(clip, sources, segment.media).ok_or(tr!(
+        "Falta un video importado.",
+        "An imported video is missing."
+    ))?;
     let device = video::device()?;
     let mut reader = Reader::open(&input.path, &device)?;
     reader.seek(source)?;
-    let mut picture = reader.read()?.ok_or("No se pudo abrir el fotograma.")?;
+    let mut picture = reader.read()?.ok_or(tr!(
+        "No se pudo abrir el fotograma.",
+        "Couldn't open the frame."
+    ))?;
     while let Some(next) = reader.read()? {
         if next.time > source + 0.000001 {
             break;
@@ -321,7 +336,11 @@ fn encode_boundaries(
     }
     let recorded = clip.recorded;
     if frames > recorded.fps as usize * 8 {
-        return Err("El recorte requiere demasiados tramos de enlace.".into());
+        return Err(tr!(
+            "El recorte requiere demasiados tramos de enlace.",
+            "The clip needs too many joining sections."
+        )
+        .into());
     }
     let device = video::device()?;
     let mut reader = Reader::open(&clip.path, &device)?;
@@ -341,14 +360,21 @@ fn encode_boundaries(
             reader.seek(prefix[0].time)?;
             for sample in prefix {
                 let picture = loop {
-                    let picture = reader.read()?.ok_or("Falta un fotograma del clip.")?;
+                    let picture = reader.read()?.ok_or(tr!(
+                        "Falta un fotograma del clip.",
+                        "A frame of the clip is missing."
+                    ))?;
                     if picture.time + 0.00001 >= sample.time {
                         break picture;
                     }
                     active(progress, 0.)?;
                 };
                 if (picture.time - sample.time).abs() > 0.00001 {
-                    return Err("El fotograma no coincide con el índice del clip.".into());
+                    return Err(tr!(
+                        "El fotograma no coincide con el índice del clip.",
+                        "The frame doesn't match the clip's index."
+                    )
+                    .into());
                 }
                 let deadline = Instant::now() + Duration::from_secs(5);
                 let frame = loop {
@@ -360,7 +386,11 @@ fn encode_boundaries(
                         break frame;
                     }
                     if Instant::now() >= deadline {
-                        return Err("El codificador dejó de responder.".into());
+                        return Err(tr!(
+                            "El codificador dejó de responder.",
+                            "The encoder stopped responding."
+                        )
+                        .into());
                     }
                     std::thread::sleep(Duration::from_millis(1));
                 };
@@ -380,7 +410,11 @@ fn encode_boundaries(
                 || !packets.first().is_some_and(|packet| packet.is_keyframe)
                 || encoder.parameters != original.parameters
             {
-                return Err("El codificador usa parámetros diferentes a los del clip.".into());
+                return Err(tr!(
+                    "El codificador usa parámetros diferentes a los del clip.",
+                    "The encoder uses different parameters from the clip."
+                )
+                .into());
             }
         }
         output.push(packets);
@@ -397,7 +431,7 @@ fn lanes(
     if included.is_empty() {
         return included;
     }
-    let mix = (super::clip::MIX.to_owned(), None);
+    let mix = (super::clip::MIX.get().to_owned(), None);
     if audio == AudioOut::Mix {
         return vec![mix];
     }
@@ -554,7 +588,10 @@ impl<'a> Pictures<'a> {
         fps: u32,
     ) -> Result<Self> {
         let medium = request.edit.video[0].media;
-        let first = super::clip::media(clip, sources, medium).ok_or("Falta un video importado.")?;
+        let first = super::clip::media(clip, sources, medium).ok_or(tr!(
+            "Falta un video importado.",
+            "An imported video is missing."
+        ))?;
         let mut reader = Reader::open(&first.path, device)?;
         let current = reader.read()?;
         Ok(Self {
@@ -590,8 +627,9 @@ impl<'a> Pictures<'a> {
             if self.segment != segment {
                 if self.medium != piece.media {
                     self.medium = piece.media;
-                    let input = super::clip::media(self.clip, self.sources, piece.media)
-                        .ok_or("Falta un video importado.")?;
+                    let input = super::clip::media(self.clip, self.sources, piece.media).ok_or(
+                        tr!("Falta un video importado.", "An imported video is missing."),
+                    )?;
                     self.reader = Reader::open(&input.path, &self.device)?;
                 }
                 self.reader.seek(source)?;
@@ -623,10 +661,10 @@ impl<'a> Pictures<'a> {
             let input = super::clip::media(self.clip, self.sources, piece.media)?;
             edit.keys.at(input, piece.shown(time))
         });
-        let picture = self
-            .current
-            .as_ref()
-            .ok_or("No se pudo leer un fotograma del recorte.")?;
+        let picture = self.current.as_ref().ok_or(tr!(
+            "No se pudo leer un fotograma del recorte.",
+            "Couldn't read a frame of the clip."
+        ))?;
         // Sin nada que dibujar encima, pasar por RGB solo perdería color.
         if !framing.changed()
             && self.reader.size == self.size
@@ -677,7 +715,11 @@ fn feed(
                 break frame;
             }
             if Instant::now() >= deadline {
-                return Err("El codificador dejó de responder.".into());
+                return Err(tr!(
+                    "El codificador dejó de responder.",
+                    "The encoder stopped responding."
+                )
+                .into());
             }
             std::thread::sleep(Duration::from_millis(1));
         };
@@ -695,7 +737,11 @@ fn all(processed: u64, count: u64) -> Result<()> {
     if processed == count {
         Ok(())
     } else {
-        Err(format!("El codificador entregó {processed} de {count} fotogramas.").into())
+        Err(trf!(
+            "El codificador entregó {processed} de {count} fotogramas.",
+            "The encoder delivered {processed} of {count} frames."
+        )
+        .into())
     }
 }
 
@@ -751,9 +797,10 @@ fn encode(
                 };
                 output = Some(mp4::Mux::create(path, file, &video, audio.names())?);
             }
-            let mux = output
-                .as_mut()
-                .ok_or("No se pudo abrir el archivo exportado.")?;
+            let mux = output.as_mut().ok_or(tr!(
+                "No se pudo abrir el archivo exportado.",
+                "Couldn't open the exported file."
+            ))?;
             for packet in packets.drain(..) {
                 let (start, duration) = slot(processed, fps, total);
                 let bytes = parameters.own_sample(packet.data)?;
@@ -765,7 +812,10 @@ fn encode(
     )?;
     all(processed, pictures.count())?;
     Ok((
-        output.ok_or("El codificador no produjo video.")?,
+        output.ok_or(tr!(
+            "El codificador no produjo video.",
+            "The encoder produced no video."
+        ))?,
         (w, h, fps),
     ))
 }
@@ -843,7 +893,7 @@ fn fit(
                 .iter()
                 .filter(|least| rate < **least)
                 .count();
-            let lowest = *rungs.last().ok_or(TOO_BIG)?;
+            let lowest = *rungs.last().ok_or(TOO_BIG.get())?;
             let wanted = [(1080, 60), (720, 60), (720, 30), (480, 30)][skip];
             let rung = *rungs
                 .iter()
@@ -852,7 +902,7 @@ fn fit(
             fit_windows(&device, &room, &|| pictures(rung), progress)?
         }
     };
-    take.ok_or_else(|| TOO_BIG.into())
+    take.ok_or_else(|| TOO_BIG.get().into())
 }
 
 /// Lado corto de la imagen y fotogramas por segundo.

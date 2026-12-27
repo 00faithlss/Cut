@@ -8,6 +8,7 @@ use super::{
     viewer::{Handoff, Mode, Near, Viewer, ViewerEvent},
     widgets::{self, cta, ghost, icon},
 };
+use crate::lang::{Label, text};
 use crate::{
     editor::{
         compose::View,
@@ -57,11 +58,11 @@ enum Sort {
     Heavy,
 }
 
-const SORTS: [(Sort, &str); 4] = [
-    (Sort::Recent, "Más recientes"),
-    (Sort::Old, "Más antiguos"),
-    (Sort::Long, "Más largos"),
-    (Sort::Heavy, "Más pesados"),
+const SORTS: [(Sort, Label); 4] = [
+    (Sort::Recent, text("Más recientes", "Newest")),
+    (Sort::Old, text("Más antiguos", "Oldest")),
+    (Sort::Long, text("Más largos", "Longest")),
+    (Sort::Heavy, text("Más pesados", "Largest")),
 ];
 
 #[derive(Clone, PartialEq)]
@@ -108,27 +109,33 @@ enum Shared {
 impl Job {
     fn text(&self) -> &'static str {
         if self.done.is_some() {
-            "Copiado · pégalo en Discord"
+            tr!(
+                "Copiado · pégalo en Discord",
+                "Copied · paste it in Discord"
+            )
         } else if self.progress < 0.08 {
-            "Preparando para Discord"
+            tr!("Preparando para Discord", "Preparing for Discord")
         } else {
-            "Comprimiendo a menos de 20 MB"
+            tr!(
+                "Comprimiendo a menos de 20 MB",
+                "Compressing to under 20 MB"
+            )
         }
     }
 
     /// Versión que cabe sobre una miniatura angosta.
     fn short_text(&self) -> &'static str {
         if self.done.is_some() {
-            "Copiado"
+            tr!("Copiado", "Copied")
         } else {
-            "Comprimiendo"
+            tr!("Comprimiendo", "Compressing")
         }
     }
 
     fn amount(&self) -> String {
         match self.done {
             Some((bytes, _)) => small_size(bytes),
-            None => format!("{} %", (self.progress * 100.).round()),
+            None => trf!("{} %", "{}%", (self.progress * 100.).round()),
         }
     }
 
@@ -159,7 +166,7 @@ enum Step {
 
 /// "9,4 MB".
 fn small_size(bytes: u64) -> String {
-    format!("{:.1} MB", bytes as f64 / 1e6).replace('.', ",")
+    crate::lang::decimal(format!("{:.1} MB", bytes as f64 / 1e6))
 }
 
 /// Diálogo de renombrar, con su campo de texto.
@@ -307,8 +314,11 @@ fn noun<'a>(entries: impl IntoIterator<Item = &'a Arc<Entry>>) -> (&'static str,
         clips |= !entry.is_photo();
     }
     match (clips, photos) {
-        (true, true) => ("archivo", "archivos"),
-        (false, true) => ("pantallazo", "pantallazos"),
+        (true, true) => (tr!("archivo", "file"), tr!("archivos", "files")),
+        (false, true) => (
+            tr!("pantallazo", "screenshot"),
+            tr!("pantallazos", "screenshots"),
+        ),
         _ => ("clip", "clips"),
     }
 }
@@ -322,7 +332,11 @@ fn summary(entries: &[Arc<Entry>]) -> String {
         parts.push(plural(clips, "clip", "clips"));
     }
     if photos > 0 {
-        parts.push(plural(photos, "pantallazo", "pantallazos"));
+        parts.push(plural(
+            photos,
+            tr!("pantallazo", "screenshot"),
+            tr!("pantallazos", "screenshots"),
+        ));
     }
     parts.push(library::size(entries.iter().map(|e| e.bytes).sum()));
     parts.join(" · ")
@@ -765,9 +779,9 @@ impl Studio {
             }
             Sort::Long | Sort::Heavy if !list.is_empty() => vec![Group {
                 title: if self.gallery.sort == Sort::Long {
-                    "Más largos primero"
+                    tr!("Más largos primero", "Longest first")
                 } else {
-                    "Más pesados primero"
+                    tr!("Más pesados primero", "Largest first")
                 }
                 .into(),
                 sub: String::new(),
@@ -821,7 +835,10 @@ impl Studio {
                 Ok(()) => note_files("A la papelera", &paths),
                 Err(error) => {
                     crate::log_warn!("No se pudo enviar a la papelera: {error}");
-                    controller.notice(format!("No se pudo enviar a la papelera. {error}"));
+                    controller.notice(trf!(
+                        "No se pudo enviar a la papelera. {error}",
+                        "Couldn't move to the Recycle Bin. {error}"
+                    ));
                 }
             }));
     }
@@ -880,9 +897,16 @@ impl Studio {
         self.gallery.pending = paths;
         self.say(
             if n == 1 {
-                format!("{} enviado a la papelera.", library::capital(one))
+                trf!(
+                    "{} enviado a la papelera.",
+                    "{} moved to the Recycle Bin.",
+                    library::capital(one)
+                )
             } else {
-                format!("{n} {many} enviados a la papelera.")
+                trf!(
+                    "{n} {many} enviados a la papelera.",
+                    "{n} {many} moved to the Recycle Bin."
+                )
             },
             true,
             cx,
@@ -899,9 +923,9 @@ impl Studio {
         let (one, many) = self.named(&back);
         self.say(
             if n == 1 {
-                format!("{} restaurado.", library::capital(one))
+                trf!("{} restaurado.", "{} restored.", library::capital(one))
             } else {
-                format!("{n} {many} restaurados.")
+                trf!("{n} {many} restaurados.", "{n} {many} restored.")
             },
             false,
             cx,
@@ -946,11 +970,22 @@ impl Studio {
                 match result {
                     Ok(()) => {
                         this.gallery.sel.clear();
-                        this.say("Pantallazo copiado. Pégalo donde quieras.", false, cx);
+                        this.say(
+                            tr!(
+                                "Pantallazo copiado. Pégalo donde quieras.",
+                                "Screenshot copied. Paste it anywhere."
+                            ),
+                            false,
+                            cx,
+                        );
                     }
                     Err(error) => {
                         crate::log_warn!("No se pudo copiar el pantallazo: {error}");
-                        this.say(format!("No se pudo copiar. {error}"), false, cx);
+                        this.say(
+                            trf!("No se pudo copiar. {error}", "Couldn't copy. {error}"),
+                            false,
+                            cx,
+                        );
                     }
                 }
             });
@@ -962,16 +997,28 @@ impl Studio {
         match library::copy(self.hwnd, &paths) {
             Ok(()) => {
                 let text = if paths.len() == 1 {
-                    "Archivo copiado. Pégalo directo en Discord o WhatsApp.".to_string()
+                    tr!(
+                        "Archivo copiado. Pégalo directo en Discord o WhatsApp.",
+                        "File copied. Paste it straight into Discord or WhatsApp."
+                    )
+                    .to_string()
                 } else {
-                    format!("{} archivos copiados. Pégalos donde quieras.", paths.len())
+                    trf!(
+                        "{} archivos copiados. Pégalos donde quieras.",
+                        "{} files copied. Paste them anywhere.",
+                        paths.len()
+                    )
                 };
                 self.gallery.sel.clear();
                 self.say(text, false, cx);
             }
             Err(error) => {
                 crate::log_warn!("No se pudieron copiar los archivos: {error}");
-                self.say(format!("No se pudo copiar. {error}"), false, cx);
+                self.say(
+                    trf!("No se pudo copiar. {error}", "Couldn't copy. {error}"),
+                    false,
+                    cx,
+                );
             }
         }
     }
@@ -990,12 +1037,19 @@ impl Studio {
             file_name(path)
         );
         let text = match crate::clip_space::set_favorite(path, on) {
-            Ok(()) if on && self.is_photo(&path.to_path_buf()) => "Añadido a favoritos.".into(),
-            Ok(()) if on => {
-                "Añadido a favoritos. No se borra al llegar al límite de espacio.".into()
+            Ok(()) if on && self.is_photo(&path.to_path_buf()) => {
+                tr!("Añadido a favoritos.", "Added to favorites.").into()
             }
-            Ok(()) => "Quitado de favoritos.".to_string(),
-            Err(error) => format!("No se pudo guardar el favorito. {error}"),
+            Ok(()) if on => tr!(
+                "Añadido a favoritos. No se borra al llegar al límite de espacio.",
+                "Added to favorites. It won't be deleted when you reach the storage limit."
+            )
+            .into(),
+            Ok(()) => tr!("Quitado de favoritos.", "Removed from favorites.").to_string(),
+            Err(error) => trf!(
+                "No se pudo guardar el favorito. {error}",
+                "Couldn't save the favorite. {error}"
+            ),
         };
         self.read_favorites();
         self.space_stale();
@@ -1041,8 +1095,13 @@ impl Studio {
             let target = crate::clip_space::renamed(&rename.path, &name);
             let itself = target.to_string_lossy().to_lowercase()
                 == rename.path.to_string_lossy().to_lowercase();
-            (!itself && target.exists())
-                .then(|| "Ya hay un archivo con ese nombre en la carpeta.".to_string())
+            (!itself && target.exists()).then(|| {
+                tr!(
+                    "Ya hay un archivo con ese nombre en la carpeta.",
+                    "There's already a file with that name in the folder."
+                )
+                .to_string()
+            })
         };
         let error = crate::clip_space::name_error(&name)
             .map(str::to_string)
@@ -1072,13 +1131,16 @@ impl Studio {
                 g.sel.retain(|path| *path != from);
                 window.focus(&self.focus);
                 let file = to.file_name().unwrap_or_default().to_string_lossy();
-                self.say(format!("Renombrado a {file}"), false, cx);
+                self.say(trf!("Renombrado a {file}", "Renamed to {file}"), false, cx);
                 self.rescan();
             }
             Err(error) => {
                 crate::log_warn!("No se pudo renombrar {}: {error}", file_name(&from));
                 if let Some(rename) = &mut self.gallery.rename {
-                    rename.error = Some(format!("No se pudo renombrar. {error}"));
+                    rename.error = Some(trf!(
+                        "No se pudo renombrar. {error}",
+                        "Couldn't rename. {error}"
+                    ));
                 }
                 cx.notify();
             }
@@ -1228,11 +1290,25 @@ impl Studio {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                self.say(format!("{file} se abre en Cut Editor."), false, cx);
+                self.say(
+                    trf!(
+                        "{file} se abre en Cut Editor.",
+                        "Opening {file} in Cut Editor."
+                    ),
+                    false,
+                    cx,
+                );
             }
             Err(error) => {
                 crate::log_error!("No se pudo abrir Cut Editor: {error}");
-                self.say(format!("No se pudo abrir Cut Editor. {error}"), false, cx);
+                self.say(
+                    trf!(
+                        "No se pudo abrir Cut Editor. {error}",
+                        "Couldn't open Cut Editor. {error}"
+                    ),
+                    false,
+                    cx,
+                );
             }
         }
     }
@@ -1406,15 +1482,19 @@ impl Studio {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let tail = if *muted {
-                    " (con pistas silenciadas)."
+                    tr!(" (con pistas silenciadas).", " (with muted tracks).")
                 } else {
                     "."
                 };
                 let text = match path.parent() {
                     Some(folder) if !folder.starts_with(&self.state.directory) => {
-                        format!("Recorte guardado en {}: {file}{tail}", folder.display())
+                        trf!(
+                            "Recorte guardado en {}: {file}{tail}",
+                            "Trim saved to {}: {file}{tail}",
+                            folder.display()
+                        )
                     }
-                    _ => format!("Recorte guardado: {file}{tail}"),
+                    _ => trf!("Recorte guardado: {file}{tail}", "Trim saved: {file}{tail}"),
                 };
                 self.say(text, false, cx);
                 self.rescan();
@@ -1444,7 +1524,11 @@ impl Studio {
             PhotoEvent::Delete(path) => self.ask_delete(vec![path.clone()], cx),
             PhotoEvent::Saved(path) => {
                 let file = path.file_name().unwrap_or_default().to_string_lossy();
-                self.say(format!("Recorte guardado: {file}"), false, cx);
+                self.say(
+                    trf!("Recorte guardado: {file}", "Crop saved: {file}"),
+                    false,
+                    cx,
+                );
                 self.rescan();
             }
             PhotoEvent::Close | PhotoEvent::Reveal(_) | PhotoEvent::Step(_) => {}
@@ -1681,7 +1765,7 @@ impl Studio {
             filters,
             empty: live.is_empty(),
             total: if live.is_empty() {
-                "Sin clips".into()
+                tr!("Sin clips", "No clips").into()
             } else {
                 summary(&live)
             },
@@ -1715,7 +1799,7 @@ impl Studio {
                 .justify_between()
                 .gap(px(16.))
                 .mb(px(28.))
-                .child(widgets::h1(th, "Biblioteca"))
+                .child(widgets::h1(th, tr!("Biblioteca", "Library")))
                 .child(
                     widgets::halo(th)
                         .flex()
@@ -1732,7 +1816,7 @@ impl Studio {
                                 .pr(px(14.))
                                 .rounded(px(12.))
                                 .child(icon("folder", 16., th.secondary))
-                                .child("Abrir carpeta")
+                                .child(tr!("Abrir carpeta", "Open folder"))
                                 // La de lo que se está mirando.
                                 .on_click(cx.listener(|this, _, _, _| {
                                     let _ = crate::export_folder::open(
@@ -1751,10 +1835,10 @@ impl Studio {
             out.push(
                 widgets::backed(
                     th,
-                    div()
-                        .text_size(px(13.))
-                        .text_color(th.muted)
-                        .child("Leyendo la carpeta de clips…"),
+                    div().text_size(px(13.)).text_color(th.muted).child(tr!(
+                        "Leyendo la carpeta de clips…",
+                        "Reading the clips folder…"
+                    )),
                 )
                 .into_any_element(),
             );
@@ -1793,11 +1877,11 @@ impl Studio {
                     .text_color(th.muted)
                     .child(head("", Some(24.)))
                     .child(head("", Some(120.)))
-                    .child(head("ARCHIVO", None))
-                    .child(head("DURACIÓN", Some(64.)))
-                    .child(head("CALIDAD", Some(112.)))
-                    .child(head("TAMAÑO", Some(76.)))
-                    .child(head("HORA", Some(52.)))
+                    .child(head(tr!("ARCHIVO", "FILE"), None))
+                    .child(head(tr!("DURACIÓN", "LENGTH"), Some(64.)))
+                    .child(head(tr!("CALIDAD", "QUALITY"), Some(112.)))
+                    .child(head(tr!("TAMAÑO", "SIZE"), Some(76.)))
+                    .child(head(tr!("HORA", "TIME"), Some(52.)))
                     // Estrella y tres puntos, con la separación de la fila entre ellos.
                     .child(head("", Some(88.)))
                     .into_any_element(),
@@ -1943,10 +2027,10 @@ impl Studio {
             th,
             "lib-kind",
             vec![
-                "Todo".into(),
+                tr!("Todo", "All").into(),
                 "Replays".into(),
-                "Recortes".into(),
-                "Pantallazos".into(),
+                tr!("Recortes", "Trims").into(),
+                tr!("Pantallazos", "Screenshots").into(),
             ],
             kind,
             false,
@@ -1965,7 +2049,7 @@ impl Studio {
                 "lib-search",
                 &field,
                 self.gallery.search_focused,
-                "Buscar por juego o archivo",
+                tr!("Buscar por juego o archivo", "Search by game or file"),
                 cx,
             )
             .flex_basis(px(340.))
@@ -1976,7 +2060,7 @@ impl Studio {
             .gallery
             .game
             .clone()
-            .unwrap_or_else(|| "Todos los juegos".into());
+            .unwrap_or_else(|| tr!("Todos los juegos", "All games").into());
         let games_button = ghost(th, "lib-games")
             .h(px(44.))
             .pl(px(14.))
@@ -1998,8 +2082,9 @@ impl Studio {
             names.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             let all = self.gallery.live().count();
             let mut menu = menu_box(th, 280.);
-            let options = std::iter::once((None, "Todos los juegos".to_string(), all))
-                .chain(names.into_iter().map(|(n, c)| (Some(n.clone()), n, c)));
+            let options =
+                std::iter::once((None, tr!("Todos los juegos", "All games").to_string(), all))
+                    .chain(names.into_iter().map(|(n, c)| (Some(n.clone()), n, c)));
             for (i, (value, label, count)) in options.enumerate() {
                 let on = self.gallery.game == value;
                 menu = menu.child(
@@ -2041,7 +2126,7 @@ impl Studio {
         let sort_label = SORTS
             .iter()
             .find(|s| s.0 == self.gallery.sort)
-            .map_or("", |s| s.1);
+            .map_or("", |s| s.1.get());
         let sort_button = ghost(th, "lib-sort")
             .h(px(44.))
             .pl(px(14.))
@@ -2049,7 +2134,7 @@ impl Studio {
             .gap(px(10.))
             .rounded(px(14.))
             .text_size(px(13.))
-            .child(div().text_color(th.muted).child("Ordenar"))
+            .child(div().text_color(th.muted).child(tr!("Ordenar", "Sort")))
             .child(sort_label)
             .child(icon("chev", 15., th.muted))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Sort, cx)));
@@ -2060,7 +2145,7 @@ impl Studio {
                 let on = self.gallery.sort == value;
                 menu = menu.child(
                     menu_item(th, ("lib-sort-item", i))
-                        .child(div().flex_1().child(label))
+                        .child(div().flex_1().child(label.get()))
                         .child(
                             div()
                                 .opacity(if on { 1. } else { 0. })
@@ -2074,16 +2159,17 @@ impl Studio {
                 );
             }
             sort = sort.child(
-                deferred(
-                    div()
-                        .absolute()
-                        .top(px(52.))
-                        .right_0()
-                        .child(widgets::drop_in(menu.on_mouse_down_out(
-                            cx.listener(|this, _, _, cx| this.dismiss_menu(Menu::Sort, cx)),
-                        ))),
-                )
-                .with_priority(2),
+                div().absolute().top(px(52.)).right_0().child(
+                    deferred(
+                        anchored()
+                            .anchor(Corner::TopRight)
+                            .snap_to_window_with_margin(px(8.))
+                            .child(widgets::drop_in(menu.on_mouse_down_out(
+                                cx.listener(|this, _, _, cx| this.dismiss_menu(Menu::Sort, cx)),
+                            ))),
+                    )
+                    .with_priority(2),
+                ),
             );
         }
 
@@ -2105,7 +2191,7 @@ impl Studio {
                 16.,
                 if only { th.accent } else { th.secondary },
             ))
-            .child("Favoritos")
+            .child(tr!("Favoritos", "Favorites"))
             .child(widgets::mono_text(
                 count.to_string(),
                 11.,
@@ -2213,9 +2299,9 @@ impl Studio {
             };
         let p = path.clone();
         let play = if photo {
-            item("lib-m-play", "expand", "Ver", "Enter")
+            item("lib-m-play", "expand", tr!("Ver", "View"), "Enter")
         } else {
-            item("lib-m-play", "play", "Reproducir", "Enter")
+            item("lib-m-play", "play", tr!("Reproducir", "Play"), "Enter")
         }
         .on_click(
             cx.listener(move |this, _, window, cx| this.open_viewer(&p, Mode::Play, window, cx)),
@@ -2224,19 +2310,27 @@ impl Studio {
         let trim = item(
             "lib-m-trim",
             "scissors",
-            if photo { "Recortar" } else { "Recorte rápido" },
+            if photo {
+                tr!("Recortar", "Crop")
+            } else {
+                tr!("Recorte rápido", "Quick trim")
+            },
             "R",
         )
         .on_click(
             cx.listener(move |this, _, window, cx| this.open_viewer(&p, Mode::Trim, window, cx)),
         );
         let p = path.clone();
-        let edit = item("lib-m-editor", "external", "Abrir en el editor", "E").on_click(
-            cx.listener(move |this, _, _, cx| {
-                this.gallery.menu = None;
-                this.open_editor(&p, cx);
-            }),
-        );
+        let edit = item(
+            "lib-m-editor",
+            "external",
+            tr!("Abrir en el editor", "Open in editor"),
+            "E",
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.gallery.menu = None;
+            this.open_editor(&p, cx);
+        }));
         let p = path.clone();
         let on = self.gallery.favorites.contains(path);
         let favorite = menu_item(th, "lib-m-favorite")
@@ -2246,9 +2340,9 @@ impl Studio {
                 if on { th.accent } else { th.secondary },
             ))
             .child(div().flex_1().child(if on {
-                "Quitar de favoritos"
+                tr!("Quitar de favoritos", "Remove from favorites")
             } else {
-                "Añadir a favoritos"
+                tr!("Añadir a favoritos", "Add to favorites")
             }))
             .child(widgets::mono_text("F", 11., th.muted))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2256,16 +2350,21 @@ impl Studio {
                 this.toggle_favorite(&p, cx);
             }));
         let p = path.clone();
-        let rename = item("lib-m-rename", "pencil", "Renombrar…", "F2")
+        let rename = item("lib-m-rename", "pencil", tr!("Renombrar…", "Rename…"), "F2")
             .on_click(cx.listener(move |this, _, window, cx| this.ask_rename(&p, window, cx)));
         let p = path.clone();
-        let discord = item("lib-m-discord", "discord", "Copiar para Discord", "20 MB")
-            .on_click(cx.listener(move |this, _, _, cx| this.copy_for_discord(&p, None, cx)));
+        let discord = item(
+            "lib-m-discord",
+            "discord",
+            tr!("Copiar para Discord", "Copy for Discord"),
+            "20 MB",
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.copy_for_discord(&p, None, cx)));
         let p = path.clone();
         let copy = item(
             "lib-m-copy",
             "copy",
-            "Copiar archivo",
+            tr!("Copiar archivo", "Copy file"),
             if photo { "" } else { "Ctrl C" },
         )
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -2273,21 +2372,29 @@ impl Studio {
             this.copy_files(vec![p.clone()], cx);
         }));
         let p = path.clone();
-        let image = item("lib-m-image", "camera", "Copiar imagen", "Ctrl C").on_click(cx.listener(
-            move |this, _, _, cx| {
-                this.gallery.menu = None;
-                this.copy_photo(p.clone(), cx);
-                cx.notify();
-            },
-        ));
+        let image = item(
+            "lib-m-image",
+            "camera",
+            tr!("Copiar imagen", "Copy image"),
+            "Ctrl C",
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.gallery.menu = None;
+            this.copy_photo(p.clone(), cx);
+            cx.notify();
+        }));
         let p = path.clone();
-        let reveal = item("lib-m-reveal", "folder", "Mostrar en la carpeta", "").on_click(
-            cx.listener(move |this, _, _, cx| {
-                this.gallery.menu = None;
-                this.reveal_files(vec![p.clone()]);
-                cx.notify();
-            }),
-        );
+        let reveal = item(
+            "lib-m-reveal",
+            "folder",
+            tr!("Mostrar en la carpeta", "Show in folder"),
+            "",
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.gallery.menu = None;
+            this.reveal_files(vec![p.clone()]);
+            cx.notify();
+        }));
         let p = path.clone();
         let danger_hover = th.danger_soft();
         let delete = div()
@@ -2304,8 +2411,8 @@ impl Studio {
             .cursor_pointer()
             .hover(move |s| s.bg(danger_hover))
             .child(icon("trash", 16., th.danger()))
-            .child(div().flex_1().child("Eliminar"))
-            .child(widgets::mono_text("Supr", 11., th.muted))
+            .child(div().flex_1().child(tr!("Eliminar", "Delete")))
+            .child(widgets::mono_text(tr!("Supr", "Del"), 11., th.muted))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.ask_delete(vec![p.clone()], cx);
             }));
@@ -2475,14 +2582,14 @@ impl Studio {
         };
         let primary = if selecting {
             if sel {
-                "Quitar de la selección"
+                tr!("Quitar de la selección", "Deselect")
             } else {
-                "Seleccionar"
+                tr!("Seleccionar", "Select")
             }
         } else if photo {
-            "Ver"
+            tr!("Ver", "View")
         } else {
-            "Reproducir"
+            tr!("Reproducir", "Play")
         };
         let label = scrubbing || (photo && hover && !menu_open);
         let time_text = if scrubbing {
@@ -2536,122 +2643,119 @@ impl Studio {
                 )
                 .child(job.bar(hexa(0xFAFAF7, 0.14), th.accent))
         });
-        let thumb =
-            div()
-                .id(SharedString::from(format!("lib-thumb-{}", path.display())))
-                .relative()
-                .w_full()
-                .h(thumb_h)
-                .rounded(px(14.))
-                .overflow_hidden()
-                .bg(hex(0x050505))
-                .cursor_pointer()
-                .child(frame(image, 14.))
-                .child(
+        let thumb = div()
+            .id(SharedString::from(format!("lib-thumb-{}", path.display())))
+            .relative()
+            .w_full()
+            .h(thumb_h)
+            .rounded(px(14.))
+            .overflow_hidden()
+            .bg(hex(0x050505))
+            .cursor_pointer()
+            .child(frame(image, 14.))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(hexa(0x080808, if hover { 0.28 } else { 0. }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .h(px(34.))
+                            .px(px(14.))
+                            .rounded(px(11.))
+                            .bg(hexa(0x080808, 0.8))
+                            .border_1()
+                            .border_color(hexa(0xFAFAF7, 0.14))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hex(0xF2F2EF))
+                            .opacity(if label { 1. } else { 0. })
+                            .mt(px(if label { 0. } else { 6. }))
+                            .when(!selecting, |d| {
+                                let name = if photo { "expand" } else { "play" };
+                                d.child(icon(name, 13., hex(0xF2F2EF)))
+                            })
+                            .child(primary),
+                    ),
+            )
+            .when(scrubbing, |d| {
+                d.child(
                     div()
                         .absolute()
                         .top_0()
-                        .left_0()
-                        .size_full()
+                        .bottom_0()
+                        .left(relative(x))
+                        .ml(gpui::px(-1.))
+                        .w(gpui::px(2.))
+                        .bg(th.accent),
+                )
+            })
+            .child(
+                div()
+                    .id(SharedString::from(format!("lib-chk-{}", path.display())))
+                    .absolute()
+                    .top(px(12.))
+                    .left(px(12.))
+                    .opacity(if selecting || hover { 1. } else { 0. })
+                    .child(checkbox(th, sel, true, false))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_sel(&p, cx);
+                    })),
+            )
+            .when(photo, |d| {
+                d.child(
+                    div().absolute().top(px(12.)).right(px(12.)).child(
+                        chip(tr!("Pantallazo", "Screenshot"), false)
+                            .px(px(9.))
+                            .child(icon("camera", 12., hex(0xF2F2EF))),
+                    ),
+                )
+            })
+            .when(entry.cut, |d| {
+                d.child(div().absolute().top(px(12.)).right(px(12.)).child(
+                    chip(tr!("Recorte", "Trim"), false).px(px(9.)).child(icon(
+                        "scissors",
+                        12.,
+                        hex(0xF2F2EF),
+                    )),
+                ))
+            })
+            .when(job.is_none(), |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px(12.))
+                        .right(px(12.))
+                        .bottom(px(12.))
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .bg(hexa(0x080808, if hover { 0.28 } else { 0. }))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .h(px(34.))
-                                .px(px(14.))
-                                .rounded(px(11.))
-                                .bg(hexa(0x080808, 0.8))
-                                .border_1()
-                                .border_color(hexa(0xFAFAF7, 0.14))
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(hex(0xF2F2EF))
-                                .opacity(if label { 1. } else { 0. })
-                                .mt(px(if label { 0. } else { 6. }))
-                                .when(!selecting, |d| {
-                                    let name = if photo { "expand" } else { "play" };
-                                    d.child(icon(name, 13., hex(0xF2F2EF)))
-                                })
-                                .child(primary),
-                        ),
+                        .justify_between()
+                        .gap(px(8.))
+                        // Al recorrer el clip, la hora ocupa más ancho: la resolución se
+                        // oculta para que no se salga de la miniatura.
+                        .when(!scrubbing, |d| {
+                            d.child(chip(entry.quality(), true).text_color(hex(0xD6D6D2)))
+                        })
+                        .when(!photo, |d| {
+                            d.child(
+                                chip(time_text, true)
+                                    .ml_auto()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .when(scrubbing, |d| d.bg(th.accent).text_color(hex(0x0A0A0B))),
+                            )
+                        }),
                 )
-                .when(scrubbing, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left(relative(x))
-                            .ml(gpui::px(-1.))
-                            .w(gpui::px(2.))
-                            .bg(th.accent),
-                    )
-                })
-                .child(
-                    div()
-                        .id(SharedString::from(format!("lib-chk-{}", path.display())))
-                        .absolute()
-                        .top(px(12.))
-                        .left(px(12.))
-                        .opacity(if selecting || hover { 1. } else { 0. })
-                        .child(checkbox(th, sel, true, false))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.toggle_sel(&p, cx);
-                        })),
-                )
-                .when(photo, |d| {
-                    d.child(div().absolute().top(px(12.)).right(px(12.)).child(
-                        chip("Pantallazo", false).px(px(9.)).child(icon(
-                            "camera",
-                            12.,
-                            hex(0xF2F2EF),
-                        )),
-                    ))
-                })
-                .when(entry.cut, |d| {
-                    d.child(div().absolute().top(px(12.)).right(px(12.)).child(
-                        chip("Recorte", false).px(px(9.)).child(icon(
-                            "scissors",
-                            12.,
-                            hex(0xF2F2EF),
-                        )),
-                    ))
-                })
-                .when(job.is_none(), |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .left(px(12.))
-                            .right(px(12.))
-                            .bottom(px(12.))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.))
-                            // Al recorrer el clip, la hora ocupa más ancho: la resolución se
-                            // oculta para que no se salga de la miniatura.
-                            .when(!scrubbing, |d| {
-                                d.child(chip(entry.quality(), true).text_color(hex(0xD6D6D2)))
-                            })
-                            .when(!photo, |d| {
-                                d.child(
-                                    chip(time_text, true)
-                                        .ml_auto()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .when(scrubbing, |d| {
-                                            d.bg(th.accent).text_color(hex(0x0A0A0B))
-                                        }),
-                                )
-                            }),
-                    )
-                })
-                .children(job);
+            })
+            .children(job);
         let thumb = self.thumb_events(thumb, entry, cx);
         let meta = format!(
             "{:02}:{:02} · {}",
@@ -2836,9 +2940,9 @@ impl Studio {
             None => widgets::mono_text(entry.file.clone(), 11., th.muted).truncate(),
         };
         let tag = if photo {
-            Some(("camera", "Pantallazo"))
+            Some(("camera", tr!("Pantallazo", "Screenshot")))
         } else {
-            entry.cut.then_some(("scissors", "Recorte"))
+            entry.cut.then_some(("scissors", tr!("Recorte", "Trim")))
         };
         let cell = |text: String, w: f32, color: Hsla| {
             widgets::mono_text(text, 12., color)
@@ -2976,15 +3080,30 @@ impl Studio {
         let no_favorites = self.gallery.only_favorites && self.gallery.favorites.is_empty();
         let photos = self.gallery.kind == Kind::Photos;
         let no_photos = photos && !self.gallery.live().any(|e| e.is_photo());
-        let what = if photos { "pantallazo" } else { "clip" };
-        let title = if no_photos {
-            "Todavía no tienes pantallazos".to_string()
-        } else if no_favorites {
-            "Todavía no tienes favoritos".to_string()
-        } else if q.is_empty() {
-            format!("Ningún {what} con estos filtros")
+        let what = if photos {
+            tr!("pantallazo", "screenshot")
         } else {
-            format!("Ningún {what} coincide con «{q}»")
+            "clip"
+        };
+        let title = if no_photos {
+            tr!(
+                "Todavía no tienes pantallazos",
+                "You don't have any screenshots yet"
+            )
+            .to_string()
+        } else if no_favorites {
+            tr!(
+                "Todavía no tienes favoritos",
+                "You don't have any favorites yet"
+            )
+            .to_string()
+        } else if q.is_empty() {
+            trf!(
+                "Ningún {what} con estos filtros",
+                "No {what}s match these filters"
+            )
+        } else {
+            trf!("Ningún {what} coincide con «{q}»", "No {what}s match “{q}”")
         };
         div()
             .flex()
@@ -3038,11 +3157,11 @@ impl Studio {
                             .line_height(relative(1.6))
                             .text_color(th.secondary)
                             .child(if no_photos {
-                                "Activa el atajo de pantallazos en Ajustes › Atajos, dentro de la ventana principal, y los que saques aparecen aquí."
+                                tr!("Activa el atajo de pantallazos en Ajustes › Atajos, dentro de la ventana principal, y los que saques aparecen aquí.", "Turn on the screenshot shortcut in Settings › Shortcuts, in the main window, and the ones you take will show up here.")
                             } else if no_favorites {
-                                "Marca la estrella de un clip para tenerlo a mano aquí. Los favoritos no se borran al llegar al límite de espacio."
+                                tr!("Marca la estrella de un clip para tenerlo a mano aquí. Los favoritos no se borran al llegar al límite de espacio.", "Star a clip to keep it handy here. Favorites aren't deleted when you reach the storage limit.")
                             } else {
-                                "Prueba con otro nombre de juego o de archivo, o quita los filtros para ver toda la biblioteca."
+                                tr!("Prueba con otro nombre de juego o de archivo, o quita los filtros para ver toda la biblioteca.", "Try another game or file name, or clear the filters to see your whole library.")
                             }),
                     )
                     .child(
@@ -3053,7 +3172,7 @@ impl Studio {
                             .rounded(px(13.))
                             .text_size(px(13.))
                             .child(icon("x", 14., th.secondary))
-                            .child("Quitar filtros")
+                            .child(tr!("Quitar filtros", "Clear filters"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.gallery.search.update(cx, |f, cx| f.set(String::new(), cx));
                                 this.gallery.kind = Kind::All;
@@ -3102,7 +3221,7 @@ impl Studio {
                         ),
                 )
                 .child(
-                    widgets::mono_text("REPLAY GRABANDO", 11., th.muted)
+                    widgets::mono_text(tr!("REPLAY GRABANDO", "REPLAY RECORDING"), 11., th.muted)
                         .font_weight(FontWeight::MEDIUM),
                 )
                 .child(
@@ -3110,7 +3229,7 @@ impl Studio {
                         .text_size(px(28.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .line_height(relative(1.15))
-                        .child("Tu biblioteca está vacía"),
+                        .child(tr!("Tu biblioteca está vacía", "Your library is empty")),
                 )
                 .child(
                     div()
@@ -3121,7 +3240,7 @@ impl Studio {
                         .text_size(px(14.))
                         .line_height(relative(1.6))
                         .text_color(th.secondary)
-                        .child("Cut ya está guardando los últimos minutos en segundo plano. Pulsa")
+                        .child(tr!("Cut ya está guardando los últimos minutos en segundo plano. Pulsa", "Cut is already keeping the last few minutes in the background. Press"))
                         .child(
                             div()
                                 .font_family(theme::mono())
@@ -3135,7 +3254,7 @@ impl Studio {
                                 .text_color(th.text)
                                 .child(key),
                         )
-                        .child("después de una buena jugada y el clip aparece aquí en cuanto termina de escribirse."),
+                        .child(tr!("después de una buena jugada y el clip aparece aquí en cuanto termina de escribirse.", "after a great play and the clip shows up here as soon as it's written.")),
                 )
                 .child(
                     div()
@@ -3151,7 +3270,7 @@ impl Studio {
                                 .rounded(px(14.))
                                 .text_size(px(14.))
                                 .child(icon("wave", 17., th.on_accent))
-                                .child("Ir a Captura")
+                                .child(tr!("Ir a Captura", "Go to Capture"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.set_tab(Tab::Capture, cx);
                                 })),
@@ -3164,7 +3283,7 @@ impl Studio {
                                 .rounded(px(14.))
                                 .text_size(px(13.))
                                 .child(icon("folder", 17., th.secondary))
-                                .child("Abrir carpeta de clips")
+                                .child(tr!("Abrir carpeta de clips", "Open clips folder"))
                                 .on_click(cx.listener(|this, _, _, _| {
                                     let _ = crate::export_folder::open(&this.state.directory);
                                 })),
@@ -3205,7 +3324,7 @@ impl Studio {
             .flex()
             .items_center()
             .justify_between()
-            .child(widgets::h2("Últimos clips"))
+            .child(widgets::h2(tr!("Últimos clips", "Latest clips")))
             .child(
                 div()
                     .id("recent-all")
@@ -3216,19 +3335,20 @@ impl Studio {
                     .text_color(th.muted)
                     .cursor_pointer()
                     .hover(move |s| s.text_color(more))
-                    .child("Ver la Biblioteca")
+                    .child(tr!("Ver la Biblioteca", "View Library"))
                     .child(icon("chevr", 13., th.muted))
                     .on_click(cx.listener(|this, _, _, cx| this.set_tab(Tab::Library, cx))),
             );
         let base = widgets::card(th).flex_none().p(px(24.)).gap(px(18.));
         if recent.is_empty() {
             let text = if self.gallery.loaded {
-                format!(
+                trf!(
                     "Todavía no hay ninguno. Pulsa {} después de una buena jugada y aparece aquí.",
+                    "Nothing here yet. Press {} after a great play and it will show up here.",
                     self.state.hotkey.label()
                 )
             } else {
-                "Leyendo tus clips…".to_string()
+                tr!("Leyendo tus clips…", "Reading your clips…").to_string()
             };
             return base.child(header).child(
                 div()
@@ -3322,15 +3442,15 @@ impl Studio {
         let failed = matches!(share.state, Shared::Failed(_));
         let (title, detail): (String, String) = match &share.state {
             Shared::Working => (
-                "Preparando la copia para Discord".into(),
-                "Es una copia de menos de 20 MB; tu clip original no cambia. Puedes seguir usando Cut."
+                tr!("Preparando la copia para Discord", "Preparing the copy for Discord").into(),
+                tr!("Es una copia de menos de 20 MB; tu clip original no cambia. Puedes seguir usando Cut.", "It's a copy under 20 MB; your original clip doesn't change. You can keep using Cut.")
                     .into(),
             ),
             Shared::Ready(_, _) => (
-                "Copia lista: pégala en Discord".into(),
-                "Ya está en el portapapeles. Abre el chat y pulsa:".into(),
+                tr!("Copia lista: pégala en Discord", "Copy ready: paste it in Discord").into(),
+                tr!("Ya está en el portapapeles. Abre el chat y pulsa:", "It's on your clipboard. Open the chat and press:").into(),
             ),
-            Shared::Failed(error) => ("No se pudo preparar la copia".into(), error.clone()),
+            Shared::Failed(error) => (tr!("No se pudo preparar la copia", "Couldn't prepare the copy").into(), error.clone()),
         };
         let button = |id: &'static str, name: &'static str, text: &'static str| {
             ghost(th, id)
@@ -3364,9 +3484,13 @@ impl Studio {
                             ),
                     )
                     .child(
-                        widgets::mono_text(format!("{:.0} %", progress * 100.), 12., th.text)
-                            .w(px(42.))
-                            .text_right(),
+                        widgets::mono_text(
+                            trf!("{:.0} %", "{:.0}%", progress * 100.),
+                            12.,
+                            th.text,
+                        )
+                        .w(px(42.))
+                        .text_right(),
                     )
                     .child(
                         div()
@@ -3375,7 +3499,7 @@ impl Studio {
                             .text_size(px(12.))
                             .text_color(th.secondary)
                             .underline()
-                            .child("Cancelar")
+                            .child(tr!("Cancelar", "Cancel"))
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_share(cx))),
                     ),
             ),
@@ -3402,16 +3526,30 @@ impl Studio {
                             div()
                                 .flex()
                                 .gap(px(8.))
-                                .child(button("share-again", "copy", "Copiar otra vez").on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.copy_files(vec![again.clone()], cx);
-                                    }),
-                                ))
-                                .child(button("share-file", "folder", "Ver el archivo").on_click(
-                                    cx.listener(move |this, _, _, _| {
-                                        this.reveal_files(vec![shown.clone()]);
-                                    }),
-                                )),
+                                .child(
+                                    button(
+                                        "share-again",
+                                        "copy",
+                                        tr!("Copiar otra vez", "Copy again"),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.copy_files(vec![again.clone()], cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    button(
+                                        "share-file",
+                                        "folder",
+                                        tr!("Ver el archivo", "Show file"),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, _| {
+                                            this.reveal_files(vec![shown.clone()]);
+                                        },
+                                    )),
+                                ),
                         ),
                 )
             }
@@ -3577,7 +3715,7 @@ impl Studio {
                                         .text_color(th.accent_text)
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .underline()
-                                        .child("Deshacer")
+                                        .child(tr!("Deshacer", "Undo"))
                                         .on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
                                 )
                             })
@@ -3627,9 +3765,9 @@ impl Studio {
         };
         let hint = error.unwrap_or_else(|| {
             if same {
-                "Es el nombre actual."
+                tr!("Es el nombre actual.", "That's the current name.")
             } else {
-                "Enter guarda · Esc cancela"
+                tr!("Enter guarda · Esc cancela", "Enter saves · Esc cancels")
             }
             .into()
         });
@@ -3688,9 +3826,9 @@ impl Studio {
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_height(relative(1.2))
                     .child(if photo {
-                        "Renombrar pantallazo"
+                        tr!("Renombrar pantallazo", "Rename screenshot")
                     } else {
-                        "Renombrar clip"
+                        tr!("Renombrar clip", "Rename clip")
                     }),
             )
             .child(
@@ -3700,9 +3838,9 @@ impl Studio {
                     .line_height(relative(1.6))
                     .text_color(th.secondary)
                     .child(if photo {
-                        "El archivo también cambia de nombre en la carpeta. Los recortes que ya hiciste de este pantallazo no cambian."
+                        tr!("El archivo también cambia de nombre en la carpeta. Los recortes que ya hiciste de este pantallazo no cambian.", "The file is renamed in its folder too. Crops you've already made from this screenshot don't change.")
                     } else {
-                        "El archivo también cambia de nombre en la carpeta. Los recortes que ya hiciste de este clip no cambian."
+                        tr!("El archivo también cambia de nombre en la carpeta. Los recortes que ya hiciste de este clip no cambian.", "The file is renamed in its folder too. Trims you've already made from this clip don't change.")
                     }),
             )
             .child(
@@ -3710,7 +3848,7 @@ impl Studio {
                     .mt(px(24.))
                     .text_size(px(13.))
                     .text_color(th.secondary)
-                    .child("Nombre del archivo"),
+                    .child(tr!("Nombre del archivo", "File name")),
             )
             .child(
                 div()
@@ -3749,7 +3887,7 @@ impl Studio {
                             .h(px(46.))
                             .rounded(px(14.))
                             .text_size(px(13.))
-                            .child("Cancelar")
+                            .child(tr!("Cancelar", "Cancel"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.close_rename(window, cx)),
                             ),
@@ -3761,7 +3899,7 @@ impl Studio {
                             .rounded(px(14.))
                             .text_size(px(13.))
                             .opacity(if ready { 1. } else { 0.45 })
-                            .child("Renombrar")
+                            .child(tr!("Renombrar", "Rename"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.apply_rename(window, cx)),
                             ),
@@ -3843,8 +3981,8 @@ impl Studio {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(plural(
                                 n,
-                                &format!("{one} seleccionado"),
-                                &format!("{many} seleccionados"),
+                                &trf!("{one} seleccionado", "{one} selected"),
+                                &trf!("{many} seleccionados", "{many} selected"),
                             )),
                     )
                     .child(widgets::mono_text(library::size(bytes), 11., th.muted).pb(px(1.))),
@@ -3863,9 +4001,9 @@ impl Studio {
                     .text_color(th.secondary)
                     .hover(move |s| s.bg(close_hover))
                     .child(if all {
-                        "Quitar todos"
+                        tr!("Quitar todos", "Clear all")
                     } else {
-                        "Seleccionar todo"
+                        tr!("Seleccionar todo", "Select all")
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.gallery.sel = if all {
@@ -3881,19 +4019,24 @@ impl Studio {
                     })),
             )
             .child(div().w(px(1.)).h(px(22.)).bg(th.ink(0.08)))
-            .child(tool("lib-sel-copy", "copy", "Copiar").on_click(cx.listener(
-                |this, _, _, cx| {
-                    let paths = this.gallery.sel.clone();
-                    this.copy_any(paths, cx);
-                },
-            )))
             .child(
-                tool("lib-sel-reveal", "folder", "Mostrar en la carpeta").on_click(cx.listener(
-                    |this, _, _, _| {
+                tool("lib-sel-copy", "copy", tr!("Copiar", "Copy")).on_click(cx.listener(
+                    |this, _, _, cx| {
                         let paths = this.gallery.sel.clone();
-                        this.reveal_files(paths);
+                        this.copy_any(paths, cx);
                     },
                 )),
+            )
+            .child(
+                tool(
+                    "lib-sel-reveal",
+                    "folder",
+                    tr!("Mostrar en la carpeta", "Show in folder"),
+                )
+                .on_click(cx.listener(|this, _, _, _| {
+                    let paths = this.gallery.sel.clone();
+                    this.reveal_files(paths);
+                })),
             )
             .child(
                 div()
@@ -3913,7 +4056,7 @@ impl Studio {
                     .text_color(th.danger())
                     .hover(move |s| s.bg(danger_hover))
                     .child(icon("trash", 15., th.danger()))
-                    .child("Eliminar")
+                    .child(tr!("Eliminar", "Delete"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         let paths = this.gallery.sel.clone();
                         this.ask_delete(paths, cx);
@@ -3953,16 +4096,23 @@ impl Studio {
         let bytes: u64 = items.iter().map(|e| e.bytes).sum();
         let (one, many) = noun(&items);
         let title = if n == 1 {
-            format!("¿Eliminar este {one}?")
+            trf!("¿Eliminar este {one}?", "Delete this {one}?")
         } else {
-            format!("¿Eliminar {n} {many}?")
+            trf!("¿Eliminar {n} {many}?", "Delete {n} {many}?")
         };
-        let body = format!(
+        let body = trf!(
             "{} Liberas {} en el disco.",
+            "{} This frees up {} on your disk.",
             if n == 1 {
-                "Va a la Papelera de reciclaje y sale de la biblioteca."
+                tr!(
+                    "Va a la Papelera de reciclaje y sale de la biblioteca.",
+                    "It goes to the Recycle Bin and leaves your library."
+                )
             } else {
-                "Van a la Papelera de reciclaje y salen de la biblioteca."
+                tr!(
+                    "Van a la Papelera de reciclaje y salen de la biblioteca.",
+                    "They go to the Recycle Bin and leave your library."
+                )
             },
             library::size(bytes)
         );
@@ -4005,9 +4155,14 @@ impl Studio {
                     .border_color(th.line)
                     .text_size(px(12.))
                     .text_color(th.muted)
-                    .child(format!(
+                    .child(trf!(
                         "y {}",
-                        plural(n - 3, &format!("{one} más"), &format!("{many} más"),)
+                        "and {}",
+                        plural(
+                            n - 3,
+                            &trf!("{one} más", "more {one}"),
+                            &trf!("{many} más", "more {many}"),
+                        )
                     )),
             );
         }
@@ -4087,7 +4242,7 @@ impl Studio {
                             .h(px(46.))
                             .rounded(px(14.))
                             .text_size(px(13.))
-                            .child("Cancelar")
+                            .child(tr!("Cancelar", "Cancel"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.gallery.confirm = None;
                                 cx.notify();
@@ -4110,7 +4265,7 @@ impl Studio {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hex(0xFFFFFF))
                             .child(icon("trash", 16., hex(0xFFFFFF)))
-                            .child("Enviar a la papelera")
+                            .child(tr!("Enviar a la papelera", "Move to Recycle Bin"))
                             .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
                     ),
             )
@@ -4120,7 +4275,17 @@ impl Studio {
                     .text_center()
                     .text_size(px(12.))
                     .text_color(th.muted)
-                    .child("Esc cancela. Puedes recuperarlos desde la Papelera de reciclaje."),
+                    .child(if n == 1 {
+                        tr!(
+                            "Esc cancela. Puedes recuperarlo desde la Papelera de reciclaje.",
+                            "Esc cancels. You can restore it from the Recycle Bin."
+                        )
+                    } else {
+                        tr!(
+                            "Esc cancela. Puedes recuperarlos desde la Papelera de reciclaje.",
+                            "Esc cancels. You can restore them from the Recycle Bin."
+                        )
+                    }),
             )
             .with_animation(
                 "lib-confirm-in",

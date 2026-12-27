@@ -287,12 +287,15 @@ impl Painter {
             self.source = None;
             self.source = Some(Source::open(&shot.path, &self.device)?);
         }
-        let source = self.source.as_mut().ok_or("No hay video.")?;
+        let source = self
+            .source
+            .as_mut()
+            .ok_or(tr!("No hay video.", "There's no video."))?;
         source.go(shot.time)?;
-        let picture = source
-            .current
-            .as_ref()
-            .ok_or("No se pudo leer el fotograma.")?;
+        let picture = source.current.as_ref().ok_or(tr!(
+            "No se pudo leer el fotograma.",
+            "Couldn't read the frame."
+        ))?;
         self.compositor.draw(
             source.reader.upload(picture)?,
             source.reader.coded,

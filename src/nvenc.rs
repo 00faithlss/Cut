@@ -372,7 +372,11 @@ fn check(status: Status, action: &str) -> Result<()> {
     if status == 0 {
         Ok(())
     } else {
-        Err(format!("NVENC no pudo {action} (código {status}).").into())
+        Err(trf!(
+            "NVENC no pudo {action} (código {status}).",
+            "NVENC couldn't {action} (code {status})."
+        )
+        .into())
     }
 }
 
@@ -403,7 +407,7 @@ fn api() -> Result<&'static Api> {
             Some(table.assume_init())
         })
         .as_deref()
-        .ok_or_else(|| "Este equipo no tiene NVENC.".into())
+        .ok_or_else(|| tr!("Este equipo no tiene NVENC.", "This PC doesn't have NVENC.").into())
 }
 
 // ---------- el codificador ----------
@@ -455,7 +459,7 @@ impl Encoder {
                 config,
                 _device: device.clone(),
             };
-            check(status, "abrir una sesión")?;
+            check(status, tr!("abrir una sesión", "open a session"))?;
             encoder.start(device)?;
             Ok(encoder)
         }
@@ -491,7 +495,7 @@ impl Encoder {
             preset.config.version = version(8) | LAST;
             check(
                 (self.api.preset)(self.handle, H264, P4, HIGH_QUALITY, &mut preset),
-                "leer su configuración",
+                tr!("leer su configuración", "read its configuration"),
             )?;
             let mut encode = preset.config;
             encode.profile = HIGH;
@@ -542,7 +546,7 @@ impl Encoder {
             };
             check(
                 (self.api.initialize)(self.handle, &mut start),
-                "empezar a codificar",
+                tr!("empezar a codificar", "start encoding"),
             )?;
             // Con margen, para no quedarse esperando a la GPU en cada fotograma.
             self.held = ahead as usize + encode.distance as usize + 3;
@@ -571,7 +575,7 @@ impl Encoder {
             };
             check(
                 (self.api.register)(self.handle, &mut register),
-                "usar la memoria de video",
+                tr!("usar la memoria de video", "use video memory"),
             )?;
             self.slots.push(Slot {
                 texture,
@@ -585,7 +589,7 @@ impl Encoder {
             };
             check(
                 (self.api.create_bitstream)(self.handle, &mut bitstream),
-                "reservar su salida",
+                tr!("reservar su salida", "allocate its output"),
             )?;
             self.slots.last_mut().unwrap().output = bitstream.buffer;
         }
@@ -607,7 +611,10 @@ impl Encoder {
                 registered: slot.registered,
                 ..zeroed()
             };
-            check((self.api.map)(self.handle, &mut map), "leer el fotograma")?;
+            check(
+                (self.api.map)(self.handle, &mut map),
+                tr!("leer el fotograma", "read the frame"),
+            )?;
             slot.mapped = map.mapped;
             let mut picture = PictureParams {
                 version: version(6) | LAST,
@@ -628,7 +635,7 @@ impl Encoder {
             self.sent += 1;
             match (self.api.encode)(self.handle, &mut picture) {
                 0 | NEED_MORE_INPUT => {}
-                status => check(status, "codificar un fotograma")?,
+                status => check(status, tr!("codificar un fotograma", "encode a frame"))?,
             }
             self.collect(self.held, packets)
         }
@@ -643,7 +650,7 @@ impl Encoder {
             };
             check(
                 (self.api.encode)(self.handle, &mut picture),
-                "terminar el video",
+                tr!("terminar el video", "finish the video"),
             )?;
             self.collect(0, packets)
         }
@@ -660,17 +667,23 @@ impl Encoder {
                     output: slot.output,
                     ..zeroed()
                 };
-                check((self.api.lock)(self.handle, &mut lock), "leer su salida")?;
+                check(
+                    (self.api.lock)(self.handle, &mut lock),
+                    tr!("leer su salida", "read its output"),
+                )?;
                 let data =
                     std::slice::from_raw_parts(lock.pointer.cast::<u8>(), lock.bytes as usize)
                         .to_vec();
                 check(
                     (self.api.unlock)(self.handle, slot.output),
-                    "soltar su salida",
+                    tr!("soltar su salida", "release its output"),
                 )?;
                 self.waiting.pop_front();
                 let mapped = std::mem::replace(&mut slot.mapped, null_mut());
-                check((self.api.unmap)(self.handle, mapped), "soltar el fotograma")?;
+                check(
+                    (self.api.unmap)(self.handle, mapped),
+                    tr!("soltar el fotograma", "release the frame"),
+                )?;
                 self.parameters.inspect(&data, false);
                 packets.push(Packet {
                     data,

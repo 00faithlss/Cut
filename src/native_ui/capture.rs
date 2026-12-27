@@ -44,7 +44,11 @@ impl Studio {
         };
         let Some(first) = candidate.cloned() else {
             self.controller.send(C::Error(
-                "No hay fuentes disponibles. Actualiza la lista.".into(),
+                tr!(
+                    "No hay fuentes disponibles. Actualiza la lista.",
+                    "No sources available. Refresh the list."
+                )
+                .into(),
             ));
             return;
         };
@@ -105,11 +109,21 @@ impl Studio {
                 .or_else(|| list.first())
                 .map_or_else(|| empty.to_string(), |s| s.label.clone())
         };
-        let mon_sub = sub(&self.state.monitors, "Sin pantallas detectadas");
+        let mon_sub = sub(
+            &self.state.monitors,
+            tr!("Sin pantallas detectadas", "No displays detected"),
+        );
         let win_sub = if self.state.window_capture.is_some() {
-            "No disponible en esta versión de Windows".to_string()
+            tr!(
+                "No disponible en esta versión de Windows",
+                "Not available on this version of Windows"
+            )
+            .to_string()
         } else {
-            sub(&self.state.windows, "Sin ventanas detectadas")
+            sub(
+                &self.state.windows,
+                tr!("Sin ventanas detectadas", "No windows detected"),
+            )
         };
         deferred(
             div()
@@ -129,7 +143,7 @@ impl Studio {
                     item(
                         "menu-monitor",
                         "monitor",
-                        "Pantalla completa",
+                        tr!("Pantalla completa", "Full screen"),
                         mon_sub,
                         monitor,
                     )
@@ -143,7 +157,7 @@ impl Studio {
                     item(
                         "menu-window",
                         "window",
-                        "Ventana del juego",
+                        tr!("Ventana del juego", "Game window"),
                         win_sub,
                         !monitor,
                     )
@@ -171,7 +185,7 @@ impl Studio {
                             move |s| s.bg(hover)
                         })
                         .child(icon("refresh", 16., th.secondary))
-                        .child("Actualizar fuentes")
+                        .child(tr!("Actualizar fuentes", "Refresh sources"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.refresh_sources();
                             this.menu = false;
@@ -283,7 +297,11 @@ impl Studio {
                                         d.child(widgets::gate_chip(
                                             th,
                                             talking,
-                                            if talking { "Hablando" } else { "Silenciado" },
+                                            if talking {
+                                                tr!("Hablando", "Talking")
+                                            } else {
+                                                tr!("Silenciado", "Muted")
+                                            },
                                         ))
                                     }),
                             )
@@ -328,20 +346,24 @@ impl Studio {
                             .flex()
                             .items_end()
                             .gap(px(12.))
-                            .child(h2("Mezclador"))
+                            .child(h2(tr!("Mezclador", "Mixer")))
                             .child(
                                 div()
                                     // Misma línea base que el título (GPUI no alinea por línea base).
                                     .pb(px(3.))
                                     .text_size(px(12.))
                                     .text_color(th.muted)
-                                    .child(format!("{included} de {} en el clip", sources.len())),
+                                    .child(trf!(
+                                        "{included} de {} en el clip",
+                                        "{included} of {} in the clip",
+                                        sources.len()
+                                    )),
                             ),
                     )
                     .child(
                         ghost(th, "mixer-refresh")
                             .child(widgets::spinner(th.text, 15., spinning))
-                            .child("Buscar pistas")
+                            .child(tr!("Buscar pistas", "Find tracks"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.refresh_sources();
                                 cx.notify();
@@ -356,8 +378,8 @@ impl Studio {
                     .pb(px(8.))
                     .text_size(px(12.))
                     .text_color(th.muted)
-                    .child("Incluir en el clip")
-                    .child("Volumen"),
+                    .child(tr!("Incluir en el clip", "Include in clip"))
+                    .child(tr!("Volumen", "Volume")),
             )
             .child(rows)
     }
@@ -368,19 +390,27 @@ impl Studio {
         let (label, desc): (SharedString, &str) = match binding {
             Some(b) => (
                 b.label().into(),
-                "Tu voz entra al clip mientras mantienes las teclas o botones asignados.",
+                tr!(
+                    "Tu voz entra al clip mientras mantienes las teclas o botones asignados.",
+                    "Your voice is recorded while you hold the assigned keys or buttons."
+                ),
             ),
             None => (
-                "Sin tecla".into(),
-                "Tu micrófono está siempre abierto. Asigna un atajo en Ajustes.",
+                tr!("Sin tecla", "No key").into(),
+                tr!(
+                    "Tu micrófono está siempre abierto. Asigna un atajo en Ajustes.",
+                    "Your microphone is always on. Assign a shortcut in Settings."
+                ),
             ),
         };
         let mic = self.gain("mic");
         let gate = match (binding.is_some(), talking) {
-            _ if !mic.include || mic.volume == 0 || !self.state.active => "Silenciado",
-            (false, _) => "Siempre abierto",
-            (true, true) => "Hablando",
-            (true, false) => "Silenciado",
+            _ if !mic.include || mic.volume == 0 || !self.state.active => {
+                tr!("Silenciado", "Muted")
+            }
+            (false, _) => tr!("Siempre abierto", "Always on"),
+            (true, true) => tr!("Hablando", "Talking"),
+            (true, false) => tr!("Silenciado", "Muted"),
         };
         card(th)
             .flex_col()
@@ -425,7 +455,7 @@ impl Studio {
                                 div()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Pulsar para hablar"),
+                                    .child(tr!("Pulsar para hablar", "Push to talk")),
                             )
                             .child(widgets::gate_chip(th, talking && binding.is_some(), gate)),
                     )
@@ -442,7 +472,7 @@ impl Studio {
                     ghost(th, "ptt-test")
                         .h(px(36.))
                         .px(px(14.))
-                        .child("Mantén para probar")
+                        .child(tr!("Mantén para probar", "Hold to test"))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
@@ -474,15 +504,21 @@ impl Studio {
         let away = self.state.away;
         let (status, title, hint) = if away {
             (
-                "Nadie usa el PC",
-                "El replay descansa",
-                "Mueve el mouse o pulsa una tecla y vuelve a grabar solo.",
+                tr!("Nadie usa el PC", "No one is using the PC"),
+                tr!("El replay descansa", "Replay is resting"),
+                tr!(
+                    "Mueve el mouse o pulsa una tecla y vuelve a grabar solo.",
+                    "Move the mouse or press a key and it starts recording again on its own."
+                ),
             )
         } else {
             (
-                "Esperando un juego",
-                "No se graba nada todavía",
-                "Abre un juego y el replay empieza solo.",
+                tr!("Esperando un juego", "Waiting for a game"),
+                tr!("No se graba nada todavía", "Nothing is being recorded yet"),
+                tr!(
+                    "Abre un juego y el replay empieza solo.",
+                    "Open a game and the replay starts on its own."
+                ),
             )
         };
         div()
@@ -544,7 +580,7 @@ impl Studio {
                         .rounded(px(14.))
                         .text_size(px(13.))
                         .child(icon("play", 15., th.secondary))
-                        .child("Grabar igual ahora")
+                        .child(tr!("Grabar igual ahora", "Record anyway"))
                         .on_click(cx.listener(|this, _, _, _| {
                             this.controller.send(C::Force(true));
                         })),
@@ -554,11 +590,21 @@ impl Studio {
 
     fn replay_card(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
         let waiting = self.state.waiting && !self.state.paused;
-        let available = format!("{:.0} MB de video", self.state.buffer_bytes as f64 / 1e6);
+        let available = trf!(
+            "{:.0} MB de video",
+            "{:.0} MB of video",
+            self.state.buffer_bytes as f64 / 1e6
+        );
         let label = match &self.state.game {
-            Some(game) => format!("Grabando {game} · {available}"),
-            None if self.state.forced => format!("Grabando sin juego · {available}"),
-            None => format!("Disponible · {available}"),
+            Some(game) => trf!(
+                "Grabando {game} · {available}",
+                "Recording {game} · {available}"
+            ),
+            None if self.state.forced => trf!(
+                "Grabando sin juego · {available}",
+                "Recording without a game · {available}"
+            ),
+            None => trf!("Disponible · {available}", "Available · {available}"),
         };
         let seconds = self.state.profile.seconds.max(4);
         let labels = [
@@ -595,7 +641,7 @@ impl Studio {
                 .top_0()
                 .right_0()
                 .text_color(th.accent_text)
-                .child("ahora"),
+                .child(tr!("ahora", "now")),
         );
         let wide = self.wide;
         card(th)
@@ -670,7 +716,10 @@ impl Studio {
                                             .text_size(px(12.))
                                             .text_color(th.muted)
                                             .underline()
-                                            .child("Volver a esperar un juego")
+                                            .child(tr!(
+                                                "Volver a esperar un juego",
+                                                "Go back to waiting for a game"
+                                            ))
                                             .on_click(cx.listener(|this, _, _, _| {
                                                 this.controller.send(C::Force(false));
                                             })),
@@ -700,7 +749,7 @@ impl Studio {
                                 .rounded(px(16.))
                                 .text_size(px(15.))
                                 .child(icon("save", 19., th.on_accent))
-                                .child("Guardar clip")
+                                .child(tr!("Guardar clip", "Save clip"))
                                 .child(kbd(th, self.state.hotkey.label(), true))
                                 .opacity(if self.state.seconds > 0 { 1. } else { 0.45 })
                                 .on_click(cx.listener(|this, _, _, _| {
@@ -738,9 +787,9 @@ impl Studio {
                         th.text,
                     ))
                     .child(if monitor {
-                        "Pantalla completa"
+                        tr!("Pantalla completa", "Full screen")
                     } else {
-                        "Ventana del juego"
+                        tr!("Ventana del juego", "Game window")
                     })
                     .child(icon("chev", 15., th.muted))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -776,7 +825,7 @@ impl Studio {
                         let c = th.text;
                         move |s| s.text_color(c)
                     })
-                    .child("Editar")
+                    .child(tr!("Editar", "Edit"))
                     .child(icon("chevr", 13., th.muted))
                     .on_click(cx.listener(|this, _, _, cx| this.set_tab(Tab::Clips, cx))),
             )
@@ -799,7 +848,7 @@ impl Studio {
                     .flex()
                     .flex_col()
                     .gap(px(14.))
-                    .child(h1(th, "Captura"))
+                    .child(h1(th, tr!("Captura", "Capture")))
                     .child(widgets::backed(th, source_row).mt(px(6.))),
             )
             .child(self.mixer(th, cx))

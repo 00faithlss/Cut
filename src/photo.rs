@@ -44,7 +44,10 @@ impl Photo {
             .filter(|bytes| {
                 *bytes <= MAX_BYTES && width as usize * height as usize * 4 <= MAX_BYTES
             })
-            .ok_or("La imagen es demasiado grande.")?;
+            .ok_or(tr!(
+                "La imagen es demasiado grande.",
+                "The image is too large."
+            ))?;
         let mut raw = vec![0; bytes];
         let info = reader.next_frame(&mut raw)?;
         raw.truncate(info.buffer_size());
@@ -71,9 +74,9 @@ impl Photo {
             }
             _ => raw.iter().flat_map(|v| [*v, *v, *v, 255]).collect(),
         };
-        Ok(Self(
-            RgbaImage::from_raw(width, height, data).ok_or("La imagen está incompleta.")?,
-        ))
+        Ok(Self(RgbaImage::from_raw(width, height, data).ok_or(
+            tr!("La imagen está incompleta.", "The image is incomplete."),
+        )?))
     }
 
     pub fn size(&self) -> (u32, u32) {

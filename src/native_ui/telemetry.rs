@@ -6,6 +6,7 @@ use super::{
     theme::{self, Theme, px},
     widgets::{card, divider, ghost, h2, icon, mono_text},
 };
+use crate::lang::{Label, text};
 use crate::{
     controller::Command as C,
     library::{self, Local},
@@ -15,11 +16,15 @@ use gpui::{prelude::*, *};
 use std::time::{Duration, Instant};
 
 /// Cada período: cuántos días, contando hoy, y cómo se llama.
-const RANGES: [(i64, &str); 3] = [(1, "Hoy"), (7, "7 días"), (KEEP_DAYS, "30 días")];
-const METRICS: [(Metric, &str); 3] = [
-    (Metric::Processor, "Procesador"),
-    (Metric::Graphics, "Gráfica"),
-    (Metric::Memory, "Memoria"),
+const RANGES: [(i64, Label); 3] = [
+    (1, text("Hoy", "Today")),
+    (7, text("7 días", "7 days")),
+    (KEEP_DAYS, text("30 días", "30 days")),
+];
+const METRICS: [(Metric, Label); 3] = [
+    (Metric::Processor, text("Procesador", "Processor")),
+    (Metric::Graphics, text("Gráfica", "Graphics")),
+    (Metric::Memory, text("Memoria", "Memory")),
 ];
 const REFRESH: Duration = Duration::from_secs(2);
 /// Lo que espera el segundo clic para borrar.
@@ -121,7 +126,10 @@ impl Studio {
         let ranges = self.segmented(
             th,
             "seg-usage",
-            RANGES.iter().map(|(_, name)| name.to_string()).collect(),
+            RANGES
+                .iter()
+                .map(|(_, name)| name.get().to_string())
+                .collect(),
             self.usage.range,
             false,
             30.,
@@ -146,20 +154,20 @@ impl Studio {
                     .items_baseline()
                     .justify_between()
                     .gap(px(12.))
-                    .child(h2("Consumo de Cut"))
+                    .child(h2(tr!("Consumo de Cut", "Cut's resource usage")))
                     .child(
                         div()
                             .text_size(px(12.))
                             .text_color(th.muted)
-                            .child(format!("Se guarda {KEEP_DAYS} días, solo en tu PC")),
+                            .child(trf!("Se guarda {KEEP_DAYS} días, solo en tu PC", "Kept for {KEEP_DAYS} days, only on your PC")),
                     ),
             )
             .child(
                 self.setting_row(
                     th,
                     "set-telemetry",
-                    "Medir el consumo",
-                    "Mira cada 5 segundos cuánto usa Cut y con qué juego o programa. No se envía nada.",
+                    tr!("Medir el consumo", "Measure usage"),
+                    tr!("Mira cada 5 segundos cuánto usa Cut y con qué juego o programa. No se envía nada.", "Checks every 5 seconds how much Cut uses and with which game or program. Nothing is sent."),
                     on,
                     true,
                 )
@@ -181,7 +189,7 @@ impl Studio {
                     .justify_between()
                     .gap(px(20.))
                     .mt(px(22.))
-                    .child(title("Promedio y pico"))
+                    .child(title(tr!("Promedio y pico", "Average and peak")))
                     .child(div().w(px(280.)).flex_none().child(ranges)),
             );
         if empty {
@@ -196,15 +204,22 @@ impl Studio {
                     .text_size(px(13.))
                     .text_color(th.muted)
                     .child(match (&self.usage.book, on) {
-                        (None, _) => "Leyendo las mediciones…",
+                        (None, _) => tr!("Leyendo las mediciones…", "Reading the measurements…"),
                         (_, true) => {
-                            "Todavía no hay mediciones. La primera llega en unos segundos."
+                            tr!(
+                                "Todavía no hay mediciones. La primera llega en unos segundos.",
+                                "No measurements yet. The first one arrives in a few seconds."
+                            )
                         }
-                        (_, false) => "No hay mediciones de este período.",
+                        (_, false) => tr!(
+                            "No hay mediciones de este período.",
+                            "There are no measurements for this period."
+                        ),
                     }),
             );
         }
-        let tiles = METRICS.map(|(metric, name)| self.usage_tile(th, metric, name, &summary, cx));
+        let tiles =
+            METRICS.map(|(metric, name)| self.usage_tile(th, metric, name.get(), &summary, cx));
         card.child(
             self.lit(
                 th,
@@ -217,7 +232,7 @@ impl Studio {
                 .mt(px(12.))
                 .text_size(px(12.))
                 .text_color(th.muted)
-                .child("El procesador y la gráfica se miden sobre el total del equipo, como en el Administrador de tareas."),
+                .child(tr!("El procesador y la gráfica se miden sobre el total del equipo, como en el Administrador de tareas.", "Processor and graphics are measured against your whole PC, as in Task Manager.")),
         )
         .child(self.lit(th, "usage-programs", self.usage_programs(th, &summary)))
         .child(self.usage_footer(th, &summary, cx))
@@ -300,13 +315,13 @@ impl Studio {
                     .text_size(px(12.))
                     .text_color(th.muted)
                     .child(if recorded {
-                        "Promedio mientras graba"
+                        tr!("Promedio mientras graba", "Average while recording")
                     } else {
-                        "Promedio sin grabar"
+                        tr!("Promedio sin grabar", "Average when not recording")
                     }),
             )
             .child(div().my(px(14.)).child(divider(th)))
-            .child(line("Pico", text(peak.map(|peak| peak.value))))
+            .child(line(tr!("Pico", "Peak"), text(peak.map(|peak| peak.value))))
             .child(
                 div()
                     .mt(px(3.))
@@ -321,12 +336,18 @@ impl Studio {
                     ),
             )
             .child(line(
-                "Ahora",
+                tr!("Ahora", "Now"),
                 text(now.and_then(|now| now.values[metric as usize])),
             ))
             .when(metric == Metric::Graphics, |d| {
                 let encoder = tally.encoder();
-                d.child(line("Codificador, promedio", text(encoder)).mt(px(8.)))
+                d.child(
+                    line(
+                        tr!("Codificador, promedio", "Encoder, average"),
+                        text(encoder),
+                    )
+                    .mt(px(8.)),
+                )
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.usage.metric = metric;
@@ -342,7 +363,7 @@ impl Studio {
         let row = |(name, tally, value): &(&str, &Tally, f64)| {
             let peak = tally
                 .peak(metric)
-                .map(|peak| format!("Pico {}", metric.text(peak.value)));
+                .map(|peak| trf!("Pico {}", "Peak {}", metric.text(peak.value)));
             div()
                 .flex()
                 .items_center()
@@ -364,7 +385,7 @@ impl Studio {
                                 .mt(px(3.))
                                 .text_size(px(11.))
                                 .text_color(th.muted)
-                                .child(format!("{} medidos", duration(tally.seconds))),
+                                .child(trf!("{} medidos", "{} measured", duration(tally.seconds))),
                         ),
                 )
                 .child(
@@ -402,9 +423,18 @@ impl Studio {
                 )
         };
         let by = match metric {
-            Metric::Processor => "Promedio de procesador mientras graba",
-            Metric::Graphics => "Promedio de gráfica mientras graba",
-            Metric::Memory => "Promedio de memoria mientras graba",
+            Metric::Processor => tr!(
+                "Promedio de procesador mientras graba",
+                "Average processor use while recording"
+            ),
+            Metric::Graphics => tr!(
+                "Promedio de gráfica mientras graba",
+                "Average graphics use while recording"
+            ),
+            Metric::Memory => tr!(
+                "Promedio de memoria mientras graba",
+                "Average memory use while recording"
+            ),
         };
         let more = list.len().saturating_sub(ROWS);
         div()
@@ -416,16 +446,14 @@ impl Studio {
                     .justify_between()
                     .gap(px(12.))
                     .mb(px(12.))
-                    .child(title("Con qué consume más"))
+                    .child(title(tr!("Con qué consume más", "What uses the most")))
                     .child(div().text_size(px(12.)).text_color(th.muted).child(by)),
             )
             .when(list.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(th.muted)
-                        .child("Aparece tras grabar al menos un minuto con un juego o programa."),
-                )
+                d.child(div().text_size(px(13.)).text_color(th.muted).child(tr!(
+                    "Aparece tras grabar al menos un minuto con un juego o programa.",
+                    "Shows up after recording for at least a minute with a game or program."
+                )))
             })
             .children(list.iter().take(ROWS).map(row))
             .when(more > 0, |d| {
@@ -437,9 +465,13 @@ impl Studio {
                         .text_size(px(12.))
                         .text_color(th.muted)
                         .child(if more == 1 {
-                            "Y 1 más con menos consumo.".to_string()
+                            tr!("Y 1 más con menos consumo.", "And 1 more with lower usage.")
+                                .to_string()
                         } else {
-                            format!("Y {more} más con menos consumo.")
+                            trf!(
+                                "Y {more} más con menos consumo.",
+                                "And {more} more with lower usage."
+                            )
                         }),
                 )
             })
@@ -449,8 +481,9 @@ impl Studio {
         let idle = &summary.idle;
         let note = (summary.recording.seconds > 0. && idle.seconds >= 60.)
             .then(|| {
-                Some(format!(
+                Some(trf!(
                     "Sin grabar, Cut usa en promedio {} de procesador y {} de memoria.",
+                    "When not recording, Cut uses {} of the processor and {} of memory on average.",
                     Metric::Processor.text(idle.average(Metric::Processor)?),
                     Metric::Memory.text(idle.average(Metric::Memory)?)
                 ))
@@ -476,9 +509,9 @@ impl Studio {
                     .when(asked, |d| d.border_color(th.accent_edge))
                     .child(icon("trash", 14., th.text))
                     .child(if asked {
-                        "Haz clic otra vez para borrar"
+                        tr!("Haz clic otra vez para borrar", "Click again to delete")
                     } else {
-                        "Borrar mediciones"
+                        tr!("Borrar mediciones", "Delete measurements")
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.erase_usage();

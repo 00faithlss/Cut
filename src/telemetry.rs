@@ -16,6 +16,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::clip_folder::DESKTOP;
 use crate::library::Local;
 
 /// Cada cuánto se mide.
@@ -53,9 +54,9 @@ impl Part {
     pub fn doing(self) -> Option<&'static str> {
         match self {
             Self::Service => None,
-            Self::Window => Some("ventana abierta"),
-            Self::Library => Some("Biblioteca abierta"),
-            Self::Media => Some("Editor o video"),
+            Self::Window => Some(tr!("ventana abierta", "window open")),
+            Self::Library => Some(tr!("Biblioteca abierta", "Library open")),
+            Self::Media => Some(tr!("Editor o video", "Editor or video")),
         }
     }
 }
@@ -87,9 +88,9 @@ impl Metric {
 /// "0,4 %", "2,1 %", "18 %".
 pub fn percent(value: f64) -> String {
     if value >= 9.95 {
-        format!("{value:.0} %")
+        trf!("{value:.0} %", "{value:.0}%")
     } else {
-        format!("{value:.1} %").replace('.', ",")
+        crate::lang::decimal(trf!("{value:.1} %", "{value:.1}%"))
     }
 }
 
@@ -350,6 +351,12 @@ impl Book {
             summary.idle.join(&day.idle);
             for (name, tally) in &day.programs {
                 summary.recording.join(tally);
+                // El escritorio cuenta una sola vez, aunque se haya medido en los dos idiomas.
+                let name = if DESKTOP.is(name) {
+                    DESKTOP.get()
+                } else {
+                    name
+                };
                 programs.entry(name).or_default().join(tally);
             }
         }

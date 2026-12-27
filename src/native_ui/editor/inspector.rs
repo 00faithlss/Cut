@@ -106,7 +106,7 @@ impl Editor {
         pick: impl Fn(&mut Editor, f64, &mut Context<Editor>) + 'static,
     ) -> Div {
         let th = self.th;
-        let labels = FADES.iter().map(|f| f.1.into()).collect();
+        let labels = FADES.iter().map(|f| f.1.get().into()).collect();
         let group = Segments::new(id, labels, fade_index(value));
         let group = self.segments(group, cx, move |this, i, cx| pick(this, FADES[i].0, cx));
         div()
@@ -146,11 +146,16 @@ impl Editor {
             .collect();
         let head = self.title(
             if seg.hold.is_some() { "freeze" } else { "film" },
-            format!("Fragmento {} de {count}", at + 1),
+            trf!("Fragmento {} de {count}", "Segment {} of {count}", at + 1),
             match seg.hold {
-                Some(t) => format!("Imagen congelada en {}", model::clock(t)),
-                None => format!(
+                Some(t) => trf!(
+                    "Imagen congelada en {}",
+                    "Image frozen at {}",
+                    model::clock(t)
+                ),
+                None => trf!(
                     "{} → {} del clip",
+                    "{} → {} of the clip",
                     model::clock(seg.start),
                     model::clock(seg.end)
                 ),
@@ -165,10 +170,10 @@ impl Editor {
                 .map(|d| match side {
                     Side::In => d
                         .child(icon("cut_before", 16., color))
-                        .child("Antes")
+                        .child(tr!("Antes", "Before"))
                         .child(mono("Q", 11., th.muted)),
                     Side::Out => d
-                        .child("Después")
+                        .child(tr!("Después", "After"))
                         .child(icon("cut_after", 16., color))
                         .child(mono("W", 11., th.muted)),
                 })
@@ -183,13 +188,19 @@ impl Editor {
             .child(trim(
                 "ed-trim-in",
                 Side::In,
-                "Quita desde el inicio del fragmento hasta el cabezal (Q)",
+                tr!(
+                    "Quita desde el inicio del fragmento hasta el cabezal (Q)",
+                    "Removes from the start of the segment to the playhead (Q)"
+                ),
                 cx,
             ))
             .child(trim(
                 "ed-trim-out",
                 Side::Out,
-                "Quita desde el cabezal hasta el final del fragmento (W)",
+                tr!(
+                    "Quita desde el cabezal hasta el final del fragmento (W)",
+                    "Removes from the playhead to the end of the segment (W)"
+                ),
                 cx,
             ));
         let rows: Vec<_> = sounds
@@ -213,7 +224,7 @@ impl Editor {
                             .child(if on {
                                 name
                             } else {
-                                format!("{name} · apagada")
+                                trf!("{name} · apagada", "{name} · off")
                             }),
                     )
                     .child(switch(&th, ("ed-frag-switch", n), heard))
@@ -229,7 +240,7 @@ impl Editor {
         let speed = match seg.hold {
             Some(_) => note(
                 &th,
-                "La imagen se queda quieta y sin el audio del clip. Arrastra sus bordes en la línea de tiempo para que dure más o menos.",
+                tr!("La imagen se queda quieta y sin el audio del clip. Arrastra sus bordes en la línea de tiempo para que dure más o menos.", "The image stays still, without the clip's audio. Drag its edges on the timeline to make it last longer or shorter."),
             )
             .mt(px(18.)),
             None => self.speed_block(at, !rows.is_empty(), cx),
@@ -258,24 +269,30 @@ impl Editor {
         };
         let order = (count > 1).then(|| {
             Self::block(
-                "Mover en el video",
+                tr!("Mover en el video", "Move in the video"),
                 div()
                     .flex()
                     .gap(px(8.))
                     .child(shift(
                         "ed-frag-back",
-                        "Antes",
+                        tr!("Antes", "Before"),
                         "frame_prev",
-                        "Cambia de lugar con el fragmento anterior (Ctrl ←)",
+                        tr!(
+                            "Cambia de lugar con el fragmento anterior (Ctrl ←)",
+                            "Swaps places with the previous segment (Ctrl ←)"
+                        ),
                         back,
                         false,
                         cx,
                     ))
                     .child(shift(
                         "ed-frag-ahead",
-                        "Después",
+                        tr!("Después", "After"),
                         "frame_next",
-                        "Cambia de lugar con el fragmento siguiente (Ctrl →)",
+                        tr!(
+                            "Cambia de lugar con el fragmento siguiente (Ctrl →)",
+                            "Swaps places with the next segment (Ctrl →)"
+                        ),
                         ahead,
                         true,
                         cx,
@@ -290,29 +307,29 @@ impl Editor {
                     .mt(px(22.))
                     .text_size(px(13.))
                     .text_color(th.secondary)
-                    .child("Dura en el video"),
+                    .child(tr!("Dura en el video", "Length in the video")),
             )
             .child(Self::big(model::clock(seg.len())).when(seg.speed < 1., |d| {
                 d.text_color(th.accent_text)
             }))
             .child(
-                Self::block("Recortar en el cabezal", trims)
+                Self::block(tr!("Recortar en el cabezal", "Trim at the playhead"), trims)
                     .mt(px(22.))
                     .child(note(
                         &th,
                         if inside {
-                            "El cabezal está en este fragmento: quita el sobrante y cierra el hueco."
+                            tr!("El cabezal está en este fragmento: quita el sobrante y cierra el hueco.", "The playhead is in this segment: removes the excess and closes the gap.")
                         } else if can_trim {
-                            "Se recorta el fragmento donde está el cabezal."
+                            tr!("Se recorta el fragmento donde está el cabezal.", "Trims the segment under the playhead.")
                         } else {
-                            "Pon el cabezal dentro de un fragmento para usarlos."
+                            tr!("Pon el cabezal dentro de un fragmento para usarlos.", "Place the playhead inside a segment to use these.")
                         },
                     )),
             )
             .children(order)
             .child(speed)
             .when(!rows.is_empty(), |d| {
-                d.child(self.section("Audio en este fragmento"))
+                d.child(self.section(tr!("Audio en este fragmento", "Audio in this segment")))
                     .child(div().mt(px(6.)).children(rows))
             })
             .child(
@@ -325,7 +342,7 @@ impl Editor {
                             ghost(&th, "ed-frag-copy", 42., 12.)
                                 .w_full()
                                 .child(icon("copy", 16., soft(&th)))
-                                .child("Duplicar")
+                                .child(tr!("Duplicar", "Duplicate"))
                                 .child(mono("Ctrl D", 11., th.muted))
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.act(cx, Doc::duplicate)),
@@ -335,12 +352,12 @@ impl Editor {
                             ghost(&th, "ed-frag-split", 42., 12.)
                                 .flex_1()
                                 .child(icon("split", 16., soft(&th)))
-                                .child("Dividir")
+                                .child(tr!("Dividir", "Split"))
                                 .child(mono("S", 11., th.muted))
                                 .on_click(cx.listener(|this, _, _, cx| this.split_here(cx))),
                         )
                         .child(
-                            self.remove_button("ed-frag-remove", "Eliminar", count < 2, cx)
+                            self.remove_button("ed-frag-remove", tr!("Eliminar", "Delete"), count < 2, cx)
                                 .flex_1(),
                         ),
                 ),
@@ -357,7 +374,7 @@ impl Editor {
         // Sin el signo caben las siete.
         let labels = SPEEDS
             .iter()
-            .map(|s| s.1.trim_end_matches('×').to_owned().into())
+            .map(|s| s.1.get().trim_end_matches('×').to_owned().into())
             .collect();
         let mut group = Segments::new("ed-seg-speed", labels, index);
         group.mono = true;
@@ -367,26 +384,33 @@ impl Editor {
         });
         let left = (f64::from(fps) * seg.speed).round();
         let hint = (seg.speed < 1.).then(|| {
-            format!(
+            trf!(
                 "Grabado a {fps} FPS, a {} quedan {left} imágenes distintas por segundo.{}",
+                "Recorded at {fps} FPS; at {} that leaves {left} distinct frames per second.{}",
                 model::speed_label(seg.speed),
                 if left < 30. {
-                    " Se verá a saltos: prueba una velocidad más alta."
+                    tr!(
+                        " Se verá a saltos: prueba una velocidad más alta.",
+                        " It will look choppy: try a higher speed."
+                    )
                 } else {
                     ""
                 }
             )
         });
         div()
-            .child(self.section("Velocidad"))
+            .child(self.section(tr!("Velocidad", "Speed")))
             .child(div().mt(px(10.)).child(group))
             .when_some(hint, |d, text| d.child(note(&th, text).mt(px(10.))))
             .when(seg.speed != 1. && sound, |d| {
                 d.child(
                     self.switch_row(
                         "ed-pitch",
-                        "Mantener el tono",
-                        "Las voces no suenan graves ni agudas.",
+                        tr!("Mantener el tono", "Keep the pitch"),
+                        tr!(
+                            "Las voces no suenan graves ni agudas.",
+                            "Voices don't sound deeper or higher."
+                        ),
                         pitch,
                     )
                     .mt(px(14.))
@@ -404,19 +428,30 @@ impl Editor {
         let Some(gap) = gaps.get(i) else { return div() };
         let name = open.doc.lane_name(lane).to_owned();
         let sub = match gap.next {
-            0 => "Al inicio de la pista".into(),
-            n => format!("Entre los fragmentos {n} y {}", n + 1),
+            0 => tr!("Al inicio de la pista", "At the start of the track").into(),
+            n => trf!(
+                "Entre los fragmentos {n} y {}",
+                "Between segments {n} and {}",
+                n + 1
+            ),
         };
         let keep = match lane {
-            Lane::Video => "Si lo dejas, ese tramo del video exportado se ve en negro.",
-            _ => "Si lo dejas, esta pista queda en silencio en ese tramo.",
+            Lane::Video => tr!(
+                "Si lo dejas, ese tramo del video exportado se ve en negro.",
+                "If you leave it, that part of the exported video is black."
+            ),
+            _ => tr!(
+                "Si lo dejas, esta pista queda en silencio en ese tramo.",
+                "If you leave it, this track is silent in that part."
+            ),
         };
         let who = match lane {
-            Lane::Video => "el video",
+            Lane::Video => tr!("el video", "the video"),
             _ => &name,
         };
-        let close = format!(
-            "Al cerrarlo, solo {who} se corre: lo que viene después en esta pista se acerca y queda unido. Las demás pistas no se mueven."
+        let close = trf!(
+            "Al cerrarlo, solo {who} se corre: lo que viene después en esta pista se acerca y queda unido. Las demás pistas no se mueven.",
+            "Closing it only shifts {who}: what comes next on this track moves closer and joins up. The other tracks don't move."
         );
         let line = |name: &str, color: Hsla, text: String| {
             div()
@@ -433,13 +468,13 @@ impl Editor {
         };
         let count = gaps.len();
         div()
-            .child(self.title("close_gap", format!("Hueco en {name}"), sub))
+            .child(self.title("close_gap", trf!("Hueco en {name}", "Gap in {name}"), sub))
             .child(
                 div()
                     .mt(px(20.))
                     .text_size(px(13.))
                     .text_color(th.secondary)
-                    .child("Duración"),
+                    .child(tr!("Duración", "Length")),
             )
             .child(Self::big(model::short(gap.len())))
             .child(
@@ -462,8 +497,8 @@ impl Editor {
                     .mt(px(18.))
                     .text_size(px(14.))
                     .child(icon("close_gap", 16., th.on_accent))
-                    .child("Cerrar hueco")
-                    .child(key(&th, "Supr", true))
+                    .child(tr!("Cerrar hueco", "Close gap"))
+                    .child(key(&th, tr!("Supr", "Del"), true))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.act(cx, |doc| doc.close_gap(lane, i));
                     })),
@@ -474,7 +509,10 @@ impl Editor {
                         .w_full()
                         .mt(px(8.))
                         .text_size(px(13.))
-                        .child(format!("Cerrar los {count} huecos de esta pista"))
+                        .child(trf!(
+                            "Cerrar los {count} huecos de esta pista",
+                            "Close all {count} gaps on this track"
+                        ))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.act(cx, |doc| doc.close_all_gaps(lane));
                         })),
@@ -499,7 +537,7 @@ impl Editor {
         let head = self.title(
             kind_icon(open.kind(track)),
             open.doc.lane_name(Lane::Audio(track)).into(),
-            "Pista de audio".into(),
+            tr!("Pista de audio", "Audio track").into(),
         );
         let solo = self.solo == Some(track);
         let lit = (usize::from(vol) * 32 + 100) / 200;
@@ -537,7 +575,7 @@ impl Editor {
                         div()
                             .text_size(px(13.))
                             .text_color(th.secondary)
-                            .child("Volumen"),
+                            .child(tr!("Volumen", "Volume")),
                     )
                     .child(mono(format!("{vol}%"), 20., th.text).font_weight(FontWeight::MEDIUM)),
             )
@@ -592,14 +630,20 @@ impl Editor {
                         div()
                             .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Incluir en el recorte"),
+                            .child(tr!("Incluir en el recorte", "Include in the clip")),
                     )
                     .child(note(
                         &th,
                         if on {
-                            "Se escucha en el archivo exportado."
+                            tr!(
+                                "Se escucha en el archivo exportado.",
+                                "You'll hear it in the exported file."
+                            )
                         } else {
-                            "No entra al archivo exportado."
+                            tr!(
+                                "No entra al archivo exportado.",
+                                "Left out of the exported file."
+                            )
                         },
                     )),
             )
@@ -610,7 +654,7 @@ impl Editor {
         let fades = [
             self.fade(
                 "ed-fade-in",
-                "Al empezar, sube en",
+                tr!("Al empezar, sube en", "Fade in at the start over"),
                 fade_in,
                 cx,
                 move |this, value, cx| {
@@ -619,7 +663,7 @@ impl Editor {
             ),
             self.fade(
                 "ed-fade-out",
-                "Al terminar, baja en",
+                tr!("Al terminar, baja en", "Fade out at the end over"),
                 fade_out,
                 cx,
                 move |this, value, cx| {
@@ -655,15 +699,16 @@ impl Editor {
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if count == 0 {
-                        "Sin fragmentos".into()
+                        tr!("Sin fragmentos", "No segments").into()
                     } else {
-                        format!("Fragmento {} de {count}", at + 1)
+                        trf!("Fragmento {} de {count}", "Segment {} of {count}", at + 1)
                     })
                     .when(can_match, |d| {
                         d.child(
-                            link(&th, "ed-match", "Igualar al video").on_click(cx.listener(
-                                move |this, _, _, cx| this.act(cx, |doc| doc.match_video(track)),
-                            )),
+                            link(&th, "ed-match", tr!("Igualar al video", "Match the video"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.act(cx, |doc| doc.match_video(track))
+                                })),
                         )
                     }),
             )
@@ -673,8 +718,8 @@ impl Editor {
                         .flex()
                         .gap(px(8.))
                         .mt(px(12.))
-                        .child(tile("Entra", model::clock(seg.at)))
-                        .child(tile("Sale", model::clock(seg.until()))),
+                        .child(tile(tr!("Entra", "In"), model::clock(seg.at)))
+                        .child(tile(tr!("Sale", "Out"), model::clock(seg.until()))),
                 )
             });
         let listen = toggle(&th, "ed-solo", solo)
@@ -690,9 +735,9 @@ impl Editor {
                 if solo { th.accent_text } else { soft(&th) },
             ))
             .child(if solo {
-                "Escuchando solo esta pista"
+                tr!("Escuchando solo esta pista", "Hearing only this track")
             } else {
-                "Escuchar solo esta pista"
+                tr!("Escuchar solo esta pista", "Hear only this track")
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.solo = (this.solo != Some(track)).then_some(track);
@@ -710,12 +755,12 @@ impl Editor {
                         div()
                             .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Volumen suave"),
+                            .child(tr!("Volumen suave", "Smooth volume")),
                     )
                     .child(
                         note(
                             &th,
-                            "El sonido sube al empezar y baja al terminar cada fragmento, sin cortes bruscos.",
+                            tr!("El sonido sube al empezar y baja al terminar cada fragmento, sin cortes bruscos.", "The sound rises at the start and falls at the end of each segment, with no harsh cuts."),
                         )
                         .mt(px(4.)),
                     )

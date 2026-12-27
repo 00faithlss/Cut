@@ -121,9 +121,11 @@ impl Activation {
                     ActivationStatus::Pending
                 }
             }
-            Err(TryRecvError::Disconnected) => ActivationStatus::Complete(Err(
-                "Windows cerró la solicitud de audio de esta aplicación.".into(),
-            )),
+            Err(TryRecvError::Disconnected) => ActivationStatus::Complete(Err(tr!(
+                "Windows cerró la solicitud de audio de esta aplicación.",
+                "Windows closed this app's audio request."
+            )
+            .into())),
         }
     }
 
@@ -132,7 +134,10 @@ impl Activation {
         let mut audio = None;
         unsafe { self.operation.GetActivateResult(&mut result, &mut audio)? };
         result.ok()?;
-        let interface = audio.ok_or("Windows no devolvió una interfaz de captura.")?;
+        let interface = audio.ok_or(tr!(
+            "Windows no devolvió una interfaz de captura.",
+            "Windows didn't return a capture interface."
+        ))?;
         Ok(AudioClient::from_iaudioclient(
             interface.cast()?,
             Direction::Render,

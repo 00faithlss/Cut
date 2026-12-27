@@ -35,22 +35,34 @@ impl Studio {
         let recording = self.state.recording;
         let (status, live) = if let Some(now) = recording {
             let time = crate::library::clock_long(now.seconds);
-            (format!("Grabando · {time}"), true)
+            (trf!("Grabando · {time}", "Recording · {time}"), true)
         } else if self.state.paused {
-            ("Captura en pausa".to_string(), false)
+            (tr!("Captura en pausa", "Capture paused").to_string(), false)
         } else if waiting && self.state.away {
-            ("El replay descansa".to_string(), false)
+            (
+                tr!("El replay descansa", "Replay is resting").to_string(),
+                false,
+            )
         } else if waiting {
-            ("Esperando un juego".to_string(), false)
+            (
+                tr!("Esperando un juego", "Waiting for a game").to_string(),
+                false,
+            )
         } else if self.state.active {
             let source = self
                 .state
                 .game
                 .clone()
                 .unwrap_or_else(|| self.source_label());
-            (format!("Captura activa · {source}"), true)
+            (
+                trf!("Captura activa · {source}", "Capture on · {source}"),
+                true,
+            )
         } else {
-            ("Preparando replay…".to_string(), false)
+            (
+                tr!("Preparando replay…", "Preparing replay…").to_string(),
+                false,
+            )
         };
         let close_hover = th.close_hover;
         let hover = th.nav_on;
@@ -288,7 +300,12 @@ impl Studio {
             )
             .child(self.nav_item(
                 th,
-                ("nav-capture", Tab::Capture, "Captura", "wave"),
+                (
+                    "nav-capture",
+                    Tab::Capture,
+                    tr!("Captura", "Capture"),
+                    "wave",
+                ),
                 mark,
                 cx,
             ))
@@ -298,7 +315,7 @@ impl Studio {
             )
             // La Biblioteca y el Editor se abren en su propia ventana.
             .child(
-                self.window_item(th, "nav-library", "library", "Biblioteca")
+                self.window_item(th, "nav-library", "library", tr!("Biblioteca", "Library"))
                     .children(self.spot(Spot::Library))
                     .on_click(cx.listener(|this, _, _, cx| this.set_tab(Tab::Library, cx))),
             )
@@ -316,7 +333,12 @@ impl Studio {
             .child(
                 self.nav_item(
                     th,
-                    ("nav-settings", Tab::Settings, "Ajustes", "sliders"),
+                    (
+                        "nav-settings",
+                        Tab::Settings,
+                        tr!("Ajustes", "Settings"),
+                        "sliders",
+                    ),
                     mark,
                     cx,
                 )
@@ -355,7 +377,7 @@ impl Studio {
             )
             .child(
                 group().children(pending).child(
-                    self.rail_item(th, "nav-more", "dots", "Más", color, over)
+                    self.rail_item(th, "nav-more", "dots", tr!("Más", "More"), color, over)
                         .when(more, |d| d.bg(over))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.more = !this.more;
@@ -368,9 +390,9 @@ impl Studio {
     /// La actualización que se dejó para después: vuelve a abrir su tarjeta.
     fn update_item(&self, th: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let label = match self.state.progress {
-            Some(done) => format!("{done} %"),
-            None if self.state.update_ready => "Instalar".into(),
-            None => "Actualizar".into(),
+            Some(done) => trf!("{done} %", "{done}%"),
+            None if self.state.update_ready => tr!("Instalar", "Install").into(),
+            None => tr!("Actualizar", "Update").into(),
         };
         let mut over = th.accent;
         over.a = 0.18;
@@ -460,18 +482,23 @@ impl Studio {
                     })),
             )
             .child(line())
-            .child(link("more-website", "globe", "Página web", WEBSITE.into()))
+            .child(link(
+                "more-website",
+                "globe",
+                tr!("Página web", "Website"),
+                WEBSITE.into(),
+            ))
             .child(link(
                 "more-repository",
                 "github",
-                "Repositorio",
+                tr!("Repositorio", "Repository"),
                 REPOSITORY.into(),
             ))
             // Abre el formulario de la web con la versión instalada.
             .child(link(
                 "more-report",
                 "flag",
-                "Reportar un problema",
+                tr!("Reportar un problema", "Report a problem"),
                 format!("{REPORT_PAGE}?v={version}"),
             ))
             .child(line())
@@ -480,7 +507,11 @@ impl Studio {
                     "more-sharks",
                     icon("mark_body", 17., th.secondary).into_any_element(),
                 )
-                .child(div().flex_1().child("Tiburones animados"))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(tr!("Tiburones animados", "Animated sharks")),
+                )
                 .child(widgets::switch(
                     th,
                     "more-sharks-switch",
@@ -525,35 +556,46 @@ impl Studio {
         let version = env!("CARGO_PKG_VERSION");
         if let Some(update) = &self.state.update {
             let note = match self.state.progress {
-                Some(done) => format!("Descargando… {done} %"),
-                None if self.state.update_ready => "Descargada y lista para instalar".into(),
-                None => "Ver la actualización".into(),
+                Some(done) => trf!("Descargando… {done} %", "Downloading… {done}%"),
+                None if self.state.update_ready => tr!(
+                    "Descargada y lista para instalar",
+                    "Downloaded and ready to install"
+                )
+                .into(),
+                None => tr!("Ver la actualización", "View the update").into(),
             };
             return (
-                format!("Cut {} disponible", update.version),
+                trf!("Cut {} disponible", "Cut {} available", update.version),
                 note,
                 th.accent_text,
             );
         }
         let (title, note, tone) = match self.state.check {
             Check::Searching => (
-                "Buscando actualizaciones…",
-                format!("Tienes Cut {version}"),
+                tr!("Buscando actualizaciones…", "Checking for updates…"),
+                trf!("Tienes Cut {version}", "You have Cut {version}"),
                 th.muted,
             ),
             Check::Current => (
-                "Buscar actualizaciones",
-                format!("Cut {version} es la última versión"),
+                tr!("Buscar actualizaciones", "Check for updates"),
+                trf!(
+                    "Cut {version} es la última versión",
+                    "Cut {version} is the latest version"
+                ),
                 th.muted,
             ),
             Check::Failed => (
-                "Buscar actualizaciones",
-                "No se pudo. Revisa tu conexión".into(),
+                tr!("Buscar actualizaciones", "Check for updates"),
+                tr!(
+                    "No se pudo. Revisa tu conexión",
+                    "Couldn't check. Check your connection"
+                )
+                .into(),
                 th.warn_text,
             ),
             Check::Idle => (
-                "Buscar actualizaciones",
-                format!("Tienes Cut {version}"),
+                tr!("Buscar actualizaciones", "Check for updates"),
+                trf!("Tienes Cut {version}", "You have Cut {version}"),
                 th.muted,
             ),
         };

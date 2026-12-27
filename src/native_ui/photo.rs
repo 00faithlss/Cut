@@ -99,7 +99,10 @@ impl PhotoViewer {
                         this.photo = Some(photo);
                     }
                     Err(error) => {
-                        this.error = Some(format!("No se pudo abrir el pantallazo. {error}"));
+                        this.error = Some(trf!(
+                            "No se pudo abrir el pantallazo. {error}",
+                            "Couldn't open the screenshot. {error}"
+                        ));
                     }
                 }
                 cx.notify();
@@ -283,7 +286,7 @@ impl PhotoViewer {
                 this.copies += 1;
                 this.copied = result.is_ok();
                 if let Err(error) = result {
-                    this.error = Some(format!("No se pudo copiar. {error}"));
+                    this.error = Some(trf!("No se pudo copiar. {error}", "Couldn't copy. {error}"));
                 }
                 cx.notify();
                 this.copies
@@ -312,10 +315,9 @@ impl PhotoViewer {
         let work = cx.background_spawn(async move {
             let directory = path.parent().unwrap_or(&path);
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-            let base = stem.split("_recorte").next().unwrap_or(&stem);
             let saved = photo
                 .cropped(crop)
-                .save(directory, &format!("{base}_recorte"))
+                .save(directory, &crate::library::trimmed_stem(&stem))
                 .map_err(|error| error.to_string())?;
             // Sin la marca, el recorte de un pantallazo renombrado no saldría en la lista.
             if let Err(error) = crate::clip_space::adopt(&saved) {
@@ -337,7 +339,10 @@ impl PhotoViewer {
                     }
                     Err(error) => {
                         crate::log_warn!("No se pudo guardar el recorte del pantallazo: {error}");
-                        this.error = Some(format!("No se pudo guardar. {error}"));
+                        this.error = Some(trf!(
+                            "No se pudo guardar. {error}",
+                            "Couldn't save. {error}"
+                        ));
                     }
                 }
                 cx.notify();
@@ -471,17 +476,22 @@ impl PhotoViewer {
         let Some(crop) = self.crop else {
             return row
                 .child(
-                    tool("photo-crop", "scissors", "Recortar")
+                    tool("photo-crop", "scissors", tr!("Recortar", "Crop"))
                         .child(keycap(th, "R"))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_crop(cx))),
                 )
                 .child(
-                    tool("photo-reveal", "folder", "Mostrar en la carpeta").on_click(cx.listener(
-                        |this, _, _, cx| cx.emit(PhotoEvent::Reveal(this.entry.path.clone())),
-                    )),
+                    tool(
+                        "photo-reveal",
+                        "folder",
+                        tr!("Mostrar en la carpeta", "Show in folder"),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.emit(PhotoEvent::Reveal(this.entry.path.clone()))
+                    })),
                 )
                 .child(
-                    tool("photo-delete", "trash", "Eliminar")
+                    tool("photo-delete", "trash", tr!("Eliminar", "Delete"))
                         .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
                 )
                 .child(div().flex_1())
@@ -494,9 +504,9 @@ impl PhotoViewer {
                         .text_size(px(13.))
                         .child(icon(copied, 16., th.on_accent))
                         .child(if self.copied {
-                            "Copiado"
+                            tr!("Copiado", "Copied")
                         } else {
-                            "Copiar imagen"
+                            tr!("Copiar imagen", "Copy image")
                         })
                         .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
                 );
@@ -522,12 +532,15 @@ impl PhotoViewer {
                         .truncate()
                         .text_size(px(12.))
                         .text_color(th.muted)
-                        .child("Arrastra sobre la imagen o desde sus bordes."),
+                        .child(tr!(
+                            "Arrastra sobre la imagen o desde sus bordes.",
+                            "Drag on the image or from its edges."
+                        )),
                 ),
         )
         .when(ready, |d| {
             d.child(
-                tool("photo-reset", "reset", "Restablecer").on_click(cx.listener(
+                tool("photo-reset", "reset", tr!("Restablecer", "Reset")).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.crop = Some(Crop::whole(this.size));
                         cx.notify();
@@ -536,14 +549,18 @@ impl PhotoViewer {
             )
         })
         .child(
-            tool("photo-cancel", "x", "Cancelar")
+            tool("photo-cancel", "x", tr!("Cancelar", "Cancel"))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_crop(cx))),
         )
         .child(
             tool(
                 "photo-crop-copy",
                 copied,
-                if self.copied { "Copiado" } else { "Copiar" },
+                if self.copied {
+                    tr!("Copiado", "Copied")
+                } else {
+                    tr!("Copiar", "Copy")
+                },
             )
             .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
         )
@@ -557,9 +574,9 @@ impl PhotoViewer {
                 .opacity(if ready { 1. } else { 0.45 })
                 .child(icon("save", 16., th.on_accent))
                 .child(if self.saving {
-                    "Guardando…"
+                    tr!("Guardando…", "Saving…")
                 } else {
-                    "Guardar recorte"
+                    tr!("Guardar recorte", "Save crop")
                 })
                 .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
         )

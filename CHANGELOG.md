@@ -1,7 +1,8 @@
 # Changelog
 
-## 1.0.2
+## 2.0.0
 
+- **Cut en inglés.** Ahora puedes usar Cut en español o en inglés. Cut elige uno según el idioma de Windows, y lo cambias cuando quieras en Ajustes › General.
 - **De un clip a otro.** Con un clip o un pantallazo abierto, pasa al anterior o al siguiente con las flechas del teclado o los botones de los lados. Para retroceder o avanzar 5 segundos en el video, usa Mayús y las flechas.
 - **Sin clics en el fondo.** Corregimos un error de la Biblioteca que dejaba usar los botones de atrás, como Ordenar, mientras veías un clip o un pantallazo.
 - **Cut tiene nueva dirección.** La página ahora es cutreplay.cl, y los enlaces de la app te llevan ahí.

@@ -125,8 +125,8 @@ impl Encoder {
                 .get_or_init(|| MFStartup(MF_VERSION, MFSTARTUP_FULL))
                 .clone()?;
             let encoder = Self::open_software(device, config).map_err(|error| {
-                format!(
-                    "No se pudo abrir H.264 por hardware ni el respaldo de Windows por CPU: {error}"
+                trf!(
+                    "No se pudo abrir H.264 por hardware ni el respaldo de Windows por CPU: {error}", "Couldn't open hardware H.264 or the Windows CPU fallback: {error}"
                 )
             })?;
             Ok((encoder, config, true))
@@ -179,7 +179,10 @@ impl Encoder {
             let mut manager = None;
             let mut token = 0;
             MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
-            let manager = manager.ok_or("Media Foundation no devolvió un administrador D3D11.")?;
+            let manager = manager.ok_or(tr!(
+                "Media Foundation no devolvió un administrador D3D11.",
+                "Media Foundation didn't return a D3D11 manager."
+            ))?;
             manager.ResetDevice(device, token)?;
             transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)?;
             if let Ok(settings) = transform.cast::<ICodecAPI>() {
@@ -296,7 +299,13 @@ impl Encoder {
                     None,
                     Some(&mut texture),
                 )?;
-                texture.ok_or_else(|| "No se pudo reservar una superficie NV12.".into())
+                texture.ok_or_else(|| {
+                    tr!(
+                        "No se pudo reservar una superficie NV12.",
+                        "Couldn't allocate an NV12 surface."
+                    )
+                    .into()
+                })
             };
             let context = device.GetImmediateContext()?;
             let multithread: ID3D11Multithread = context.cast()?;
@@ -383,7 +392,10 @@ impl Encoder {
                 config.fps = config.fps.min(30);
                 config.keyframe_interval = config.fps;
                 let encoder = Self::software(device, config).map_err(|error| {
-                    format!("No se pudo abrir el codificador: {hardware}; {error}")
+                    trf!(
+                        "No se pudo abrir el codificador: {hardware}; {error}",
+                        "Couldn't open the encoder: {hardware}; {error}"
+                    )
                 })?;
                 Ok((encoder, config))
             }
@@ -433,7 +445,11 @@ impl Encoder {
                     Err(error) => return Err(error.into()),
                 }
             }
-            Err("El codificador no terminó a tiempo.".into())
+            Err(tr!(
+                "El codificador no terminó a tiempo.",
+                "The encoder didn't finish in time."
+            )
+            .into())
         }
     }
 
@@ -667,8 +683,9 @@ unsafe fn hardware_transform(
             &mut count,
         )?;
         if list.is_null() || count == 0 {
-            return Err(format!(
+            return Err(trf!(
                 "Este adaptador gráfico no ofrece un codificador {} por hardware.",
+                "This graphics adapter has no hardware {} encoder.",
                 codec.name()
             )
             .into());
@@ -684,7 +701,13 @@ unsafe fn hardware_transform(
             }
         }
         CoTaskMemFree(Some(list.cast()));
-        transform.ok_or_else(|| "No se pudo abrir el codificador por hardware.".into())
+        transform.ok_or_else(|| {
+            tr!(
+                "No se pudo abrir el codificador por hardware.",
+                "Couldn't open the hardware encoder."
+            )
+            .into()
+        })
     }
 }
 
@@ -692,7 +715,13 @@ unsafe fn attributes_with_slots(slots: u32) -> Result<IMFAttributes> {
     unsafe {
         let mut result = None;
         MFCreateAttributes(&mut result, slots)?;
-        result.ok_or_else(|| "Media Foundation no devolvió sus atributos.".into())
+        result.ok_or_else(|| {
+            tr!(
+                "Media Foundation no devolvió sus atributos.",
+                "Media Foundation didn't return its attributes."
+            )
+            .into()
+        })
     }
 }
 

@@ -10,6 +10,7 @@
 - **Grabación manual** para partidas completas, sin detener el replay.
 - **Mezclador de audio** con micrófono, aplicaciones y **pulsar para hablar**.
 - Atajos con **cualquier combinación** de teclas, también del teclado numérico.
+- En **español y en inglés**, según el idioma de Windows o el que elijas.
 - Funciona en **Windows 10 desde la 1809** (incluidas LTSC 2019 y 2021) y en **Windows 11**.
 
 > **Aviso de Windows.** El instalador no está firmado digitalmente, así que SmartScreen puede mostrar «Windows protegió su PC». Descárgalo solo desde el enlace de arriba. Cada versión incluye un archivo SHA-256 para comprobar la descarga.
@@ -159,6 +160,8 @@ Las ediciones LTSB 2015/2016, las primeras versiones de Windows 10 y Windows de 
 - **Desinstalar.** Usa antes **Salir de Cut** en la bandeja. La desinstalación conserva tus clips y los ajustes del mezclador.
 
 En **Ajustes** también puedes iniciar Cut con Windows, capturar el cursor, apagar el sonido al guardar y elegir el tema oscuro, claro o el del sistema. Los tiburones del fondo se pueden pausar y se detienen solos al minimizar Cut.
+
+Cut empieza en español si Windows está en español, y en inglés con cualquier otro idioma. Puedes cambiarlo en **Ajustes → General → Idioma**. Si el Editor está abierto, toma el cambio la próxima vez que lo abras. Los registros se guardan siempre en español.
 
 ## Preguntas frecuentes
 

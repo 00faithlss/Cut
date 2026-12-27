@@ -13,24 +13,34 @@ use crate::editor::{
     overlay::Show,
     shell,
 };
+use crate::lang::{Label, text};
 use gpui::{prelude::*, *};
 use windows::Win32::Foundation::HWND;
 
-const PRESETS: [(Preset, &str, &str); 3] = [
+const PRESETS: [(Preset, Label, Label); 3] = [
     (
         Preset::Original,
-        "Sin pérdida",
-        "Igual que el original. Se exporta en segundos.",
+        text("Sin pérdida", "Lossless"),
+        text(
+            "Igual que el original. Se exporta en segundos.",
+            "Same as the original. Exports in seconds.",
+        ),
     ),
     (
         Preset::Light,
-        "Liviano",
-        "No pasa del tamaño que elijas. Ideal para Discord.",
+        text("Liviano", "Lightweight"),
+        text(
+            "No pasa del tamaño que elijas. Ideal para Discord.",
+            "Stays under the size you choose. Ideal for Discord.",
+        ),
     ),
     (
         Preset::Social,
-        "Vertical para redes",
-        "9:16 recortado a 1080 × 1920 para TikTok y Shorts.",
+        text("Vertical para redes", "Vertical for social"),
+        text(
+            "9:16 recortado a 1080 × 1920 para TikTok y Shorts.",
+            "9:16 cropped to 1080 × 1920 for TikTok and Shorts.",
+        ),
     ),
 ];
 
@@ -79,18 +89,36 @@ impl Editor {
         let switch = matches!(confirm.then, Leave::Switch(_));
         let (title, leave_label) = match (busy, switch) {
             (true, _) => (
-                "La exportación sigue en curso",
-                "Cancelar exportación y salir",
+                tr!(
+                    "La exportación sigue en curso",
+                    "The export is still running"
+                ),
+                tr!("Cancelar exportación y salir", "Cancel export and quit"),
             ),
-            (_, true) => ("No se pudo guardar tu edición", "Cambiar sin exportar"),
-            _ => ("No se pudo guardar tu edición", "Salir sin exportar"),
+            (_, true) => (
+                tr!("No se pudo guardar tu edición", "Couldn't save your edit"),
+                tr!("Cambiar sin exportar", "Switch without exporting"),
+            ),
+            _ => (
+                tr!("No se pudo guardar tu edición", "Couldn't save your edit"),
+                tr!("Salir sin exportar", "Quit without exporting"),
+            ),
         };
         let body = if busy {
-            "Si sales ahora se cancela y el archivo no se guarda. Faltan unos segundos.".to_owned()
+            tr!(
+                "Si sales ahora se cancela y el archivo no se guarda. Faltan unos segundos.",
+                "If you quit now, it's canceled and the file isn't saved. Just a few seconds left."
+            )
+            .to_owned()
         } else {
-            format!(
+            trf!(
                 "Cut no pudo escribir en su carpeta de datos, quizá por falta de espacio. Si {} ahora, tus cortes y ajustes se pierden.",
-                if switch { "cambias de clip" } else { "sales" }
+                "Cut couldn't write to its data folder, maybe because the disk is full. If you {} now, your cuts and adjustments are lost.",
+                if switch {
+                    tr!("cambias de clip", "switch clips")
+                } else {
+                    tr!("sales", "quit")
+                }
             )
         };
         let changes = self.open.as_ref().map(|o| o.changes()).unwrap_or_default();
@@ -152,7 +180,10 @@ impl Editor {
                                         .pb(px(6.))
                                         .text_size(px(12.))
                                         .text_color(th.muted)
-                                        .child("Cambios sin exportar en")
+                                        .child(tr!(
+                                            "Cambios sin exportar en",
+                                            "Unexported changes in"
+                                        ))
                                         .child(
                                             mono(name, 12., soft(&th))
                                                 .flex_1()
@@ -205,7 +236,11 @@ impl Editor {
                                 ghost(&th, "ed-stay", 46., 14.)
                                     .px(px(16.))
                                     .text_size(px(13.))
-                                    .child(if busy { "Esperar" } else { "Seguir editando" })
+                                    .child(if busy {
+                                        tr!("Esperar", "Wait")
+                                    } else {
+                                        tr!("Seguir editando", "Keep editing")
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| stay(this, cx))),
                             )
                             .when(!busy, |d| {
@@ -215,7 +250,7 @@ impl Editor {
                                         .gap(px(8.))
                                         .text_size(px(13.))
                                         .child(icon("upload", 16., th.on_accent))
-                                        .child("Exportar primero")
+                                        .child(tr!("Exportar primero", "Export first"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.confirm = None;
                                             this.open_export(cx);
@@ -224,7 +259,14 @@ impl Editor {
                                 )
                             }),
                     )
-                    .child(note(&th, "Esc vuelve al editor.").mt(px(16.)).text_center()),
+                    .child(
+                        note(
+                            &th,
+                            tr!("Esc vuelve al editor.", "Esc returns to the editor."),
+                        )
+                        .mt(px(16.))
+                        .text_center(),
+                    ),
             )
             .into_any_element()
     }
@@ -264,7 +306,7 @@ impl Editor {
                                 div()
                                     .text_size(px(24.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Exportar recorte"),
+                                    .child(tr!("Exportar recorte", "Export clip")),
                             )
                             .child(self.close_button("ed-export-x").on_click(
                                 cx.listener(|this, _, window, cx| this.close_export(window, cx)),
@@ -312,10 +354,10 @@ impl Editor {
             ratio_name(open, framing.ratio),
         );
         let fit = match (framing.changed(), framing.fit) {
-            (false, _) => "sin cambios",
-            (_, Fit::Crop) => "recortado",
-            (_, Fit::Whole) => "completo con franjas",
-            (_, Fit::Stretch) => "estirado",
+            (false, _) => tr!("sin cambios", "unchanged"),
+            (_, Fit::Crop) => tr!("recortado", "cropped"),
+            (_, Fit::Whole) => tr!("completo con franjas", "full with bars"),
+            (_, Fit::Stretch) => tr!("estirado", "stretched"),
         };
         let dims = open.out_dims();
         let holes = model::gaps(&edit.video);
@@ -331,79 +373,98 @@ impl Editor {
                 .collect::<Vec<_>>()
         };
         let (included, excluded) = (lane(true), lane(false));
-        let notes = format!(
+        let notes = trf!(
             "Original = como se grabó: {}p · {} FPS · {} Mb/s. {}{}",
+            "Original = as recorded: {}p · {} FPS · {} Mb/s. {}{}",
             recorded.short(),
             recorded.fps,
             model::decimal(recorded.mbps),
             if included.is_empty() {
-                "Sin audio.".into()
+                tr!("Sin audio.", "No audio.").into()
             } else {
-                format!("Entran: {}.", included.join(", "))
+                trf!("Entran: {}.", "Included: {}.", included.join(", "))
             },
             if excluded.is_empty() {
                 String::new()
             } else {
-                format!(" Silenciadas: {}.", excluded.join(", "))
+                trf!(" Silenciadas: {}.", " Muted: {}.", excluded.join(", "))
             }
         );
         let mut reasons = Vec::new();
         if settings.preset == Preset::Light {
-            reasons.push("elegiste un tamaño máximo");
+            reasons.push(tr!("elegiste un tamaño máximo", "you chose a maximum size"));
         } else if settings.res != 0 || settings.fps != 0 || settings.br != 0 {
-            reasons.push("cambiaste la calidad");
+            reasons.push(tr!("cambiaste la calidad", "you changed the quality"));
         }
         if framing.changed() {
-            reasons.push("cambiaste la proporción");
+            reasons.push(tr!(
+                "cambiaste la proporción",
+                "you changed the aspect ratio"
+            ));
         }
         if added {
-            reasons.push("agregaste video al montaje");
+            reasons.push(tr!(
+                "agregaste video al montaje",
+                "you added video to the edit"
+            ));
         }
         if effects {
-            reasons.push("agregaste texto o zoom");
+            reasons.push(tr!("agregaste texto o zoom", "you added text or zoom"));
         }
         if edit.video.iter().any(|s| s.speed != 1.) {
-            reasons.push("cambiaste la velocidad");
+            reasons.push(tr!("cambiaste la velocidad", "you changed the speed"));
         }
         if edit.video.iter().any(|s| s.hold.is_some()) {
-            reasons.push("congelaste la imagen");
+            reasons.push(tr!("congelaste la imagen", "you froze the image"));
         }
         if !edit.tone.neutral() {
-            reasons.push("ajustaste el color");
+            reasons.push(tr!("ajustaste el color", "you adjusted the color"));
         }
         if edit.keys.show == Show::On && open.has_keys() {
-            reasons.push("muestras el teclado y el mouse");
+            reasons.push(tr!(
+                "muestras el teclado y el mouse",
+                "you're showing the keyboard and mouse"
+            ));
         }
         if edit.fade_in > 0. || edit.fade_out > 0. {
-            reasons.push("agregaste un fundido");
+            reasons.push(tr!("agregaste un fundido", "you added a fade"));
         }
         let reasons = match &reasons[..] {
             [] => String::new(),
             [one] => (*one).to_owned(),
-            [most @ .., last] => format!("{} y {last}", most.join(", ")),
+            [most @ .., last] => trf!("{} y {last}", "{} and {last}", most.join(", ")),
         };
         let speed = match (again, reasons.is_empty()) {
-            (false, _) => "Todo en Original: el video se copia tal cual, así que se exporta en segundos y sin perder calidad.".to_owned(),
-            (_, true) => "Cut vuelve a codificar el video para respetar los cortes y efectos. Tarda más, y puedes seguir jugando mientras tanto.".into(),
-            _ => format!("Como {}, Cut vuelve a codificar el video. Tarda más, y puedes seguir jugando mientras tanto.", reasons),
+            (false, _) => tr!("Todo en Original: el video se copia tal cual, así que se exporta en segundos y sin perder calidad.", "Everything set to Original: the video is copied as is, so it exports in seconds with no quality loss.").to_owned(),
+            (_, true) => tr!("Cut vuelve a codificar el video para respetar los cortes y efectos. Tarda más, y puedes seguir jugando mientras tanto.", "Cut re-encodes the video to keep your cuts and effects. It takes longer, and you can keep playing in the meantime.").into(),
+            _ => trf!("Como {}, Cut vuelve a codificar el video. Tarda más, y puedes seguir jugando mientras tanto.", "Because {}, Cut re-encodes the video. It takes longer, and you can keep playing in the meantime.", reasons),
         };
         let gap_text = match &holes[..] {
             [] => None,
-            [gap] => Some(format!(
+            [gap] => Some(trf!(
                 "Queda 1 hueco de {}: se verá en negro.",
+                "There's 1 gap of {}: it will show as black.",
                 model::short(gap.len())
             )),
-            many => Some(format!("Quedan {} huecos: se verán en negro.", many.len())),
+            many => Some(trf!(
+                "Quedan {} huecos: se verán en negro.",
+                "There are {} gaps: they will show as black.",
+                many.len()
+            )),
         };
         let light_note = if eff.low {
-            format!(
+            trf!(
                 "El recorte es largo para {} MB y se vería con poca calidad. Prueba un tamaño mayor o acórtalo.",
+                "The clip is too long for {} MB and would look poor. Try a larger size or shorten it.",
                 settings.max_mb
             )
         } else {
-            format!(
+            trf!(
                 "Cut busca la mejor imagen que entra en {} MB, hasta {}p · {} FPS. Codifica el clip más de una vez para aprovechar todo el espacio.",
-                settings.max_mb, eff.h, eff.fps
+                "Cut finds the best picture that fits in {} MB, up to {}p · {} FPS. It encodes the clip more than once to use all the space.",
+                settings.max_mb,
+                eff.h,
+                eff.fps
             )
         };
 
@@ -440,7 +501,7 @@ impl Editor {
                     open.settings.preset = Preset::Custom;
                 }
             });
-            rows.push(self.row("Resolución", control));
+            rows.push(self.row(tr!("Resolución", "Resolution"), control));
             let control = group("ed-fps", text(&fps, ""), index(&fps, settings.fps), true);
             let values = fps.clone();
             let control = self.segments(control, cx, move |this, i, _| {
@@ -449,7 +510,7 @@ impl Editor {
                     open.settings.preset = Preset::Custom;
                 }
             });
-            rows.push(self.row("Fotogramas", control));
+            rows.push(self.row(tr!("Fotogramas", "Frame rate"), control));
             let control = group("ed-br", text(&br, " Mb/s"), index(&br, settings.br), true);
             let values = br.clone();
             let control = self.segments(control, cx, move |this, i, _| {
@@ -458,11 +519,14 @@ impl Editor {
                     open.settings.preset = Preset::Custom;
                 }
             });
-            rows.push(self.row("Calidad", control));
+            rows.push(self.row(tr!("Calidad", "Quality"), control));
         }
         let control = group(
             "ed-audio",
-            vec!["Mezcla en una pista".into(), "Una pista por fuente".into()],
+            vec![
+                tr!("Mezcla en una pista", "Mixed on one track").into(),
+                tr!("Una pista por fuente", "One track per source").into(),
+            ],
             usize::from(settings.audio == AudioOut::PerSource),
             false,
         );
@@ -490,7 +554,7 @@ impl Editor {
             });
             div()
                 .mt(px(16.))
-                .child(self.row("Tamaño máximo", control))
+                .child(self.row(tr!("Tamaño máximo", "Maximum size"), control))
                 .child(note(&th, light_note).mt(px(8.)).ml(px(128.)))
         });
         let presets: Vec<_> = PRESETS
@@ -526,9 +590,9 @@ impl Editor {
                         div()
                             .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
+                            .child(title.get()),
                     )
-                    .child(note(&th, desc).line_height(relative(1.4)))
+                    .child(note(&th, desc.get()).line_height(relative(1.4)))
                     .on_click(cx.listener(move |this, _, _, cx| this.pick_preset(preset, cx)))
             })
             .collect();
@@ -559,7 +623,7 @@ impl Editor {
         let warn = if again { th.warn_text } else { th.muted };
         let folder = self.output.to_string_lossy().into_owned();
         div()
-            .child(label("Nombre del archivo"))
+            .child(label(tr!("Nombre del archivo", "File name")))
             .child(
                 div()
                     .flex()
@@ -599,13 +663,13 @@ impl Editor {
                     .child(
                         ghost(&th, "ed-folder", 32., 10.)
                             .px(px(12.))
-                            .child("Cambiar…")
+                            .child(tr!("Cambiar…", "Change…"))
                             .on_click(cx.listener(|this, _, _, _| {
                                 job::folder(this.hwnd, this.output.clone(), this.tx.clone());
                             })),
                     ),
             )
-            .child(label("Preparar para"))
+            .child(label(tr!("Preparar para", "Prepare for")))
             .child(div().flex().gap(px(8.)).mt(px(8.)).children(presets))
             .children(max)
             .child(
@@ -619,7 +683,7 @@ impl Editor {
                     .border_color(th.line)
                     .child(
                         self.row(
-                            "Proporción",
+                            tr!("Proporción", "Aspect ratio"),
                             div()
                                 .flex()
                                 .items_center()
@@ -646,7 +710,7 @@ impl Editor {
                                 .child(
                                     ghost(&th, "ed-change-ratio", 30., 9.)
                                         .px(px(10.))
-                                        .child("Cambiar")
+                                        .child(tr!("Cambiar", "Change"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.close_export(window, cx);
                                             this.select(model::Sel::None, cx);
@@ -662,13 +726,16 @@ impl Editor {
                     .flex()
                     .gap(px(8.))
                     .mt(px(20.))
-                    .child(tile("Duración", model::clock(total)))
-                    .child(tile("Tamaño estimado", model::size_text(eff.mb)))
+                    .child(tile(tr!("Duración", "Length"), model::clock(total)))
+                    .child(tile(
+                        tr!("Tamaño estimado", "Estimated size"),
+                        model::size_text(eff.mb),
+                    ))
                     .child(tile(
                         if settings.preset == Preset::Light {
-                            "Salida máxima"
+                            tr!("Salida máxima", "Maximum output")
                         } else {
-                            "Salida MP4"
+                            tr!("Salida MP4", "MP4 output")
                         },
                         dims,
                     )),
@@ -691,7 +758,7 @@ impl Editor {
                         .child(
                             ghost(&th, "ed-close-gaps", 32., 10.)
                                 .px(px(12.))
-                                .child("Cerrar huecos del video")
+                                .child(tr!("Cerrar huecos del video", "Close video gaps"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.act(cx, |doc| doc.close_all_gaps(Lane::Video));
                                 })),
@@ -702,8 +769,9 @@ impl Editor {
                 d.child(
                     note(
                         &th,
-                        format!(
-                            "Los {fragments} fragmentos del video van unidos en un solo archivo."
+                        trf!(
+                            "Los {fragments} fragmentos del video van unidos en un solo archivo.",
+                            "The {fragments} video segments are joined into a single file."
                         ),
                     )
                     .mt(px(12.)),
@@ -728,7 +796,7 @@ impl Editor {
                         ghost(&th, "ed-export-cancel", 46., 14.)
                             .px(px(18.))
                             .text_size(px(13.))
-                            .child("Cancelar")
+                            .child(tr!("Cancelar", "Cancel"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.close_export(window, cx)),
                             ),
@@ -738,7 +806,7 @@ impl Editor {
                             .px(px(20.))
                             .text_size(px(14.))
                             .child(icon("upload", 17., th.on_accent))
-                            .child("Exportar")
+                            .child(tr!("Exportar", "Export"))
                             .on_click(cx.listener(|this, _, _, cx| this.start_export(cx))),
                     ),
             )
@@ -753,20 +821,20 @@ impl Editor {
                 .settings
                 .effective(open.clip.recorded.as_h264(), open.doc.edit.total());
             if open.settings.preset == Preset::Light {
-                return format!(
-                    "Buscando la mejor calidad que entra en {} MB. La captura de Cut sigue activa.",
+                return trf!(
+                    "Buscando la mejor calidad que entra en {} MB. La captura de Cut sigue activa.", "Finding the best quality that fits in {} MB. Cut's capture stays on.",
                     open.settings.max_mb
                 );
             }
             if open.settings.reencode(&open.framing) || !self.copyable {
-                format!(
-                    "Volviendo a codificar a {} · {} FPS · {} Mb/s. La captura de Cut sigue activa.",
+                trf!(
+                    "Volviendo a codificar a {} · {} FPS · {} Mb/s. La captura de Cut sigue activa.", "Re-encoding to {} · {} FPS · {} Mb/s. Cut's capture stays on.",
                     open.out_dims(),
                     eff.fps,
                     model::decimal(eff.br)
                 )
             } else {
-                "Copiando el video sin recodificar. La captura de Cut sigue activa.".into()
+                tr!("Copiando el video sin recodificar. La captura de Cut sigue activa.", "Copying the video without re-encoding. Cut's capture stays on.").into()
             }
         });
         div()
@@ -779,9 +847,9 @@ impl Editor {
                     .mt(px(18.))
                     .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Exportando…")
+                    .child(tr!("Exportando…", "Exporting…"))
                     .child(mono(
-                        format!("{} %", (at * 100.).round()),
+                        trf!("{} %", "{}%", (at * 100.).round()),
                         14.,
                         th.accent_text,
                     )),
@@ -807,7 +875,7 @@ impl Editor {
                     ghost(&th, "ed-stop", 42., 13.)
                         .px(px(16.))
                         .text_size(px(13.))
-                        .child("Cancelar exportación")
+                        .child(tr!("Cancelar exportación", "Cancel export"))
                         .on_click(cx.listener(|this, _, _, _| this.cancel_export())),
                 ),
             )
@@ -818,9 +886,9 @@ impl Editor {
         let total = self.open.as_ref().map_or(0., |open| open.doc.edit.total());
         let copied = self.copied;
         let main = match &self.after {
-            Some(Leave::Switch(_)) => "Abrir el otro clip",
-            Some(Leave::Close) => "Cerrar el editor",
-            None => "Seguir editando",
+            Some(Leave::Switch(_)) => tr!("Abrir el otro clip", "Open the other clip"),
+            Some(Leave::Close) => tr!("Cerrar el editor", "Close the editor"),
+            None => tr!("Seguir editando", "Keep editing"),
         };
         div()
             .mt(px(24.))
@@ -844,7 +912,7 @@ impl Editor {
                         div()
                             .text_size(px(16.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Recorte guardado"),
+                            .child(tr!("Recorte guardado", "Clip saved")),
                     ),
             )
             .child(
@@ -886,13 +954,13 @@ impl Editor {
                                 if copied { th.accent_text } else { soft(&th) },
                             ))
                             .child(if copied {
-                                "Copiado: pégalo donde quieras"
+                                tr!("Copiado: pégalo donde quieras", "Copied: paste it anywhere")
                             } else {
-                                "Copiar archivo"
+                                tr!("Copiar archivo", "Copy file")
                             })
                             .tooltip(hint(
                                 &th,
-                                "Copia el archivo para pegarlo en Discord, WhatsApp o una carpeta",
+                                tr!("Copia el archivo para pegarlo en Discord, WhatsApp o una carpeta", "Copies the file so you can paste it in Discord, WhatsApp, or a folder"),
                             ))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let Some(path) = &this.exported else { return };
@@ -908,7 +976,7 @@ impl Editor {
                             .px(px(16.))
                             .text_size(px(13.))
                             .child(icon("folder", 16., soft(&th)))
-                            .child("Mostrar en carpeta")
+                            .child(tr!("Mostrar en carpeta", "Show in folder"))
                             .on_click(cx.listener(|this, _, _, _| {
                                 if let Some(path) = this.exported.clone() {
                                     job::reveal(path, this.tx.clone());

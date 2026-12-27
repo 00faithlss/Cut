@@ -196,9 +196,18 @@ impl Labels {
         }
         Ok(Self {
             writer: Writer::new()?,
-            vertex: vertex.ok_or("Falta el shader de los textos.")?,
-            pixel: pixel.ok_or("Falta el shader de los textos.")?,
-            blend: blend.ok_or("Falta la mezcla de los textos.")?,
+            vertex: vertex.ok_or(tr!(
+                "Falta el shader de los textos.",
+                "The text shader is missing."
+            ))?,
+            pixel: pixel.ok_or(tr!(
+                "Falta el shader de los textos.",
+                "The text shader is missing."
+            ))?,
+            blend: blend.ok_or(tr!(
+                "Falta la mezcla de los textos.",
+                "The text blend state is missing."
+            ))?,
             known: Vec::new(),
             keyboard: None,
         })
@@ -227,13 +236,19 @@ impl Labels {
         let (mut texture, mut view) = (None, None);
         unsafe {
             device.CreateTexture2D(&desc, Some(&data), Some(&mut texture))?;
-            let texture = texture.ok_or("No se pudo preparar el texto.")?;
+            let texture = texture.ok_or(tr!(
+                "No se pudo preparar el texto.",
+                "Couldn't prepare the text."
+            ))?;
             device.CreateShaderResourceView(&texture, None, Some(&mut view))?;
         }
         let label = Label {
             size: (picture.width, picture.height),
             halo: picture.halo,
-            view: view.ok_or("No se pudo preparar el texto.")?,
+            view: view.ok_or(tr!(
+                "No se pudo preparar el texto.",
+                "Couldn't prepare the text."
+            ))?,
         };
         if self.known.len() >= KEPT_LABELS {
             self.known.remove(0);
@@ -285,10 +300,22 @@ impl Compositor {
             Ok(Self {
                 device: device.clone(),
                 context: device.GetImmediateContext()?,
-                vertex: vertex.ok_or("Falta el shader de vértices del editor.")?,
-                pixel: pixel.ok_or("Falta el shader del editor.")?,
-                sampler: sampler.ok_or("Falta el muestreador del editor.")?,
-                constants: constants.ok_or("Falta el búfer del editor.")?,
+                vertex: vertex.ok_or(tr!(
+                    "Falta el shader de vértices del editor.",
+                    "The editor's vertex shader is missing."
+                ))?,
+                pixel: pixel.ok_or(tr!(
+                    "Falta el shader del editor.",
+                    "The editor's shader is missing."
+                ))?,
+                sampler: sampler.ok_or(tr!(
+                    "Falta el muestreador del editor.",
+                    "The editor's sampler is missing."
+                ))?,
+                constants: constants.ok_or(tr!(
+                    "Falta el búfer del editor.",
+                    "The editor's buffer is missing."
+                ))?,
                 target: None,
                 soft: None,
                 planes: None,
@@ -309,7 +336,10 @@ impl Compositor {
         Ok(Target {
             size,
             texture: color,
-            view: view.ok_or("No se pudo preparar la imagen.")?,
+            view: view.ok_or(tr!(
+                "No se pudo preparar la imagen.",
+                "Couldn't prepare the image."
+            ))?,
             staging: None,
         })
     }
@@ -365,7 +395,10 @@ impl Compositor {
                     self.device
                         .CreateShaderResourceView(&target.texture, None, Some(&mut read))?;
                 }
-                let read = read.ok_or("No se pudo preparar el fondo.")?;
+                let read = read.ok_or(tr!(
+                    "No se pudo preparar el fondo.",
+                    "Couldn't prepare the background."
+                ))?;
                 self.soft = Some((target, read));
             }
             if let Some((target, read)) = &self.soft {
@@ -377,7 +410,10 @@ impl Compositor {
         if self.target.as_ref().is_none_or(|t| t.size != size) {
             self.target = Some(self.surface(size)?);
         }
-        let target = self.target.as_ref().ok_or("Todavía no hay imagen.")?;
+        let target = self
+            .target
+            .as_ref()
+            .ok_or(tr!("Todavía no hay imagen.", "There's no image yet."))?;
         self.pass(target, &planes, soft, coded, visible, view);
         Ok(target.texture.clone())
     }
@@ -385,7 +421,11 @@ impl Compositor {
     /// Escribe los textos sobre la última imagen y devuelve dónde quedó cada uno, en
     /// fracciones de la salida.
     pub fn write(&mut self, texts: &[Text], black: f64) -> Result<Vec<(f64, f64, f64, f64)>> {
-        let size = self.target.as_ref().ok_or("Todavía no hay imagen.")?.size;
+        let size = self
+            .target
+            .as_ref()
+            .ok_or(tr!("Todavía no hay imagen.", "There's no image yet."))?
+            .size;
         let (w, h) = (f64::from(size.0), f64::from(size.1));
         let mut boxes = Vec::with_capacity(texts.len());
         for text in texts {
@@ -427,7 +467,7 @@ impl Compositor {
         let copy = &self
             .target
             .as_ref()
-            .ok_or("Todavía no hay imagen.")?
+            .ok_or(tr!("Todavía no hay imagen.", "There's no image yet."))?
             .texture;
         let copy = copy.clone();
         unsafe { self.context.CopyResource(&copy, image) };
@@ -437,7 +477,11 @@ impl Compositor {
 
     /// Dibuja las teclas y el mouse sobre la última imagen.
     pub fn keys(&mut self, (overlay, pressed): (Overlay, u32), black: f64) -> Result<()> {
-        let size = self.target.as_ref().ok_or("Todavía no hay imagen.")?.size;
+        let size = self
+            .target
+            .as_ref()
+            .ok_or(tr!("Todavía no hay imagen.", "There's no image yet."))?
+            .size;
         let label = self.label(Drawing::Keys(overlay.board(pressed, size)))?;
         let (left, top) = overlay.corner(size, label.size);
         let (wide, high) = (f64::from(label.size.0), f64::from(label.size.1));
@@ -448,7 +492,10 @@ impl Compositor {
         if self.labels.is_none() {
             self.labels = Some(Labels::new(&self.device)?);
         }
-        let labels = self.labels.as_mut().ok_or("No hay dibujos.")?;
+        let labels = self
+            .labels
+            .as_mut()
+            .ok_or(tr!("No hay dibujos.", "There are no drawings."))?;
         labels.get(&self.device, drawing)
     }
 
@@ -460,8 +507,14 @@ impl Compositor {
         black: f64,
         alpha: f64,
     ) -> Result<()> {
-        let target = self.target.as_ref().ok_or("Todavía no hay imagen.")?;
-        let labels = self.labels.as_ref().ok_or("No hay dibujos.")?;
+        let target = self
+            .target
+            .as_ref()
+            .ok_or(tr!("Todavía no hay imagen.", "There's no image yet."))?;
+        let labels = self
+            .labels
+            .as_ref()
+            .ok_or(tr!("No hay dibujos.", "There are no drawings."))?;
         let (w, h) = (f64::from(target.size.0), f64::from(target.size.1));
         let constants = Constants {
             source: [0.; 4],
@@ -597,7 +650,10 @@ impl Compositor {
     }
     /// The last drawn image as tightly packed BGRA rows.
     pub fn pixels(&mut self) -> Result<(u32, u32, Vec<u8>)> {
-        let target = self.target.as_mut().ok_or("Todavía no hay imagen.")?;
+        let target = self
+            .target
+            .as_mut()
+            .ok_or(tr!("Todavía no hay imagen.", "There's no image yet."))?;
         let (w, h) = target.size;
         if target.staging.is_none() {
             let mut desc = describe(w, h, DXGI_FORMAT_B8G8R8A8_UNORM);
@@ -605,7 +661,10 @@ impl Compositor {
             desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
             target.staging = Some(texture(&self.device, &desc)?);
         }
-        let staging = target.staging.as_ref().ok_or("Todavía no hay imagen.")?;
+        let staging = target
+            .staging
+            .as_ref()
+            .ok_or(tr!("Todavía no hay imagen.", "There's no image yet."))?;
         let row = w as usize * 4;
         // Sin rellenar con ceros: cada byte se sobrescribe enseguida.
         let mut out = Vec::with_capacity(row * h as usize);
@@ -653,9 +712,19 @@ fn compile(entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
         let detail = errors.map_or_else(String::new, |e: ID3DBlob| {
             String::from_utf8_lossy(bytes(&e)).into_owned()
         });
-        return Err(format!("Shader del editor: {error} {detail}").into());
+        return Err(trf!(
+            "Shader del editor: {error} {detail}",
+            "Editor shader: {error} {detail}"
+        )
+        .into());
     }
-    blob.ok_or_else(|| "El shader del editor quedó vacío.".into())
+    blob.ok_or_else(|| {
+        tr!(
+            "El shader del editor quedó vacío.",
+            "The editor's shader is empty."
+        )
+        .into()
+    })
 }
 
 fn bytes(blob: &ID3DBlob) -> &[u8] {

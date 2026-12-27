@@ -99,9 +99,12 @@ fn duplicate(device: &ID3D11Device, monitor: Monitor) -> Result<IDXGIOutputDupli
         let adapter = device.cast::<IDXGIDevice>()?.GetAdapter()?;
         let mut index = 0;
         let output = loop {
-            let output = adapter
-                .EnumOutputs(index)
-                .map_err(|_| "La GPU principal no muestra la pantalla elegida.")?;
+            let output = adapter.EnumOutputs(index).map_err(|_| {
+                tr!(
+                    "La GPU principal no muestra la pantalla elegida.",
+                    "The main GPU doesn't drive the chosen display."
+                )
+            })?;
             if output.GetDesc()?.Monitor.0 == monitor.as_raw_hmonitor() {
                 break output.cast::<IDXGIOutput5>()?;
             }
@@ -160,8 +163,8 @@ impl AccessRecovery {
     /// Registra un corte; falla si se repiten demasiado.
     fn lose(&mut self, now: Instant) -> Result<()> {
         if self.without_frame >= Self::MAX_RECOVERIES {
-            return Err(format!(
-                "La pantalla se reabrió {} veces sin entregar video (DXGI_ERROR_ACCESS_LOST).",
+            return Err(trf!(
+                "La pantalla se reabrió {} veces sin entregar video (DXGI_ERROR_ACCESS_LOST).", "The display was reopened {} times without delivering video (DXGI_ERROR_ACCESS_LOST).",
                 self.without_frame
             )
             .into());
@@ -180,8 +183,8 @@ impl AccessRecovery {
             return Ok(false);
         };
         if now.duration_since(since) >= Self::DEADLINE {
-            return Err(format!(
-                "No se pudo retomar la captura de la pantalla tras {} intentos (DXGI_ERROR_ACCESS_LOST).",
+            return Err(trf!(
+                "No se pudo retomar la captura de la pantalla tras {} intentos (DXGI_ERROR_ACCESS_LOST).", "Couldn't resume display capture after {} attempts (DXGI_ERROR_ACCESS_LOST).",
                 self.attempts
             )
             .into());
@@ -254,8 +257,12 @@ impl ScreenCapture {
     /// Vuelve a duplicar la pantalla con el mismo dispositivo, del que dependen el
     /// codificador y el escalado.
     fn reopen(&mut self) -> Result<()> {
-        unsafe { self.device.device.GetDeviceRemovedReason() }
-            .map_err(|error| format!("Se perdió el dispositivo de la GPU: {error}"))?;
+        unsafe { self.device.device.GetDeviceRemovedReason() }.map_err(|error| {
+            trf!(
+                "Se perdió el dispositivo de la GPU: {error}",
+                "The GPU device was lost: {error}"
+            )
+        })?;
         let duplication = match duplicate(&self.device.device, self.monitor) {
             Ok(duplication) => duplication,
             Err(first) => {
@@ -266,7 +273,10 @@ impl ScreenCapture {
                 let monitor = Monitor::enumerate()?
                     .into_iter()
                     .find(|candidate| candidate.device_name().is_ok_and(|id| id == name))
-                    .ok_or("La pantalla ya no está conectada.")?;
+                    .ok_or(tr!(
+                        "La pantalla ya no está conectada.",
+                        "The display is no longer connected."
+                    ))?;
                 if monitor.as_raw_hmonitor() == self.monitor.as_raw_hmonitor() {
                     return Err(first);
                 }
@@ -400,14 +410,17 @@ impl ScreenCapture {
         let duplication = self
             .duplication
             .as_ref()
-            .ok_or("Pantalla en recuperación.")?;
+            .ok_or(tr!("Pantalla en recuperación.", "Display recovering."))?;
         match unsafe { duplication.AcquireNextFrame(self.wait_ms, &mut info, &mut resource) } {
             Ok(()) => self.holding = true,
             Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
             Err(error) => return Err(error.into()),
         }
         let texture: ID3D11Texture2D = resource
-            .ok_or("Windows no entregó la imagen de la pantalla.")?
+            .ok_or(tr!(
+                "Windows no entregó la imagen de la pantalla.",
+                "Windows didn't deliver the display image."
+            ))?
             .cast()?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { texture.GetDesc(&mut desc) };
@@ -436,10 +449,10 @@ impl Capture {
     pub fn open(target: CaptureTarget, include_cursor: bool, fps: u32) -> Result<Self> {
         match target {
             CaptureTarget::Monitor(index) => {
-                let monitor = Monitor::enumerate()?
-                    .get(index)
-                    .copied()
-                    .ok_or("La pantalla ya no está conectada.")?;
+                let monitor = Monitor::enumerate()?.get(index).copied().ok_or(tr!(
+                    "La pantalla ya no está conectada.",
+                    "The display is no longer connected."
+                ))?;
                 Ok(Self::Monitor(Box::new(ScreenCapture::open(monitor, fps)?)))
             }
             CaptureTarget::Window(handle) => Ok(Self::Window(Box::new(WindowCapture::open(
@@ -548,7 +561,10 @@ fn device_for_window(hwnd: HWND) -> Option<Device> {
                         None,
                         None,
                     )?;
-                    Ok(device.ok_or("Windows no devolvió un dispositivo.")?)
+                    Ok(device.ok_or(tr!(
+                        "Windows no devolvió un dispositivo.",
+                        "Windows didn't return a device."
+                    ))?)
                 })
                 .ok();
             }
@@ -574,15 +590,15 @@ impl WindowCapture {
         let capabilities = Capabilities::current()?;
         capabilities.check_window_capture(include_cursor)?;
         if !GraphicsCaptureSession::IsSupported()? {
-            return Err("Windows no permite capturar ventanas en este equipo o sesión. Prueba con la pantalla completa.".into());
+            return Err(tr!("Windows no permite capturar ventanas en este equipo o sesión. Prueba con la pantalla completa.", "Windows doesn't allow capturing windows on this PC or session. Try full screen.").into());
         }
         // Sólo consultar: RequestAccessAsync(Borderless) puede abrir un diálogo
         // de privacidad. Iniciar la grabación no concede ni cambia ese permiso.
         let access = AppCapability::Create(&HSTRING::from("graphicsCaptureWithoutBorder"))
             .and_then(|capability| capability.CheckAccess())
             .map_err(|error| {
-                format!(
-                    "No se pudo comprobar el permiso de captura de ventana sin borde: {error}. Elige la pantalla completa (DXGI) para grabar sin borde amarillo."
+                trf!(
+                    "No se pudo comprobar el permiso de captura de ventana sin borde: {error}. Elige la pantalla completa (DXGI) para grabar sin borde amarillo.", "Couldn't check the borderless window capture permission: {error}. Choose full screen (DXGI) to record without a yellow border."
                 )
             })?;
         require_borderless_access(access)?;
@@ -619,22 +635,25 @@ impl WindowCapture {
         session
             .SetIsCursorCaptureEnabled(include_cursor)
             .map_err(|error| {
-                format!("No se pudo aplicar la opción del cursor a la captura de ventana: {error}")
+                trf!(
+                    "No se pudo aplicar la opción del cursor a la captura de ventana: {error}",
+                    "Couldn't apply the cursor option to the window capture: {error}"
+                )
             })?;
         // El setter puede tener éxito y ser ignorado sin permiso: comprobarlo
         // antes de crear la sesión no permite continuar silenciosamente con borde.
         // Otra aplicación que capture esta ventana puede exigir su propio borde.
         session.SetIsBorderRequired(false).map_err(|error| {
-            format!(
-                "Windows no permite quitar el borde de esta ventana: {error}. Elige la pantalla completa (DXGI) para grabar sin borde amarillo."
+            trf!(
+                "Windows no permite quitar el borde de esta ventana: {error}. Elige la pantalla completa (DXGI) para grabar sin borde amarillo.", "Windows doesn't allow removing this window's border: {error}. Choose full screen (DXGI) to record without a yellow border."
             )
         })?;
         if session.IsBorderRequired().map_err(|error| {
-            format!(
-                "No se pudo verificar la captura de ventana sin borde: {error}. Elige la pantalla completa (DXGI)."
+            trf!(
+                "No se pudo verificar la captura de ventana sin borde: {error}. Elige la pantalla completa (DXGI).", "Couldn't verify borderless window capture: {error}. Choose full screen (DXGI)."
             )
         })? {
-            return Err("Windows exige un borde para esta ventana. Elige la pantalla completa (DXGI) para grabar sin borde amarillo.".into());
+            return Err(tr!("Windows exige un borde para esta ventana. Elige la pantalla completa (DXGI) para grabar sin borde amarillo.", "Windows requires a border for this window. Choose full screen (DXGI) to record without a yellow border.").into());
         }
         session.StartCapture()?;
         Ok(Self {
@@ -703,7 +722,7 @@ impl WindowCapture {
         if self.last_check.elapsed() >= Duration::from_millis(250) {
             self.last_check = Instant::now();
             if !unsafe { IsWindow(Some(self.hwnd)) }.as_bool() {
-                return Err("La ventana se cerró.".into());
+                return Err(tr!("La ventana se cerró.", "The window closed.").into());
             }
         }
         Ok(())
@@ -712,7 +731,7 @@ impl WindowCapture {
 
 fn require_borderless_access(access: AppCapabilityAccessStatus) -> Result<()> {
     if access != AppCapabilityAccessStatus::Allowed {
-        return Err("Windows no ha autorizado la captura de ventana sin borde. Se requiere el permiso de captura sin borde para Cut; elige la pantalla completa (DXGI) para grabar sin borde amarillo.".into());
+        return Err(tr!("Windows no ha autorizado la captura de ventana sin borde. Se requiere el permiso de captura sin borde para Cut; elige la pantalla completa (DXGI) para grabar sin borde amarillo.", "Windows hasn't authorized borderless window capture. Cut needs the borderless capture permission; choose full screen (DXGI) to record without a yellow border.").into());
     }
     Ok(())
 }

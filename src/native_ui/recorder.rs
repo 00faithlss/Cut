@@ -55,7 +55,7 @@ impl Studio {
                         .text_size(px(13.))
                         .line_height(relative(1.6))
                         .text_color(th.secondary)
-                        .child("Graba desde ahora hasta que la detengas. Sirve para partidas completas o tutoriales."),
+                        .child(tr!("Graba desde ahora hasta que la detengas. Sirve para partidas completas o tutoriales.", "Records from now until you stop it. Great for full matches or tutorials.")),
                 )
                 .child(button_key(
                     ghost(th, "record-start")
@@ -66,7 +66,7 @@ impl Studio {
                         .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(div().size(px(12.)).rounded_full().bg(th.record()))
-                        .child("Iniciar grabación")
+                        .child(tr!("Iniciar grabación", "Start recording"))
                         .on_click(cx.listener(|this, _, _, _| this.controller.send(C::Record))),
                     false,
                 )),
@@ -109,7 +109,7 @@ impl Studio {
                                                 },
                                             ),
                                     )
-                                    .child("Grabando"),
+                                    .child(tr!("Grabando", "Recording")),
                             )
                             .child(
                                 div()
@@ -141,7 +141,7 @@ impl Studio {
                                     .px(px(16.))
                                     .rounded(px(15.))
                                     .text_size(px(13.))
-                                    .child("Descartar")
+                                    .child(tr!("Descartar", "Discard"))
                                     .on_click(cx.listener(|this, _, _, _| {
                                         this.controller.send(C::RecordDiscard);
                                     })),
@@ -163,7 +163,7 @@ impl Studio {
                                     .text_color(hex(0xFFFFFF))
                                     .whitespace_nowrap()
                                     .child(div().size(px(12.)).rounded(px(3.)).bg(hex(0xFFFFFF)))
-                                    .child("Detener y guardar")
+                                    .child(tr!("Detener y guardar", "Stop and save"))
                                     .on_click(
                                         cx.listener(|this, _, _, _| {
                                             this.controller.send(C::Record);
@@ -186,13 +186,11 @@ impl Studio {
                     .items_center()
                     .justify_between()
                     .gap(px(12.))
-                    .child(h2("Grabación manual"))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(th.muted)
-                            .child("El replay sigue funcionando."),
-                    ),
+                    .child(h2(tr!("Grabación manual", "Manual recording")))
+                    .child(div().text_size(px(12.)).text_color(th.muted).child(tr!(
+                        "El replay sigue funcionando.",
+                        "The replay keeps running."
+                    ))),
             )
             .child(body)
             .when(!done.is_empty(), |d| {

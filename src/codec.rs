@@ -248,7 +248,11 @@ impl Parameters {
     /// Contenido de `hvcC` o `av1C`.
     pub fn record(&self) -> Result<Vec<u8>> {
         match self.codec {
-            Codec::H264 => Err("H.264 ya tiene su descripción.".into()),
+            Codec::H264 => Err(tr!(
+                "H.264 ya tiene su descripción.",
+                "H.264 already has its description."
+            )
+            .into()),
             Codec::Hevc => self.hevc_record(),
             Codec::Av1 => self.av1_record(),
         }
@@ -257,7 +261,10 @@ impl Parameters {
     fn hevc_record(&self) -> Result<Vec<u8>> {
         let sps = unescaped(&self.sps);
         // Tras la cabecera de 2 bytes y el byte de capas va el perfil: 12 bytes.
-        let profile = sps.get(3..15).ok_or("El SPS de HEVC está incompleto.")?;
+        let profile = sps.get(3..15).ok_or(tr!(
+            "El SPS de HEVC está incompleto.",
+            "The HEVC SPS is incomplete."
+        ))?;
         let mut record = vec![1];
         record.extend_from_slice(profile);
         let layers = sps[2] >> 1 & 7;
@@ -276,7 +283,9 @@ impl Parameters {
         ]);
         for (kind, nal) in [(VPS, &self.vps), (SPS, &self.sps), (PPS, &self.pps)] {
             if nal.is_empty() {
-                return Err("Faltan parámetros de HEVC.".into());
+                return Err(
+                    tr!("Faltan parámetros de HEVC.", "HEVC parameters are missing.").into(),
+                );
             }
             record.extend_from_slice(&[0x80 | kind, 0, 1]);
             record.extend_from_slice(&u16::try_from(nal.len())?.to_be_bytes());
@@ -286,7 +295,10 @@ impl Parameters {
     }
 
     fn av1_record(&self) -> Result<Vec<u8>> {
-        let payload = obu_payload(&self.sps).ok_or("La cabecera de AV1 está incompleta.")?;
+        let payload = obu_payload(&self.sps).ok_or(tr!(
+            "La cabecera de AV1 está incompleta.",
+            "The AV1 header is incomplete."
+        ))?;
         let (profile, level, tier) = av1_level(payload);
         let mut record = vec![
             0x81,

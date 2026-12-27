@@ -27,12 +27,29 @@ mod viewer;
 mod welcome;
 mod widgets;
 
-use crate::{audio, controller::Command as C, hotkey::Binding, link::Page};
+use crate::{
+    audio,
+    controller::Command as C,
+    hotkey::Binding,
+    lang::{Label, text},
+    link::Page,
+};
 use gpui::{prelude::*, *};
 use raw_window_handle::HasWindowHandle;
 use select::Select;
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 use theme::{Theme, px};
+
+// Los avisos llegan escritos: pueden venir de antes de cambiar el idioma.
+const SAVED: [Label; 2] = [
+    text("Clip guardado", "Clip saved"),
+    text("Pantallazo guardado", "Screenshot saved"),
+];
+const NEW_VERSION: Label = text(
+    "Hay una actualización disponible.",
+    "There's an update available.",
+);
+const FAILED: Label = text("No se pudo", "Couldn't");
 
 /// Durante la reproducción, avanzar con el refresco de la pantalla. Una espera
 /// fija de 15 ms limitaba incluso los clips de 90 y 120 FPS a menos de 67 FPS.
@@ -98,11 +115,11 @@ impl Shortcut {
 
     fn name(self) -> &'static str {
         match self {
-            Self::Save => "Guardar clip",
-            Self::Short => "Guardar clip corto",
-            Self::Record => "Grabación manual",
-            Self::Shot => "Sacar pantallazo",
-            Self::Talk => "Pulsar para hablar",
+            Self::Save => tr!("Guardar clip", "Save clip"),
+            Self::Short => tr!("Guardar clip corto", "Save short clip"),
+            Self::Record => tr!("Grabación manual", "Manual recording"),
+            Self::Shot => tr!("Sacar pantallazo", "Take screenshot"),
+            Self::Talk => tr!("Pulsar para hablar", "Push to talk"),
         }
     }
 
@@ -281,6 +298,14 @@ struct Fades {
     tape: motion::Shown<()>,
 }
 
+fn window_title(library: bool) -> &'static str {
+    if library {
+        tr!("Cut Biblioteca", "Cut Library")
+    } else {
+        "Cut"
+    }
+}
+
 impl Studio {
     fn theme(&self) -> Theme {
         if self.light {
@@ -328,13 +353,23 @@ impl Studio {
         cx.notify();
     }
 
+    /// Pone en marcha el idioma elegido. Los textos se escriben al dibujar; solo hay que
+    /// rehacer lo que quedó guardado con el otro.
+    fn sync_language(&mut self) {
+        crate::lang::apply(self.prefs.language);
+        self.boards = Default::default();
+        tray::rename(self.hwnd, window_title(self.library));
+    }
+
     /// Guarda las preferencias. La ventana principal y la Biblioteca son procesos
     /// distintos con su propia copia: cada una escribe solo lo suyo sobre lo que hay en el
     /// disco, para no deshacer lo que cambió la otra.
     fn persist(&self) {
         if let Err(e) = self.prefs.save(self.library) {
-            self.controller
-                .send(C::Error(format!("No se pudo guardar la apariencia: {e}")));
+            self.controller.send(C::Error(trf!(
+                "No se pudo guardar la apariencia: {e}",
+                "Couldn't save the appearance: {e}"
+            )));
         }
     }
 
@@ -520,7 +555,11 @@ impl Studio {
             return;
         }
         if !binding.valid() {
-            self.flash = "Elige una tecla, un botón del mouse o una combinación válida.".into();
+            self.flash = tr!(
+                "Elige una tecla, un botón del mouse o una combinación válida.",
+                "Choose a valid key, mouse button, or combination."
+            )
+            .into();
             return;
         }
         self.flash = "".into();
@@ -592,7 +631,12 @@ impl Studio {
         if self.key_of(shortcut).is_some() {
             self.set_extra(shortcut, None);
             self.send_extra();
-            self.flash = format!("Atajo de {} desactivado.", shortcut.name().to_lowercase()).into();
+            self.flash = trf!(
+                "Atajo de {} desactivado.",
+                "{} shortcut turned off.",
+                shortcut.name().to_lowercase()
+            )
+            .into();
             return;
         }
         let key = match shortcut {
@@ -613,7 +657,11 @@ impl Studio {
             self.last_talk = Some(current);
             s.push_to_talk = None;
             self.send_audio(s);
-            self.flash = "Pulsar para hablar desactivado.".into();
+            self.flash = tr!(
+                "Pulsar para hablar desactivado.",
+                "Push to talk turned off."
+            )
+            .into();
         } else if let Some(key) = self
             .last_talk
             .filter(|k| self.key_owner(Shortcut::Talk, *k).is_none() && k.valid_talk())
@@ -633,7 +681,7 @@ impl Studio {
         if !sources.iter().any(|s| s.id == "mic") {
             sources.push(audio::Source {
                 id: "mic".into(),
-                label: "Micrófono".into(),
+                label: tr!("Micrófono", "Microphone").into(),
             });
         }
         sources
@@ -1061,15 +1109,20 @@ impl Studio {
     fn notice_toast(&mut self, th: &Theme) -> Option<AnyElement> {
         let text = &self.state.notice;
         let quiet = text.is_empty()
-            || text.starts_with("Clip guardado")
-            || text.starts_with("Pantallazo guardado")
+            || SAVED.iter().any(|saved| saved.starts(text))
             // La tarjeta de arriba a la derecha ya lo anuncia.
-            || text == "Hay una actualización disponible.";
+            || NEW_VERSION.is(text);
         let wanted = (!quiet).then(|| text.clone());
         let (text, shown) = self.fades.toast.step(wanted, &mut self.beat)?;
-        let bad = text.starts_with("No se pudo")
-            || text.contains("inválid")
-            || text.contains("Elige un atajo");
+        let bad = FAILED.starts(&text)
+            || [
+                "nválid",
+                "nvalid",
+                "Elige un atajo",
+                "shortcut that's different",
+            ]
+            .iter()
+            .any(|part| text.contains(part));
         Some(
             div()
                 .id("notice-toast")
@@ -1101,18 +1154,18 @@ impl Studio {
         let progress = self.state.progress;
         let ready = self.state.update_ready;
         let detail = match progress {
-            Some(p) => format!("Descargando… {p} %"),
+            Some(p) => trf!("Descargando… {p} %", "Downloading… {p}%"),
             None if ready => {
-                "Ya está descargada. Se instalará cuando dejes de usar el equipo unos minutos."
+                tr!("Ya está descargada. Se instalará cuando dejes de usar el equipo unos minutos.", "Already downloaded. It will install when you've been away from your PC for a few minutes.")
                     .to_string()
             }
-            None => "Incluye arreglos y mejoras. Cut se cierra un momento y vuelve a abrirse."
+            None => tr!("Incluye arreglos y mejoras. Cut se cierra un momento y vuelve a abrirse.", "Includes fixes and improvements. Cut closes for a moment and reopens.")
                 .to_string(),
         };
         let action = if ready {
-            "Instalar ahora"
+            tr!("Instalar ahora", "Install now")
         } else {
-            "Actualizar"
+            tr!("Actualizar", "Update")
         };
         let accent = th.accent;
         Some(
@@ -1161,7 +1214,11 @@ impl Studio {
                                     div()
                                         .text_size(px(14.))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child(format!("Cut {} disponible", update.version)),
+                                        .child(trf!(
+                                            "Cut {} disponible",
+                                            "Cut {} available",
+                                            update.version
+                                        )),
                                 )
                                 .child(
                                     div()
@@ -1225,9 +1282,9 @@ impl Studio {
             .map(|s| s.label.clone())
             .unwrap_or_else(|| {
                 if p.monitor {
-                    "Pantalla completa".into()
+                    tr!("Pantalla completa", "Full screen").into()
                 } else {
-                    "Ventana del juego".into()
+                    tr!("Ventana del juego", "Game window").into()
                 }
             })
     }
@@ -1335,9 +1392,10 @@ impl Render for Studio {
                     || s.gallery.menu.take().is_some()
                 {
                 } else if s.conflict.take().is_some() {
-                    s.flash = "Los atajos no cambiaron.".into();
+                    s.flash =
+                        tr!("Los atajos no cambiaron.", "Your shortcuts didn't change.").into();
                 } else if s.editing.is_some() {
-                    s.cancel_edit("Edición cancelada.");
+                    s.cancel_edit(tr!("Edición cancelada.", "Edit canceled."));
                 } else if s.news {
                     s.close_news(cx);
                 } else if s.tour.is_some() {
@@ -1436,7 +1494,7 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(1000.), px(680.))),
                     titlebar: Some(TitlebarOptions {
-                        title: Some(if library { "Cut Biblioteca" } else { "Cut" }.into()),
+                        title: Some(window_title(library).into()),
                         appears_transparent: true,
                         ..Default::default()
                     }),
@@ -1597,7 +1655,9 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                                 this.editing = None;
                                                 this.controller.send(C::Editing(false));
                                                 if binding.is_escape() {
-                                                    this.flash = "Edición cancelada.".into();
+                                                    this.flash =
+                                                        tr!("Edición cancelada.", "Edit canceled.")
+                                                            .into();
                                                 } else {
                                                     this.captured(target, binding);
                                                 }
@@ -1623,6 +1683,7 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                             visible && (restored || this.frame % 13 == 0);
                                         if refresh_prefs && this.library {
                                             let disk = preferences::Preferences::load();
+                                            let language = disk.language;
                                             redraw |= disk.hover_preview
                                                 != this.prefs.hover_preview
                                                 || disk.limit != this.prefs.limit
@@ -1632,6 +1693,11 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                                 library_list: this.prefs.library_list,
                                                 ..disk
                                             };
+                                            if language.is_english() != crate::lang::english() {
+                                                redraw = true;
+                                                this.sync_language();
+                                                this.sync_theme(cx);
+                                            }
                                         }
                                         if refresh_prefs && (this.prefs.system || this.library) {
                                             let light = this.prefs.is_light();

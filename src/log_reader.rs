@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::lang::{Label, text};
 use crate::logs::{self, Level};
 
 /// Los procesos que escriben registros, por el nombre de su archivo.
@@ -58,11 +59,11 @@ pub enum Show {
 }
 
 impl Show {
-    pub const ALL: [(Self, &'static str); 4] = [
-        (Self::Events, "Sucesos"),
-        (Self::Problems, "Avisos"),
-        (Self::Errors, "Errores"),
-        (Self::All, "Todo"),
+    pub const ALL: [(Self, Label); 4] = [
+        (Self::Events, text("Sucesos", "Events")),
+        (Self::Problems, text("Avisos", "Warnings")),
+        (Self::Errors, text("Errores", "Errors")),
+        (Self::All, text("Todo", "All")),
     ];
 
     pub fn has(self, level: Level) -> bool {

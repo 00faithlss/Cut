@@ -113,10 +113,14 @@ fn installer(release: &Release, published: &str, name: &str) -> Option<Update> {
 }
 
 pub fn check() -> crate::replay::Result<Option<Update>> {
-    let installed =
-        version(env!("CARGO_PKG_VERSION")).ok_or("La versión local de Cut es inválida.")?;
-    let system =
-        std::env::var_os("SystemRoot").ok_or("Windows no indicó su directorio de sistema.")?;
+    let installed = version(env!("CARGO_PKG_VERSION")).ok_or(tr!(
+        "La versión local de Cut es inválida.",
+        "Cut's local version is invalid."
+    ))?;
+    let system = std::env::var_os("SystemRoot").ok_or(tr!(
+        "Windows no indicó su directorio de sistema.",
+        "Windows didn't report its system directory."
+    ))?;
     let output = Command::new(PathBuf::from(system).join("System32").join("curl.exe"))
         .args([
             "--disable",
@@ -136,7 +140,11 @@ pub fn check() -> crate::replay::Result<Option<Update>> {
         .creation_flags(CREATE_NO_WINDOW.0)
         .output()?;
     if !output.status.success() {
-        return Err("GitHub no respondió con un release accesible.".into());
+        return Err(tr!(
+            "GitHub no respondió con un release accesible.",
+            "GitHub didn't respond with an accessible release."
+        )
+        .into());
     }
     Ok(newer_release(
         serde_json::from_slice(&output.stdout)?,
@@ -145,10 +153,9 @@ pub fn check() -> crate::replay::Result<Option<Update>> {
 }
 
 fn system_tool(name: &str) -> std::io::Result<PathBuf> {
-    Ok(PathBuf::from(
-        std::env::var_os("SystemRoot")
-            .ok_or_else(|| std::io::Error::other("No se encontró Windows."))?,
-    )
+    Ok(PathBuf::from(std::env::var_os("SystemRoot").ok_or_else(|| {
+        std::io::Error::other(tr!("No se encontró Windows.", "Windows wasn't found."))
+    })?)
     .join("System32")
     .join(name))
 }
@@ -215,7 +222,11 @@ pub fn download(update: &Update, mut progress: impl FnMut(u64)) -> crate::replay
         thread::sleep(Duration::from_millis(400));
     };
     if !status.success() || fs::metadata(&download.path)?.len() != update.size {
-        return Err("La descarga se interrumpió. Puedes volver a intentarlo.".into());
+        return Err(tr!(
+            "La descarga se interrumpió. Puedes volver a intentarlo.",
+            "The download was interrupted. You can try again."
+        )
+        .into());
     }
     let verified = Command::new(system_tool("WindowsPowerShell/v1.0/powershell.exe")?)
         .args(["-NoProfile","-NonInteractive","-Command","$ErrorActionPreference='Stop'; $hash=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($env:CUT_UPDATE_FILE))).Replace('-',''); if($hash -ine $env:CUT_UPDATE_HASH){exit 1}"])
@@ -223,7 +234,11 @@ pub fn download(update: &Update, mut progress: impl FnMut(u64)) -> crate::replay
         .env_remove("PSModulePath")
         .creation_flags(CREATE_NO_WINDOW.0).status()?;
     if !verified.success() {
-        return Err("La descarga no pasó la verificación SHA-256. Vuelve a intentarlo.".into());
+        return Err(tr!(
+            "La descarga no pasó la verificación SHA-256. Vuelve a intentarlo.",
+            "The download failed SHA-256 verification. Try again."
+        )
+        .into());
     }
     progress(100);
     Ok(download)
@@ -231,7 +246,11 @@ pub fn download(update: &Update, mut progress: impl FnMut(u64)) -> crate::replay
 
 pub fn install(download: Download) -> crate::replay::Result<()> {
     if crate::instance::editor_is_open() {
-        return Err("Cierra Cut Editor para instalar la actualización.".into());
+        return Err(tr!(
+            "Cierra Cut Editor para instalar la actualización.",
+            "Close Cut Editor to install the update."
+        )
+        .into());
     }
     let exe = std::env::current_exe()?;
     let script = r#"

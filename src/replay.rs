@@ -50,9 +50,11 @@ const MAX_FRAME_DELAY: Duration = Duration::from_secs(3);
 
 fn check_freshness(latest: Duration, now: Duration) -> Result<()> {
     if now.saturating_sub(latest) > MAX_FRAME_DELAY {
-        return Err(
-            "La captura se interrumpió. Espera a que el replay reciba video reciente.".into(),
-        );
+        return Err(tr!(
+            "La captura se interrumpió. Espera a que el replay reciba video reciente.",
+            "Capture was interrupted. Wait for the replay to receive recent video."
+        )
+        .into());
     }
     Ok(())
 }
@@ -109,7 +111,7 @@ impl Profile {
             || ![10, 20, 40, 80].contains(&self.bitrate)
             || ![15, 30, 60, 120, 300, 600].contains(&self.seconds)
         {
-            return Err("Perfil de captura inválido.".into());
+            return Err(tr!("Perfil de captura inválido.", "Invalid capture profile.").into());
         }
         Ok((self.height * 16 / 9, self.height))
     }

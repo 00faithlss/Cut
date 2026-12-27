@@ -19,6 +19,7 @@ use super::{
     clip::{self, Clip, Index, Sample},
     video::{self, describe, texture},
 };
+use crate::lang::{Label, text};
 use crate::{
     codec::{Bits, Codec, hevc_kind, unescaped},
     replay::Result,
@@ -27,7 +28,10 @@ use crate::{
 const NONE: u8 = 0xFF;
 /// La GPU sigue ocupada con la imagen anterior.
 const E_PENDING: HRESULT = HRESULT(0x8000_000Au32 as i32);
-const UNSUPPORTED: &str = "Este video HEVC usa una función que Cut no admite.";
+const UNSUPPORTED: Label = text(
+    "Este video HEVC usa una función que Cut no admite.",
+    "This HEVC video uses a feature Cut doesn't support.",
+);
 
 /// La GPU ofrece el decodificador HEVC de 8 bits.
 pub fn available() -> bool {
@@ -61,7 +65,7 @@ fn ref_set(bits: &mut Bits, index: usize, known: &[RefSet]) -> Result<(RefSet, u
         let base = index
             .checked_sub(back)
             .and_then(|i| known.get(i))
-            .ok_or(UNSUPPORTED)?;
+            .ok_or(UNSUPPORTED.get())?;
         let sign = bits.bit() as i32;
         let delta = (1 - 2 * sign) * (bits.ue() as i32 + 1);
         // Las referencias de la base en su orden, y al final la propia base.
@@ -111,7 +115,7 @@ fn ref_set(bits: &mut Bits, index: usize, known: &[RefSet]) -> Result<(RefSet, u
     }
     let (before, after) = (bits.ue(), bits.ue());
     if before + after > 16 || bits.past_end() {
-        return Err(UNSUPPORTED.into());
+        return Err(UNSUPPORTED.get().into());
     }
     let mut set = RefSet::default();
     let mut poc = 0;
@@ -172,7 +176,7 @@ impl Sps {
         bits.ue();
         // Solo 4:2:0.
         if bits.ue() != 1 {
-            return Err(UNSUPPORTED.into());
+            return Err(UNSUPPORTED.get().into());
         }
         let mut sps = Self {
             width: bits.ue(),
@@ -186,7 +190,7 @@ impl Sps {
         }
         // Solo 8 bits.
         if bits.ue() != 0 || bits.ue() != 0 {
-            return Err(UNSUPPORTED.into());
+            return Err(UNSUPPORTED.get().into());
         }
         sps.poc_bits = bits.ue() + 4;
         let first = if bits.flag() { 0 } else { layers };
@@ -201,7 +205,7 @@ impl Sps {
         sps.scaling = bits.flag();
         // Las matrices propias no las usa ningún codificador de captura.
         if sps.scaling && bits.flag() {
-            return Err(UNSUPPORTED.into());
+            return Err(UNSUPPORTED.get().into());
         }
         sps.amp = bits.flag();
         sps.sao = bits.flag();
@@ -211,7 +215,7 @@ impl Sps {
         }
         let sets = bits.ue() as usize;
         if sets > 64 {
-            return Err(UNSUPPORTED.into());
+            return Err(UNSUPPORTED.get().into());
         }
         // Dentro del SPS, cada conjunto solo conoce los anteriores.
         for index in 0..sets {
@@ -235,7 +239,7 @@ impl Sps {
             && sps.buffering < 16
             && sps.blocks[..2].iter().all(|b| *b < 4);
         if bits.past_end() || !sane {
-            return Err(UNSUPPORTED.into());
+            return Err(UNSUPPORTED.get().into());
         }
         Ok(sps)
     }
@@ -314,7 +318,7 @@ impl Pps {
         if tiles {
             let (columns, rows) = (bits.ue(), bits.ue());
             if columns > 19 || rows > 21 {
-                return Err(UNSUPPORTED.into());
+                return Err(UNSUPPORTED.get().into());
             }
             let (mut widths, mut heights) = (Vec::new(), Vec::new());
             if !bits.flag() {
@@ -333,13 +337,13 @@ impl Pps {
             }
         }
         if bits.flag() {
-            return Err(UNSUPPORTED.into());
+            return Err(UNSUPPORTED.get().into());
         }
         pps.lists_modification = bits.flag();
         pps.merge_level = bits.ue();
         pps.header_extension = bits.flag();
         if bits.past_end() {
-            return Err(UNSUPPORTED.into());
+            return Err(UNSUPPORTED.get().into());
         }
         Ok(pps)
     }
@@ -368,7 +372,11 @@ impl Slice {
         let kind = hevc_kind(nal);
         bits.skip(16);
         if !bits.flag() {
-            return Err("El fotograma HEVC está incompleto.".into());
+            return Err(tr!(
+                "El fotograma HEVC está incompleto.",
+                "The HEVC frame is incomplete."
+            )
+            .into());
         }
         if (16..=23).contains(&kind) {
             bits.skip(1);
@@ -395,7 +403,7 @@ impl Slice {
             } else {
                 0
             };
-            slice.set = sps.sets.get(index).cloned().ok_or(UNSUPPORTED)?;
+            slice.set = sps.sets.get(index).cloned().ok_or(UNSUPPORTED.get())?;
         } else {
             let start = bits.at;
             (slice.set, slice.set_base) = ref_set(&mut bits, sps.sets.len(), &sps.sets)?;
@@ -406,14 +414,14 @@ impl Slice {
             let from_sps = if known > 0 { bits.ue() } else { 0 };
             let total = from_sps + bits.ue();
             if total > 16 {
-                return Err(UNSUPPORTED.into());
+                return Err(UNSUPPORTED.get().into());
             }
             let mut msb = 0;
             for i in 0..total {
                 let (lsb, used) = if i < from_sps {
                     let width = u32::BITS - known.saturating_sub(1).leading_zeros();
                     let index = if known > 1 { bits.read(width) } else { 0 };
-                    *sps.long_refs.get(index as usize).ok_or(UNSUPPORTED)?
+                    *sps.long_refs.get(index as usize).ok_or(UNSUPPORTED.get())?
                 } else {
                     (bits.read(sps.poc_bits), bits.flag())
                 };
@@ -437,7 +445,7 @@ impl Slice {
             }
         }
         if bits.past_end() {
-            return Err(UNSUPPORTED.into());
+            return Err(UNSUPPORTED.get().into());
         }
         Ok(slice)
     }
@@ -536,13 +544,20 @@ impl Decoder {
     pub fn open(path: &Path, device: &ID3D11Device) -> Result<Self> {
         let index = clip::index(path)?
             .filter(|index| index.parameters.codec == Codec::Hevc)
-            .ok_or("Windows no puede reproducir este formato de video.")?;
+            .ok_or(tr!(
+                "Windows no puede reproducir este formato de video.",
+                "Windows can't play this video format."
+            ))?;
         Self::new(File::open(path)?, index, device)
     }
 
     fn new(file: File, index: Index, device: &ID3D11Device) -> Result<Self> {
         if !offers(device) {
-            return Err("Tu GPU no puede reproducir HEVC.".into());
+            return Err(tr!(
+                "Tu GPU no puede reproducir HEVC.",
+                "Your GPU can't play HEVC."
+            )
+            .into());
         }
         let sps = Sps::parse(&index.parameters.sps)?;
         let pps = Pps::parse(&index.parameters.pps)?;
@@ -585,7 +600,10 @@ impl Decoder {
                     config.ConfigBitstreamRaw == 1
                         && config.guidConfigBitstreamEncryption == GUID::from_u128(NO_ENCRYPT)
                 })
-                .ok_or("La GPU no ofrece una configuración HEVC compatible.")?;
+                .ok_or(tr!(
+                    "La GPU no ofrece una configuración HEVC compatible.",
+                    "The GPU has no compatible HEVC configuration."
+                ))?;
             let decoder = video.CreateVideoDecoder(&wanted, &config)?;
             let views = (0..count)
                 .map(|slice| {
@@ -707,19 +725,28 @@ impl Decoder {
             let nal = rest
                 .get(4..4 + size)
                 .filter(|nal| nal.len() > 2)
-                .ok_or("El fotograma HEVC está dañado.")?;
+                .ok_or(tr!(
+                    "El fotograma HEVC está dañado.",
+                    "The HEVC frame is damaged."
+                ))?;
             if hevc_kind(nal) < 32 {
                 slices.push(nal);
             }
             rest = &rest[4 + size..];
         }
-        let first = slices.first().ok_or("Falta la imagen de un fotograma.")?;
+        let first = slices.first().ok_or(tr!(
+            "Falta la imagen de un fotograma.",
+            "A frame's image is missing."
+        ))?;
         let slice = Slice::parse(first, &self.sps, &self.pps)?;
         let poc = self.order(&slice);
         let (before, after, long) = self.keep(&slice, poc);
         let slot = (0..self.views.len())
             .find(|slot| self.references.iter().all(|r| r.slot != *slot))
-            .ok_or("El video HEVC usa demasiadas referencias.")?;
+            .ok_or(tr!(
+                "El video HEVC usa demasiadas referencias.",
+                "The HEVC video uses too many references."
+            ))?;
         let params = self.params(&slice, poc, slot, [&before, &after, &long]);
         self.submit(slot, &params, &slices)?;
         self.references.push(Reference {
@@ -1001,7 +1028,11 @@ impl Decoder {
             }
             self.video.ReleaseDecoderBuffer(&self.decoder, kind)?;
             if !fits {
-                return Err("El fotograma HEVC es demasiado grande.".into());
+                return Err(tr!(
+                    "El fotograma HEVC es demasiado grande.",
+                    "The HEVC frame is too large."
+                )
+                .into());
             }
             Ok(D3D11_VIDEO_DECODER_BUFFER_DESC {
                 BufferType: kind,

@@ -5,6 +5,7 @@ use super::{
     theme::{self, Theme, hexa, px},
     widgets::{self, cta, ghost, icon, kbd, mark, mono_text},
 };
+use crate::lang::{Label, text};
 use gpui::{prelude::*, *};
 use std::{
     cell::{Cell, RefCell},
@@ -27,51 +28,75 @@ pub(super) enum Spot {
 struct Step {
     /// Lo que se señala y la pestaña donde está; sin nada, la tarjeta va al centro.
     spot: Option<(Spot, Tab)>,
-    title: &'static str,
+    title: Label,
     /// `{clip}` es lo que dura un clip y `{tecla}`, el atajo para guardarlo.
-    body: &'static str,
+    body: Label,
 }
 
 const STEPS: [Step; 8] = [
     Step {
         spot: None,
-        title: "Te damos la bienvenida a Cut",
-        body: "Cut graba mientras juegas y recuerda solo {clip}. Cuando pase algo bueno, lo guardas, aunque ya haya pasado.",
+        title: text("Te damos la bienvenida a Cut", "Welcome to Cut"),
+        body: text(
+            "Cut graba mientras juegas y recuerda solo {clip}. Cuando pase algo bueno, lo guardas, aunque ya haya pasado.",
+            "Cut records while you play and only remembers {clip}. When something good happens, you save it, even after the fact.",
+        ),
     },
     Step {
         spot: Some((Spot::Replay, Tab::Capture)),
-        title: "Guarda lo que acaba de pasar",
-        body: "Pulsa {tecla} sin salir del juego, o usa este botón. Cut guarda {clip} como un video.",
+        title: text("Guarda lo que acaba de pasar", "Save what just happened"),
+        body: text(
+            "Pulsa {tecla} sin salir del juego, o usa este botón. Cut guarda {clip} como un video.",
+            "Press {tecla} without leaving the game, or use this button. Cut saves {clip} as a video.",
+        ),
     },
     Step {
         spot: Some((Spot::Mixer, Tab::Capture)),
-        title: "Elige qué se oye",
-        body: "Aquí ves lo que suena en tu PC y tu micrófono. Apaga lo que no quieras en tus clips y ajusta el volumen del resto.",
+        title: text("Elige qué se oye", "Choose what gets recorded"),
+        body: text(
+            "Aquí ves lo que suena en tu PC y tu micrófono. Apaga lo que no quieras en tus clips y ajusta el volumen del resto.",
+            "Here you see what's playing on your PC and your microphone. Turn off what you don't want in your clips and adjust the volume of the rest.",
+        ),
     },
     Step {
         spot: Some((Spot::Clips, Tab::Clips)),
-        title: "Decide cómo se graba",
-        body: "En Clips eliges entre la pantalla completa o solo el juego, cuánto dura cada clip, su calidad y la carpeta donde se guarda.",
+        title: text("Decide cómo se graba", "Decide how it records"),
+        body: text(
+            "En Clips eliges entre la pantalla completa o solo el juego, cuánto dura cada clip, su calidad y la carpeta donde se guarda.",
+            "In Clips you choose between the full screen or just the game, how long each clip is, its quality, and the folder where it's saved.",
+        ),
     },
     Step {
         spot: Some((Spot::Library, Tab::Capture)),
-        title: "Encuentra tus clips",
-        body: "La Biblioteca los reúne en su propia ventana. Míralos, marca tus favoritos y usa «Copiar para Discord» para pegarlos en un chat.",
+        title: text("Encuentra tus clips", "Find your clips"),
+        body: text(
+            "La Biblioteca los reúne en su propia ventana. Míralos, marca tus favoritos y usa «Copiar para Discord» para pegarlos en un chat.",
+            "The Library gathers them in its own window. Watch them, mark your favorites, and use “Copy for Discord” to paste them in a chat.",
+        ),
     },
     Step {
         spot: Some((Spot::Editor, Tab::Capture)),
-        title: "Edítalos sin salir de Cut",
-        body: "En el Editor recortas, unes videos y agregas texto, zoom o cámara lenta. Al exportar se crea un video nuevo y tu clip sigue igual.",
+        title: text("Edítalos sin salir de Cut", "Edit them without leaving Cut"),
+        body: text(
+            "En el Editor recortas, unes videos y agregas texto, zoom o cámara lenta. Al exportar se crea un video nuevo y tu clip sigue igual.",
+            "In the Editor you trim, join videos, and add text, zoom, or slow motion. Exporting creates a new video and your clip stays the same.",
+        ),
     },
     Step {
         spot: Some((Spot::Settings, Tab::Settings)),
-        title: "Ajusta Cut a tu gusto",
-        body: "Cambia los atajos, configura tu micrófono o muestra tu teclado y mouse en los clips. El buscador te lleva a cada opción.",
+        title: text("Ajusta Cut a tu gusto", "Make Cut yours"),
+        body: text(
+            "Cambia los atajos, configura tu micrófono o muestra tu teclado y mouse en los clips. El buscador te lleva a cada opción.",
+            "Change the shortcuts, set up your microphone, or show your keyboard and mouse in your clips. The search box takes you to each option.",
+        ),
     },
     Step {
         spot: None,
-        title: "Todo listo para jugar",
-        body: "Puedes cerrar esta ventana: Cut sigue grabando y su icono queda junto al reloj de Windows. Para guardar un clip, pulsa {tecla}.",
+        title: text("Todo listo para jugar", "Ready to play"),
+        body: text(
+            "Puedes cerrar esta ventana: Cut sigue grabando y su icono queda junto al reloj de Windows. Para guardar un clip, pulsa {tecla}.",
+            "You can close this window: Cut keeps recording and its icon stays next to the Windows clock. To save a clip, press {tecla}.",
+        ),
     },
 ];
 
@@ -113,9 +138,9 @@ const GAP: f32 = 18.;
 /// "los últimos 30 segundos" o "el último minuto".
 fn span(seconds: u64) -> String {
     match seconds {
-        60 => "el último minuto".into(),
-        s if s % 60 == 0 => format!("los últimos {} minutos", s / 60),
-        s => format!("los últimos {s} segundos"),
+        60 => tr!("el último minuto", "the last minute").into(),
+        s if s % 60 == 0 => trf!("los últimos {} minutos", "the last {} minutes", s / 60),
+        s => trf!("los últimos {s} segundos", "the last {s} seconds"),
     }
 }
 
@@ -200,7 +225,7 @@ fn story(th: &Theme, seconds: u64, key: String) -> Div {
                         .w(relative(1. - kept))
                         .text_size(px(12.))
                         .text_color(th.muted)
-                        .child("Se olvida"),
+                        .child(tr!("Se olvida", "Forgotten")),
                 )
                 .child(
                     div()
@@ -290,6 +315,7 @@ impl Studio {
         let key = self.state.hotkey.label();
         let body = step
             .body
+            .get()
             .replace("{clip}", &span(seconds))
             .replace("{tecla}", &key);
         let dots = (0..STEPS.len()).map(|i| {
@@ -322,7 +348,7 @@ impl Studio {
                         .cursor_pointer()
                         .hover(move |s| s.text_color(hover))
                         .focus(move |s| s.text_color(hover))
-                        .child("Saltar tutorial")
+                        .child(tr!("Saltar tutorial", "Skip tutorial"))
                         .on_click(cx.listener(|this, _, _, cx| this.close_welcome(cx))),
                 )
             })
@@ -334,7 +360,7 @@ impl Studio {
                         .px(px(14.))
                         .rounded(px(13.))
                         .text_size(px(13.))
-                        .child("Atrás")
+                        .child(tr!("Atrás", "Back"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.welcome_step(at.saturating_sub(1), cx);
                         })),
@@ -347,9 +373,9 @@ impl Studio {
                     .rounded(px(13.))
                     .text_size(px(13.))
                     .child(match (first, last) {
-                        (true, _) => "Empezar",
-                        (_, true) => "Terminar",
-                        _ => "Siguiente",
+                        (true, _) => tr!("Empezar", "Start"),
+                        (_, true) => tr!("Terminar", "Finish"),
+                        _ => tr!("Siguiente", "Next"),
                     })
                     .when(!last, |d| d.child(icon("arrow", 14., th.on_accent)))
                     .on_click(cx.listener(move |this, _, _, cx| this.welcome_step(at + 1, cx))),
@@ -358,7 +384,7 @@ impl Studio {
             .text_size(px(if centered { 25. } else { 19. }))
             .line_height(relative(1.2))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(step.title);
+            .child(step.title.get());
         let text = div()
             .mt(px(8.))
             .text_size(px(14.))
@@ -382,7 +408,12 @@ impl Studio {
             .when(centered, |d| d.child(mark(th, 44.).mb(px(18.))))
             .when(!centered, |d| {
                 d.child(
-                    mono_text(format!("{at} de {}", STEPS.len() - 2), 11., th.muted).mb(px(10.)),
+                    mono_text(
+                        trf!("{at} de {}", "{at} of {}", STEPS.len() - 2),
+                        11.,
+                        th.muted,
+                    )
+                    .mb(px(10.)),
                 )
             })
             .child(title)
@@ -397,7 +428,10 @@ impl Studio {
                         .text_size(px(13.))
                         .line_height(relative(1.5))
                         .text_color(th.muted)
-                        .child("Puedes repetir este tutorial en Ajustes › Acerca de."),
+                        .child(tr!(
+                            "Puedes repetir este tutorial en Ajustes › Acerca de.",
+                            "You can replay this tutorial in Settings › About."
+                        )),
                 )
             })
             .child(

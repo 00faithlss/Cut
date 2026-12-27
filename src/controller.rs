@@ -102,6 +102,14 @@ pub fn preferred_window<'a>(
     .or_else(|| windows.first())
 }
 
+/// Por qué no se puede capturar una ventana en este Windows; `None` si se puede.
+fn window_capture() -> Option<String> {
+    crate::compat::Capabilities::current()
+        .map_err(|error| error.to_string())
+        .and_then(|cap| cap.check_window_capture(false).map_err(str::to_owned))
+        .err()
+}
+
 fn describe(profile: &Profile, label: Option<&str>) -> String {
     format!(
         "{} «{}» · {}p · {} FPS · {} Mb/s · {} · {} s · cursor {} · historial en {}",
@@ -291,13 +299,22 @@ fn validate_shortcuts(
     let extra: Vec<_> = [short, record, shot].into_iter().flatten().collect();
     let repeated = (1..extra.len()).any(|i| extra[..i].contains(&extra[i]));
     if repeated || extra.into_iter().any(taken) {
-        return Err("Elige un atajo válido y distinto a los demás.");
+        return Err(tr!(
+            "Elige un atajo válido y distinto a los demás.",
+            "Choose a valid shortcut that's different from the others."
+        ));
     }
     if !save.valid() {
-        return Err("Elige una tecla, un botón del mouse o una combinación válida para guardar.");
+        return Err(tr!(
+            "Elige una tecla, un botón del mouse o una combinación válida para guardar.",
+            "Choose a valid key, mouse button, or combination for saving."
+        ));
     }
     if talk.is_some_and(|talk| !talk.valid_talk() || talk == save || !registered) {
-        return Err("Elige un atajo de voz válido y distinto al de guardar.");
+        return Err(tr!(
+            "Elige un atajo de voz válido y distinto al de guardar.",
+            "Choose a valid talk shortcut that's different from the save one."
+        ));
     }
     Ok(())
 }
@@ -379,7 +396,7 @@ impl State {
             .iter()
             .chain(&self.tracks)
             .map(|source| (source.id.clone(), source.label.clone()))
-            .chain([("mic".into(), "Micrófono".into())])
+            .chain([("mic".into(), tr!("Micrófono", "Microphone").into())])
             .collect()
     }
 }
@@ -433,6 +450,7 @@ pub enum Command {
     Directory(Folder),
     ChooseDirectory(Folder, isize),
     Startup(bool),
+    Language(crate::lang::Language),
     CheckUpdates,
     InstallUpdate,
     Exit,
@@ -524,7 +542,7 @@ impl Controller {
             recording: None,
             recorded: String::new(),
             game: None,
-            notice: "Preparando captura…".into(),
+            notice: tr!("Preparando captura…", "Preparing capture…").into(),
             directory: folder_path(Folder::Clips),
             photos: folder_path(Folder::Photos),
             hotkey: crate::hotkey::Binding::load(),
@@ -534,10 +552,7 @@ impl Controller {
             progress: None,
             update_ready: false,
             exit_ready: false,
-            window_capture: crate::compat::Capabilities::current()
-                .map_err(|error| error.to_string())
-                .and_then(|cap| cap.check_window_capture(false).map_err(str::to_owned))
-                .err(),
+            window_capture: window_capture(),
             last_window: None,
             display_hz: None,
             talk: false,
@@ -708,7 +723,10 @@ impl Controller {
                     describe(&profile, source_label.as_deref())
                 );
                 self.change(|s| s.profile = profile);
-                self.notice("Esperando la fuente de captura…");
+                self.notice(tr!(
+                    "Esperando la fuente de captura…",
+                    "Waiting for the capture source…"
+                ));
             }
         } else if let Some(source) = self.read(|s| s.monitors.first().cloned()) {
             let mut profile = self.read(|s| s.profile.clone());
@@ -724,7 +742,10 @@ impl Controller {
                     Command::Profile(profile) if !exiting => {
                         if profile.dimensions().is_err() {
                             crate::log_warn!("Perfil de captura inválido: {profile:?}");
-                            self.notice("Perfil de captura inválido.");
+                            self.notice(tr!(
+                                "Perfil de captura inválido.",
+                                "Invalid capture profile."
+                            ));
                             continue;
                         }
                         if !profile.monitor {
@@ -771,7 +792,10 @@ impl Controller {
                         }
                         if recording.is_some() {
                             if !unchanged {
-                                self.notice("Detén la grabación para cambiar la captura.");
+                                self.notice(tr!(
+                                    "Detén la grabación para cambiar la captura.",
+                                    "Stop the recording to change the capture."
+                                ));
                                 continue;
                             }
                             // La captura se cortó: lo grabado se guarda y sigue en otro archivo.
@@ -787,7 +811,7 @@ impl Controller {
                         self.change(|s| {
                             s.profile = profile.clone();
                             if !paused {
-                                s.notice = "Preparando replay…".into();
+                                s.notice = tr!("Preparando replay…", "Preparing replay…").into();
                             }
                         });
                         if let Ok(bytes) = serde_json::to_vec_pretty(&StoredCapture {
@@ -850,11 +874,12 @@ impl Controller {
                                     value.set_meters(visible);
                                     replay = Some(value);
                                     let notice = if software {
-                                        "H.264 por CPU: respaldo de Windows, máximo 1080p y 30 FPS."
+                                        tr!("H.264 por CPU: respaldo de Windows, máximo 1080p y 30 FPS.", "H.264 on the CPU: Windows fallback, up to 1080p and 30 FPS.")
                                             .to_string()
                                     } else if codec != wanted {
-                                        format!(
+                                        trf!(
                                             "Tu GPU no pudo grabar en {}: Cut está grabando en {}.",
+                                            "Your GPU couldn't record in {}: Cut is recording in {}.",
                                             wanted.name(),
                                             codec.name()
                                         )
@@ -862,8 +887,9 @@ impl Controller {
                                         crate::log_warn!(
                                             "Se piden {fps} FPS, pero la pantalla funciona a {hz} Hz."
                                         );
-                                        format!(
-                                            "Tu pantalla funciona a {hz} Hz: a {fps} FPS el clip repetirá imágenes. Sube la frecuencia en la configuración de pantalla de Windows."
+                                        trf!(
+                                            "Tu pantalla funciona a {hz} Hz: a {fps} FPS el clip repetirá imágenes. Sube la frecuencia en la configuración de pantalla de Windows.",
+                                            "Your display runs at {hz} Hz: at {fps} FPS the clip will repeat images. Raise the refresh rate in Windows display settings."
                                         )
                                     } else {
                                         String::new()
@@ -983,7 +1009,10 @@ impl Controller {
                                 replay.stop_recording();
                             }
                         } else if self.read(|s| s.paused) {
-                            self.notice("Reanuda la captura para grabar.");
+                            self.notice(tr!(
+                                "Reanuda la captura para grabar.",
+                                "Resume capture to record."
+                            ));
                         } else {
                             record_when_ready = !record_when_ready;
                         }
@@ -1019,8 +1048,9 @@ impl Controller {
                                 if prefs.limit {
                                     self.enforce_limit(prefs.limit_gb, done.path);
                                 }
-                                format!(
+                                trf!(
                                     "Guardado como {file} · {} · {}{}",
+                                    "Saved as {file} · {} · {}{}",
                                     crate::library::clock_long(done.seconds),
                                     crate::library::size(bytes),
                                     done.note
@@ -1029,11 +1059,18 @@ impl Controller {
                             }
                             Ok(None) => {
                                 crate::log_info!(target: "grabación", "Grabación manual descartada.");
-                                "Grabación descartada. No se guardó nada.".into()
+                                tr!(
+                                    "Grabación descartada. No se guardó nada.",
+                                    "Recording discarded. Nothing was saved."
+                                )
+                                .into()
                             }
                             Err(error) => {
                                 crate::log_error!(target: "grabación", "Falló la grabación: {error}");
-                                self.notice(format!("No se pudo guardar la grabación. {error}"));
+                                self.notice(trf!(
+                                    "No se pudo guardar la grabación. {error}",
+                                    "Couldn't save the recording. {error}"
+                                ));
                                 String::new()
                             }
                         };
@@ -1046,7 +1083,10 @@ impl Controller {
                         if value.push_to_talk.is_some_and(|b| {
                             !b.valid_talk() || b == self.read(|s| s.hotkey) || !registered
                         }) {
-                            self.notice("Elige un atajo de voz válido y distinto al de guardar.");
+                            self.notice(tr!(
+                                "Elige un atajo de voz válido y distinto al de guardar.",
+                                "Choose a valid talk shortcut that's different from the save one."
+                            ));
                             continue;
                         }
                         crate::hotkey::configure_talk(value.push_to_talk);
@@ -1056,7 +1096,10 @@ impl Controller {
                     }
                     Command::Hotkey(value) => {
                         if self.read(|s| s.settings.push_to_talk) == Some(value) {
-                            self.notice("Esta tecla está asignada a pulsar para hablar.");
+                            self.notice(tr!(
+                                "Esta tecla está asignada a pulsar para hablar.",
+                                "This key is assigned to push to talk."
+                            ));
                             continue;
                         }
                         match value.save() {
@@ -1068,10 +1111,14 @@ impl Controller {
                                 crate::hotkey::refresh_mouse_hook();
                                 self.change(|s| {
                                     s.hotkey = value;
-                                    s.notice = format!("Guardar clip → {}", value.label());
+                                    s.notice =
+                                        trf!("Guardar clip → {}", "Save clip → {}", value.label());
                                 });
                             }
-                            Err(e) => self.warn(format!("No se pudo guardar el atajo: {e}")),
+                            Err(e) => self.warn(trf!(
+                                "No se pudo guardar el atajo: {e}",
+                                "Couldn't save the shortcut: {e}"
+                            )),
                         }
                     }
                     Command::Shortcuts {
@@ -1092,14 +1139,17 @@ impl Controller {
                         })
                         .save(&path)
                         {
-                            self.warn(format!("No se pudieron guardar los atajos: {error}"));
+                            self.warn(trf!(
+                                "No se pudieron guardar los atajos: {error}",
+                                "Couldn't save the shortcuts: {error}"
+                            ));
                             continue;
                         }
                         if let Err(error) = save.save() {
                             let rollback = (MixerCache { settings: previous }).save(&path);
                             self.warn(match rollback {
-                                Ok(()) => format!("No se pudieron guardar los atajos: {error}"),
-                                Err(rollback) => format!("No se pudieron guardar los atajos: {error}. No se pudo restaurar la configuración: {rollback}"),
+                                Ok(()) => trf!("No se pudieron guardar los atajos: {error}", "Couldn't save the shortcuts: {error}"),
+                                Err(rollback) => trf!("No se pudieron guardar los atajos: {error}. No se pudo restaurar la configuración: {rollback}", "Couldn't save the shortcuts: {error}. Couldn't restore the settings: {rollback}"),
                             });
                             continue;
                         }
@@ -1114,10 +1164,14 @@ impl Controller {
                         self.change(|s| {
                             s.hotkey = save;
                             s.settings = next;
-                            s.notice = format!(
+                            s.notice = trf!(
                                 "Atajos guardados: guardar {} · hablar {}",
+                                "Shortcuts saved: save {} · talk {}",
                                 save.label(),
-                                talk.map_or_else(|| "desactivado".into(), |key| key.label())
+                                talk.map_or_else(
+                                    || tr!("desactivado", "off").into(),
+                                    |key| key.label()
+                                )
                             );
                         });
                     }
@@ -1141,7 +1195,10 @@ impl Controller {
                                 Ok(preview) => mic_preview = Some(preview),
                                 Err(error) => {
                                     self.change(|s| s.mic_preview = false);
-                                    self.warn(format!("No se pudo probar el micrófono: {error}"));
+                                    self.warn(trf!(
+                                        "No se pudo probar el micrófono: {error}",
+                                        "Couldn't test the microphone: {error}"
+                                    ));
                                 }
                             }
                         }
@@ -1165,8 +1222,9 @@ impl Controller {
                                     s.mic_preview_level = 0.;
                                 });
                                 crate::log_warn!(target: "audio", "Prueba de micrófono interrumpida: {error}");
-                                self.notice(format!(
-                                    "No se pudo continuar la prueba de micrófono: {error}"
+                                self.notice(trf!(
+                                    "No se pudo continuar la prueba de micrófono: {error}",
+                                    "Couldn't continue the microphone test: {error}"
                                 ));
                             }
                         }
@@ -1187,18 +1245,21 @@ impl Controller {
                             )
                         });
                         if queued.is_some() {
-                            self.notice("Ya hay otro clip en espera.");
+                            self.notice(tr!(
+                                "Ya hay otro clip en espera.",
+                                "Another clip is already waiting."
+                            ));
                             continue;
                         }
                         match replay
                             .as_ref()
                             .ok_or_else(|| {
                                 if self.read(|s| s.away) {
-                                    "El replay descansaba porque nadie usaba el PC. Ya se está encendiendo.".into()
+                                    tr!("El replay descansaba porque nadie usaba el PC. Ya se está encendiendo.", "The replay was resting because no one was using the PC. It's turning on now.").into()
                                 } else if self.read(|s| s.waiting) {
-                                    "Esperando un juego: todavía no hay nada grabado.".into()
+                                    tr!("Esperando un juego: todavía no hay nada grabado.", "Waiting for a game: nothing has been recorded yet.").into()
                                 } else {
-                                    "Activa la captura para llenar el replay.".into()
+                                    tr!("Activa la captura para llenar el replay.", "Turn on capture to fill the replay.").into()
                                 }
                             })
                             .and_then(|replay| replay.snapshot(last))
@@ -1220,7 +1281,7 @@ impl Controller {
                                 );
                                 if saving {
                                     queued = Some((snapshot, directory));
-                                    self.notice("Segundo clip en espera.");
+                                    self.notice(tr!("Segundo clip en espera.", "Second clip waiting."));
                                 } else {
                                     saving = true;
                                     save_began = Instant::now();
@@ -1246,7 +1307,11 @@ impl Controller {
                                 if prefs.sound {
                                     play_saved();
                                 }
-                                self.notice(format!("Clip guardado en {}", path.display()));
+                                self.notice(trf!(
+                                    "Clip guardado en {}",
+                                    "Clip saved to {}",
+                                    path.display()
+                                ));
                                 if prefs.limit {
                                     self.enforce_limit(prefs.limit_gb, path);
                                 }
@@ -1258,7 +1323,10 @@ impl Controller {
                                 crate::log_error!(target: "clips", "No se pudo guardar el clip: {error} (espacio libre: {})",
                                     free.map_or_else(|| "desconocido".into(), crate::library::size)
                                 );
-                                self.notice(format!("No se pudo guardar el clip. {error}"))
+                                self.notice(trf!(
+                                    "No se pudo guardar el clip. {error}",
+                                    "Couldn't save the clip. {error}"
+                                ))
                             }
                         }
                         if let Some((snapshot, path)) = queued.take() {
@@ -1282,13 +1350,20 @@ impl Controller {
                                     });
                                     let result =
                                         std::panic::catch_unwind(take).unwrap_or_else(|_| {
-                                            Err("La captura se interrumpió.".into())
+                                            Err(tr!(
+                                                "La captura se interrumpió.",
+                                                "Capture was interrupted."
+                                            )
+                                            .into())
                                         });
                                     let _ = tx.send(Command::ScreenshotSaved(result));
                                 });
                             }
                             Err(_) => {
-                                self.notice("Elige qué capturar para sacar un pantallazo.");
+                                self.notice(tr!(
+                                    "Elige qué capturar para sacar un pantallazo.",
+                                    "Choose what to capture to take a screenshot."
+                                ));
                             }
                         }
                     }
@@ -1302,11 +1377,18 @@ impl Controller {
                                 if crate::native_ui::preferences::Preferences::load().sound {
                                     play_saved();
                                 }
-                                self.notice(format!("Pantallazo guardado en {}", path.display()));
+                                self.notice(trf!(
+                                    "Pantallazo guardado en {}",
+                                    "Screenshot saved to {}",
+                                    path.display()
+                                ));
                             }
                             Err(error) => {
                                 crate::log_error!(target: "pantallazo", "No se pudo guardar el pantallazo: {error}");
-                                self.notice(format!("No se pudo guardar el pantallazo. {error}"));
+                                self.notice(trf!(
+                                    "No se pudo guardar el pantallazo. {error}",
+                                    "Couldn't save the screenshot. {error}"
+                                ));
                             }
                         }
                     }
@@ -1339,7 +1421,10 @@ impl Controller {
                     Command::Notice(message) => self.notice(message),
                     Command::Logs => {
                         if let Err(e) = crate::export_folder::open(&crate::logs::directory()) {
-                            self.warn(format!("No se pudo abrir la carpeta de registros: {e}"));
+                            self.warn(trf!(
+                                "No se pudo abrir la carpeta de registros: {e}",
+                                "Couldn't open the logs folder: {e}"
+                            ));
                         }
                     }
                     Command::Directory(folder) => {
@@ -1380,9 +1465,21 @@ impl Controller {
                             self.change(|s| s.startup = enabled);
                         }
                         Err(e) => {
-                            self.warn(format!("No se pudo cambiar el inicio con Windows: {e}"));
+                            self.warn(trf!(
+                                "No se pudo cambiar el inicio con Windows: {e}",
+                                "Couldn't change Start with Windows: {e}"
+                            ));
                         }
                     },
+                    Command::Language(language) => {
+                        if crate::lang::apply(language) {
+                            crate::log_info!(target: "ajustes", "Idioma: {}.", crate::lang::name());
+                            self.change(|s| {
+                                s.window_capture = window_capture();
+                                s.notice.clear();
+                            });
+                        }
+                    }
                     Command::Visible(value) => {
                         if visible && !value {
                             self.send(Command::MicPreview(false));
@@ -1432,7 +1529,11 @@ impl Controller {
                                     s.check = Check::Current;
                                     if s.update.is_some() {
                                         s.check = Check::Idle;
-                                        s.notice = "Hay una actualización disponible.".into();
+                                        s.notice = tr!(
+                                            "Hay una actualización disponible.",
+                                            "There's an update available."
+                                        )
+                                        .into();
                                     }
                                 });
                                 if let Some(release) = found
@@ -1457,14 +1558,20 @@ impl Controller {
                     }
                     Command::InstallUpdate if ready.is_some() => {
                         if crate::instance::editor_is_open() {
-                            self.notice("Cierra Cut Editor para instalar la actualización.");
+                            self.notice(tr!(
+                                "Cierra Cut Editor para instalar la actualización.",
+                                "Close Cut Editor to install the update."
+                            ));
                         } else if let Some(download) = ready.take() {
                             self.install_update(download);
                         }
                     }
                     Command::InstallUpdate if self.read(|s| s.progress.is_none()) => {
                         if crate::instance::editor_is_open() {
-                            self.notice("Cierra Cut Editor para instalar la actualización.");
+                            self.notice(tr!(
+                                "Cierra Cut Editor para instalar la actualización.",
+                                "Close Cut Editor to install the update."
+                            ));
                         } else if let Some(release) = self.read(|s| s.update.clone()) {
                             auto_download = false;
                             self.download_update(release);
@@ -1529,7 +1636,10 @@ impl Controller {
                 })
                 .save(&MixerCache::path())
                 {
-                    self.warn(format!("No se pudo guardar la configuración: {e}"));
+                    self.warn(trf!(
+                        "No se pudo guardar la configuración: {e}",
+                        "Couldn't save the settings: {e}"
+                    ));
                 }
             }
             if ready.is_some()
@@ -1684,7 +1794,10 @@ impl Controller {
                     Err(error) => {
                         crate::log_error!(target: "grabación", "No se pudo iniciar la grabación: {error}");
                         record_when_ready = false;
-                        self.notice(format!("No se pudo iniciar la grabación. {error}"));
+                        self.notice(trf!(
+                            "No se pudo iniciar la grabación. {error}",
+                            "Couldn't start recording. {error}"
+                        ));
                     }
                 }
             }
@@ -1857,14 +1970,24 @@ impl Controller {
                 Ok(count) => {
                     crate::log_info!(target: "clips", "Límite de espacio: {count} clips a la papelera.");
                     controller.notice(if count == 1 {
-                        "Límite de espacio: 1 clip antiguo fue a la papelera.".to_string()
+                        tr!(
+                            "Límite de espacio: 1 clip antiguo fue a la papelera.",
+                            "Storage limit: 1 old clip went to the Recycle Bin."
+                        )
+                        .to_string()
                     } else {
-                        format!("Límite de espacio: {count} clips antiguos fueron a la papelera.")
+                        trf!(
+                            "Límite de espacio: {count} clips antiguos fueron a la papelera.",
+                            "Storage limit: {count} old clips went to the Recycle Bin."
+                        )
                     });
                 }
                 Err(error) => {
                     crate::log_warn!(target: "clips", "No se pudo aplicar el límite de espacio: {error}");
-                    controller.notice(format!("No se pudo aplicar el límite de espacio. {error}"));
+                    controller.notice(trf!(
+                        "No se pudo aplicar el límite de espacio. {error}",
+                        "Couldn't apply the storage limit. {error}"
+                    ));
                 }
             }
         });
@@ -1877,12 +2000,18 @@ impl Controller {
     }
 
     fn export(&self, snapshot: Snapshot, directory: PathBuf) {
-        self.notice("Guardando clip…");
+        self.notice(tr!("Guardando clip…", "Saving clip…"));
         let tx = self.tx.clone();
         thread::spawn(move || {
             let result =
                 std::panic::catch_unwind(|| snapshot.save(&directory).map_err(|e| e.to_string()))
-                    .unwrap_or_else(|_| Err("El exportador se interrumpió.".into()));
+                    .unwrap_or_else(|_| {
+                        Err(tr!(
+                            "El exportador se interrumpió.",
+                            "The exporter was interrupted."
+                        )
+                        .into())
+                    });
             let _ = tx.send(Command::Saved(result));
         });
     }
@@ -1937,7 +2066,7 @@ fn capture_sources() -> (Vec<Source>, Vec<Source>) {
                 .name()
                 .ok()
                 .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| format!("Pantalla {}", index + 1));
+                .unwrap_or_else(|| trf!("Pantalla {}", "Display {}", index + 1));
             let label = format!("{} · {}", index + 1, name);
             (
                 is_primary,

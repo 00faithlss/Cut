@@ -22,6 +22,7 @@ use super::{
     export::{self, Exported, Request},
     player::{Image, Painter, Shot},
 };
+use crate::lang::{Label, text};
 use crate::replay::Result;
 
 pub const ARG: &str = "--media-helper";
@@ -54,7 +55,7 @@ const DONE: u8 = 1;
 /// Avance de una exportación; el que pidió contesta con un byte: 1 para seguir.
 const PROGRESS: u8 = 2;
 
-const BROKEN: &str = "El proceso de video se cerró.";
+const BROKEN: Label = text("El proceso de video se cerró.", "The video process closed.");
 
 pub struct Helper {
     child: Child,
@@ -72,7 +73,7 @@ impl Helper {
             .creation_flags(CREATE_NO_WINDOW.0)
             .spawn()?;
         let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
-            return Err(BROKEN.into());
+            return Err(BROKEN.get().into());
         };
         Ok(Self {
             child,
@@ -84,15 +85,15 @@ impl Helper {
     fn order(&mut self, order: &Order) -> Result<()> {
         let mut line = serde_json::to_vec(order)?;
         line.push(b'\n');
-        self.input.write_all(&line).map_err(|_| BROKEN)?;
+        self.input.write_all(&line).map_err(|_| BROKEN.get())?;
         Ok(())
     }
 
     /// El tipo de la próxima respuesta; un fallo ya llega como error.
     fn answer(&mut self) -> Result<u8> {
-        let kind = read_array::<1>(&mut self.output).map_err(|_| BROKEN)?[0];
+        let kind = read_array::<1>(&mut self.output).map_err(|_| BROKEN.get())?[0];
         if kind == FAILED {
-            let text = read_block(&mut self.output).map_err(|_| BROKEN)?;
+            let text = read_block(&mut self.output).map_err(|_| BROKEN.get())?;
             return Err(String::from_utf8_lossy(&text).into_owned().into());
         }
         Ok(kind)

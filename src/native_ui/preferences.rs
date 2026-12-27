@@ -9,6 +9,8 @@ pub struct Preferences {
     pub light: bool,
     /// Follow the Windows app theme instead of `light`.
     pub system: bool,
+    /// Idioma de la interfaz; de fábrica, el de Windows.
+    pub language: crate::lang::Language,
     /// Sharks paused (the "Tiburones animados" switch is the inverse).
     pub paused: bool,
     pub seen_version: String,
@@ -65,6 +67,7 @@ impl Default for Preferences {
         Self {
             light: false,
             system: false,
+            language: Default::default(),
             paused: false,
             seen_version: String::new(),
             tutorial: false,

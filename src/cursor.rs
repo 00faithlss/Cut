@@ -57,7 +57,10 @@ impl Cursor {
                     None::<&ID3D11ClassLinkage>,
                     Some(&mut shader),
                 )?;
-                pixels.push(shader.ok_or("Falta el shader del cursor.")?);
+                pixels.push(shader.ok_or(tr!(
+                    "Falta el shader del cursor.",
+                    "The cursor shader is missing."
+                ))?);
             }
             let mut view = None;
             device.CreateShaderResourceView(desktop, None, Some(&mut view))?;
@@ -73,12 +76,21 @@ impl Cursor {
             Ok(Self {
                 device: device.clone(),
                 context: device.GetImmediateContext()?,
-                vertex: vertex.ok_or("Falta el shader de vértices del cursor.")?,
-                pixels: pixels
-                    .try_into()
-                    .map_err(|_| "Faltan shaders del cursor.")?,
-                desktop: view.ok_or("No se pudo leer la textura del escritorio.")?,
-                target: target.ok_or("No se pudo preparar la textura del cursor.")?,
+                vertex: vertex.ok_or(tr!(
+                    "Falta el shader de vértices del cursor.",
+                    "The cursor's vertex shader is missing."
+                ))?,
+                pixels: pixels.try_into().map_err(|_| {
+                    tr!("Faltan shaders del cursor.", "Cursor shaders are missing.")
+                })?,
+                desktop: view.ok_or(tr!(
+                    "No se pudo leer la textura del escritorio.",
+                    "Couldn't read the desktop texture."
+                ))?,
+                target: target.ok_or(tr!(
+                    "No se pudo preparar la textura del cursor.",
+                    "Couldn't prepare the cursor texture."
+                ))?,
                 texture,
                 shape: None,
                 buffer: Vec::new(),
@@ -131,7 +143,11 @@ impl Cursor {
             || pitch.saturating_mul(geometry.Height as usize) > required as usize
             || required as usize > self.buffer.len()
         {
-            return Err("Windows devolvió una forma de cursor inválida.".into());
+            return Err(tr!(
+                "Windows devolvió una forma de cursor inválida.",
+                "Windows returned an invalid cursor shape."
+            )
+            .into());
         }
         let mut mask = Vec::new();
         let (data, row_bytes, shader) = if monochrome {
@@ -166,7 +182,10 @@ impl Cursor {
                 .CreateShaderResourceView(&texture, None, Some(&mut view))?;
         }
         self.shape = Some(Shape {
-            view: view.ok_or("Falta la textura del puntero.")?,
+            view: view.ok_or(tr!(
+                "Falta la textura del puntero.",
+                "The pointer texture is missing."
+            ))?,
             width,
             height,
             shader,
@@ -241,7 +260,13 @@ fn texture(
     unsafe {
         device.CreateTexture2D(&desc, source.map(std::ptr::from_ref), Some(&mut result))?;
     }
-    result.ok_or_else(|| "No se pudo crear la textura del cursor.".into())
+    result.ok_or_else(|| {
+        tr!(
+            "No se pudo crear la textura del cursor.",
+            "Couldn't create the cursor texture."
+        )
+        .into()
+    })
 }
 
 fn compile(entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
@@ -271,7 +296,13 @@ fn compile(entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
             )
             .into());
     }
-    blob.ok_or_else(|| "El compilador no devolvió el shader.".into())
+    blob.ok_or_else(|| {
+        tr!(
+            "El compilador no devolvió el shader.",
+            "The compiler didn't return the shader."
+        )
+        .into()
+    })
 }
 
 fn bytes(blob: &ID3DBlob) -> &[u8] {

@@ -59,7 +59,10 @@ fn draw() -> Result<Vec<Arc<RenderImage>>> {
                 }
             }
             let image = image::RgbaImage::from_raw(picture.width, picture.height, picture.data)
-                .ok_or("El dibujo del teclado está incompleto.")?;
+                .ok_or(tr!(
+                    "El dibujo del teclado está incompleto.",
+                    "The keyboard drawing is incomplete."
+                ))?;
             images.push(Arc::new(RenderImage::new(vec![image::Frame::new(image)])));
         }
     }

@@ -3,6 +3,7 @@
 //! "Escritorio".
 use std::path::Path;
 
+use crate::lang::{Label, text};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HWND, RECT},
@@ -21,7 +22,17 @@ use windows::{
     core::PWSTR,
 };
 
-pub const DESKTOP: &str = "Escritorio";
+pub const DESKTOP: Label = text("Escritorio", "Desktop");
+
+/// El nombre de un juego o el del escritorio, este último en el idioma de la interfaz aunque
+/// la carpeta se haya creado con el otro.
+pub fn shown(game: String) -> String {
+    if DESKTOP.is(&game) {
+        DESKTOP.get().into()
+    } else {
+        game
+    }
+}
 
 /// Juegos conocidos cuyo ejecutable no coincide con su nombre.
 const GAMES: &[(&str, &str)] = &[
@@ -282,7 +293,7 @@ pub fn current(captured: Option<isize>) -> String {
     if let Some(handle) = captured {
         return classify(Window::of(handle).as_ref(), true);
     }
-    open_game().unwrap_or_else(|| DESKTOP.into())
+    open_game().unwrap_or_else(|| DESKTOP.get().into())
 }
 
 /// El juego que está delante o, si no, el primero abierto detrás.
@@ -318,7 +329,7 @@ pub fn program(captured: Option<isize>) -> (String, bool) {
         None => (
             front_process()
                 .and_then(|path| app_name(Path::new(&path)))
-                .unwrap_or_else(|| DESKTOP.into()),
+                .unwrap_or_else(|| DESKTOP.get().into()),
             false,
         ),
     }
@@ -356,7 +367,7 @@ pub fn classify(window: Option<&Window>, captured_window: bool) -> String {
     };
     window
         .and_then(|window| detect(window, seen))
-        .unwrap_or_else(|| DESKTOP.into())
+        .unwrap_or_else(|| DESKTOP.get().into())
 }
 
 /// El juego de una ventana, o `None` si es parte del escritorio.

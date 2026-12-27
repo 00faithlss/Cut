@@ -56,14 +56,18 @@ fn speed_tag(th: &super::Theme, seg: &Seg, room: Pixels, left: f32) -> Option<Di
     let slow = seg.speed < 1.;
     let text = if frozen {
         if room > px(100.) {
-            "congelado".into()
+            tr!("congelado", "frozen").into()
         } else if room > px(34.) {
             String::new()
         } else {
             return None;
         }
     } else if room > px(170.) {
-        let kind = if slow { "cámara lenta" } else { "acelerado" };
+        let kind = if slow {
+            tr!("cámara lenta", "slow motion")
+        } else {
+            tr!("acelerado", "sped up")
+        };
         format!("{label} · {kind}")
     } else if room > px(66.) {
         label
@@ -436,20 +440,25 @@ impl Editor {
             Sel::Text(_) | Sel::Zoom(_) => {
                 let text = matches!(doc.sel, Sel::Text(_));
                 let len = doc.item_span(doc.sel).map_or(0., |s| s.1);
-                let name = if text { "Texto" } else { "Zoom" };
+                let name = if text { tr!("Texto", "Text") } else { "Zoom" };
                 format!("{name} · {}", model::short(len))
             }
             Sel::Fragment(lane, i) => {
                 let len = doc.edit.segs(lane).get(i).map_or(0., |s| s.len());
                 match lane {
-                    Lane::Video => format!("Fragmento {} · {}", i + 1, model::short(len)),
+                    Lane::Video => trf!(
+                        "Fragmento {} · {}",
+                        "Segment {} · {}",
+                        i + 1,
+                        model::short(len)
+                    ),
                     _ => format!("Audio · {}", model::short(len)),
                 }
             }
             Sel::Gap(lane, i) => {
                 let gaps = model::gaps(doc.edit.segs(lane));
                 let len = gaps.get(i).map_or(0., |g| g.len());
-                format!("Hueco · {}", model::short(len))
+                trf!("Hueco · {}", "Gap · {}", model::short(len))
             }
             Sel::None => format!("Video · {}", model::short(doc.edit.total())),
         };
@@ -516,8 +525,8 @@ impl Editor {
                     .relative()
                     .child(indicator)
                     .child(
-                        tool_button("ed-select", "pointer", "Seleccionar", TOOLS[0], !cut)
-                            .tooltip(hint(&th, "Seleccionar (V)"))
+                        tool_button("ed-select", "pointer", tr!("Seleccionar", "Select"), TOOLS[0], !cut)
+                            .tooltip(hint(&th, tr!("Seleccionar (V)", "Select (V)")))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.tool = Tool::Select;
                                 this.hover = None;
@@ -525,8 +534,8 @@ impl Editor {
                             })),
                     )
                     .child(
-                        tool_button("ed-cut", "scissors", "Tijeras", TOOLS[1], cut)
-                            .tooltip(hint(&th, "Tijeras: clic en una pista para cortarla (C)"))
+                        tool_button("ed-cut", "scissors", tr!("Tijeras", "Scissors"), TOOLS[1], cut)
+                            .tooltip(hint(&th, tr!("Tijeras: clic en una pista para cortarla (C)", "Scissors: click a track to cut it (C)")))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.tool = Tool::Cut;
                                 this.ctx = None;
@@ -539,22 +548,22 @@ impl Editor {
                 ghost(&th, "ed-split", 34., 11.)
                     .px(px(12.))
                     .child(icon("split", 16., soft(&th)))
-                    .child("Dividir")
+                    .child(tr!("Dividir", "Split"))
                     .child(mono("S", 11., th.muted))
                     .tooltip(hint(
                         &th,
-                        "Dividir en el cabezal (S) · Mayús+S divide todas las pistas",
+                        tr!("Dividir en el cabezal (S) · Mayús+S divide todas las pistas", "Split at the playhead (S) · Shift+S splits all tracks"),
                     ))
                     .on_click(cx.listener(|this, _, _, cx| this.split_here(cx))),
             )
             .child(
                 tool(&th, "ed-cut-before", 34., 10., "cut_before", 17., can_trim)
-                    .tooltip(hint(&th, "Quitar antes del cabezal (Q)"))
+                    .tooltip(hint(&th, tr!("Quitar antes del cabezal (Q)", "Remove before the playhead (Q)")))
                     .on_click(cx.listener(|this, _, _, cx| this.trim_here(Side::In, cx))),
             )
             .child(
                 tool(&th, "ed-cut-after", 34., 10., "cut_after", 17., can_trim)
-                    .tooltip(hint(&th, "Quitar después del cabezal (W)"))
+                    .tooltip(hint(&th, tr!("Quitar después del cabezal (W)", "Remove after the playhead (W)")))
                     .on_click(cx.listener(|this, _, _, cx| this.trim_here(Side::Out, cx))),
             )
             .child(
@@ -570,9 +579,9 @@ impl Editor {
                 .tooltip(hint(
                     &th,
                     if gap {
-                        "Cerrar el hueco (Supr)"
+                        tr!("Cerrar el hueco (Supr)", "Close the gap (Del)")
                     } else {
-                        "Eliminar lo seleccionado (Supr)"
+                        tr!("Eliminar lo seleccionado (Supr)", "Delete the selection (Del)")
                     },
                 ))
                 .on_click(cx.listener(|this, _, _, cx| this.act(cx, Doc::remove_selected))),
@@ -586,10 +595,10 @@ impl Editor {
                         16.,
                         if snap { th.accent_text } else { th.secondary },
                     ))
-                    .child("Imán")
+                    .child(tr!("Imán", "Snap"))
                     .tooltip(hint(
                         &th,
-                        "Imán: los bordes se pegan al cabezal, a los marcadores y a otros cortes (N)",
+                        tr!("Imán: los bordes se pegan al cabezal, a los marcadores y a otros cortes (N)", "Snap: edges stick to the playhead, markers, and other cuts (N)"),
                     ))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(open) = &mut this.open {
@@ -617,7 +626,7 @@ impl Editor {
                             16.,
                             zoom != ZOOMS[0],
                         )
-                        .tooltip(hint(&th, "Alejar (−)"))
+                        .tooltip(hint(&th, tr!("Alejar (−)", "Zoom out (−)")))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.act(cx, |doc| doc.zoom_step(false));
                         })),
@@ -637,14 +646,14 @@ impl Editor {
                             16.,
                             zoom != ZOOMS[ZOOMS.len() - 1],
                         )
-                        .tooltip(hint(&th, "Acercar (+)"))
+                        .tooltip(hint(&th, tr!("Acercar (+)", "Zoom in (+)")))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.act(cx, |doc| doc.zoom_step(true));
                         })),
                     )
                     .child(
                         tool(&th, "ed-zoom-fit", 30., 9., "fit", 16., true)
-                            .tooltip(hint(&th, "Ajustar a la ventana"))
+                            .tooltip(hint(&th, tr!("Ajustar a la ventana", "Fit to window")))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.act(cx, |doc| doc.zoom = 1.);
                             })),
@@ -692,10 +701,10 @@ impl Editor {
         let near_zoom = nearest(open.doc.edit.zooms.iter().map(|x| x.at).collect());
         let holes = model::gaps(&open.doc.edit.video).len();
         let pieces = match (holes, open.doc.edit.video.len()) {
-            (0, 1) => "1 fragmento".into(),
-            (0, n) => format!("{n} fragmentos"),
-            (1, _) => "1 hueco".into(),
-            (n, _) => format!("{n} huecos"),
+            (0, 1) => tr!("1 fragmento", "1 segment").into(),
+            (0, n) => trf!("{n} fragmentos", "{n} segments"),
+            (1, _) => tr!("1 hueco", "1 gap").into(),
+            (n, _) => trf!("{n} huecos", "{n} gaps"),
         };
         let label = |id: ElementId, on: bool, name: &str, title: String, sub: String| {
             let hover = th.hover;
@@ -754,12 +763,12 @@ impl Editor {
             .map(|(i, track)| {
                 let holes = model::gaps(&track.segs).len();
                 let sub = if !track.on {
-                    "Silenciada".into()
+                    tr!("Silenciada", "Muted").into()
                 } else {
                     match holes {
-                        0 => format!("{} %", track.vol),
-                        1 => format!("{} % · 1 hueco", track.vol),
-                        n => format!("{} % · {n} huecos", track.vol),
+                        0 => trf!("{} %", "{}%", track.vol),
+                        1 => trf!("{} % · 1 hueco", "{}% · 1 gap", track.vol),
+                        n => trf!("{} % · {n} huecos", "{}% · {n} gaps", track.vol),
                     }
                 };
                 let on = track.on;
@@ -809,7 +818,7 @@ impl Editor {
                             "ed-lane-text".into(),
                             matches!(open.doc.sel, Sel::Text(_)),
                             "text",
-                            "Texto".into(),
+                            tr!("Texto", "Text").into(),
                             String::new(),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -821,7 +830,10 @@ impl Editor {
                     )
                     .child(adder(
                         "ed-lane-add-text",
-                        "Añadir texto en el cabezal (T)",
+                        tr!(
+                            "Añadir texto en el cabezal (T)",
+                            "Add text at the playhead (T)"
+                        ),
                         Add::Text,
                         cx,
                     )),
@@ -845,7 +857,10 @@ impl Editor {
                     )
                     .child(adder(
                         "ed-lane-add-zoom",
-                        "Añadir zoom en el cabezal (Z)",
+                        tr!(
+                            "Añadir zoom en el cabezal (Z)",
+                            "Add zoom at the playhead (Z)"
+                        ),
                         Add::Zoom,
                         cx,
                     )),
@@ -932,8 +947,9 @@ impl Editor {
                     .occlude()
                     .tooltip(hint(
                         &th,
-                        format!(
+                        trf!(
                             "Marcador {} · {} · clic derecho lo borra",
+                            "Marker {} · {} · right-click deletes it",
                             i + 1,
                             model::clock(t)
                         ),
@@ -1023,7 +1039,7 @@ impl Editor {
                                     .whitespace_nowrap()
                                     .bg(if on { th.accent } else { veil(&th, 0.06) })
                                     .text_color(if on { th.on_accent } else { th.secondary })
-                                    .child(format!("Hueco · {}", model::short(gap.len()))),
+                                    .child(trf!("Hueco · {}", "Gap · {}", model::short(gap.len()))),
                             )
                         })
                         .on_mouse_down(
@@ -1197,7 +1213,7 @@ impl Editor {
                 .text_size(px(12.))
                 .occlude()
                 .child(icon("close_gap", 14., th.on_accent))
-                .child("Cerrar hueco")
+                .child(tr!("Cerrar hueco", "Close gap"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.act(cx, |doc| doc.close_gap(lane, i));
                 }))
@@ -1623,50 +1639,77 @@ impl Editor {
                 cx.notify();
             }))
             .child(
-                item("ed-ctx-split", "scissors", "Dividir aquí", "S").on_click(
+                item(
+                    "ed-ctx-split",
+                    "scissors",
+                    tr!("Dividir aquí", "Split here"),
+                    "S",
+                )
+                .on_click(
                     cx.listener(move |this, _, _, cx| this.act(cx, |doc| doc.split_selected(t))),
                 ),
             )
             .when(can_copy, |d| {
                 d.child(
-                    item("ed-ctx-copy", "copy", "Duplicar", "Ctrl D")
-                        .on_click(cx.listener(|this, _, _, cx| this.act(cx, Doc::duplicate))),
+                    item(
+                        "ed-ctx-copy",
+                        "copy",
+                        tr!("Duplicar", "Duplicate"),
+                        "Ctrl D",
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.act(cx, Doc::duplicate))),
                 )
             })
             .when(video, |d| {
                 d.child(
-                    item("ed-ctx-freeze", "freeze", "Congelar aquí", "H").on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.act(cx, |doc| doc.t = t);
-                            this.add(Add::Freeze, cx);
-                        },
-                    )),
+                    item(
+                        "ed-ctx-freeze",
+                        "freeze",
+                        tr!("Congelar aquí", "Freeze here"),
+                        "H",
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.act(cx, |doc| doc.t = t);
+                        this.add(Add::Freeze, cx);
+                    })),
                 )
             })
             .when(back, |d| {
                 d.child(
-                    item("ed-ctx-back", "frame_prev", "Mover antes", "Ctrl ←").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.act(cx, |doc| doc.move_fragment(false));
-                        }),
-                    ),
+                    item(
+                        "ed-ctx-back",
+                        "frame_prev",
+                        tr!("Mover antes", "Move earlier"),
+                        "Ctrl ←",
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.act(cx, |doc| doc.move_fragment(false));
+                    })),
                 )
             })
             .when(ahead, |d| {
                 d.child(
-                    item("ed-ctx-ahead", "frame_next", "Mover después", "Ctrl →").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.act(cx, |doc| doc.move_fragment(true));
-                        }),
-                    ),
+                    item(
+                        "ed-ctx-ahead",
+                        "frame_next",
+                        tr!("Mover después", "Move later"),
+                        "Ctrl →",
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.act(cx, |doc| doc.move_fragment(true));
+                    })),
                 )
             })
             .child(
                 item(
                     "ed-ctx-remove",
                     "trash",
-                    if gap { "Cerrar hueco" } else { "Eliminar" },
-                    "Supr",
+                    if gap {
+                        tr!("Cerrar hueco", "Close gap")
+                    } else {
+                        tr!("Eliminar", "Delete")
+                    },
+                    tr!("Supr", "Del"),
                 )
                 .when(blocked, |d| d.opacity(0.4))
                 .when(!blocked, |d| {
@@ -1683,14 +1726,18 @@ impl Editor {
                         .bg(th.line),
                 )
                 .child(
-                    item("ed-ctx-reset", "reset", "Restablecer esta pista", "").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.act(cx, |doc| {
-                                let lane = doc.sel.lane();
-                                doc.reset_lane(lane);
-                            });
-                        }),
-                    ),
+                    item(
+                        "ed-ctx-reset",
+                        "reset",
+                        tr!("Restablecer esta pista", "Reset this track"),
+                        "",
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.act(cx, |doc| {
+                            let lane = doc.sel.lane();
+                            doc.reset_lane(lane);
+                        });
+                    })),
                 )
             });
         deferred(

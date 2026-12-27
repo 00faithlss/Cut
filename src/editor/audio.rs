@@ -316,7 +316,11 @@ fn open_stream(path: &Path, stream: u32) -> Result<(IMFSourceReader, u32, usize)
         let rate = actual.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?;
         let channels = actual.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)? as usize;
         if rate == 0 || channels == 0 {
-            return Err("Esta pista de audio no se puede leer.".into());
+            return Err(tr!(
+                "Esta pista de audio no se puede leer.",
+                "This audio track can't be read."
+            )
+            .into());
         }
         Ok((reader, rate, channels))
     }
@@ -443,10 +447,17 @@ impl Bank {
                 if !track.on || track.segs.is_empty() {
                     return Ok(None);
                 }
-                let (clip, source) = clip::audio_source(clip, sources, i, track)
-                    .ok_or("Falta un archivo de audio importado.")?;
+                let (clip, source) = clip::audio_source(clip, sources, i, track).ok_or(tr!(
+                    "Falta un archivo de audio importado.",
+                    "An imported audio file is missing."
+                ))?;
                 Lane::open(&clip.path, source).map(Some).map_err(|error| {
-                    format!("No se pudo leer la pista «{}»: {error}", source.name).into()
+                    trf!(
+                        "No se pudo leer la pista «{}»: {error}",
+                        "Couldn't read the track “{}”: {error}",
+                        source.name
+                    )
+                    .into()
                 })
             })
             .collect::<Result<Vec<_>>>()?;
