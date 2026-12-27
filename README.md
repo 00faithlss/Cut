@@ -1,204 +1,217 @@
-# Cut
+# Cut: instant replay and game clips for Windows
 
-**Replay instantáneo para Windows.** Cut graba en segundo plano los últimos momentos de tu pantalla o de una ventana. Cuando pasa algo que quieres conservar, pulsas **F9** y lo guarda en un MP4, sin salir del juego.
+[Español](README.es.md) · English
 
-[**Descargar Cut para Windows x64**](https://github.com/00faithlss/Cut/releases/latest) · [Novedades](CHANGELOG.md) · [Reportar un problema](https://github.com/00faithlss/Cut/issues)
+Cut is a free, open-source program for Windows 10 and 11 that records game clips with instant replay: it keeps the last moments in the background, and when you press **F9** it saves them to an MP4 without leaving the game. It can capture the whole screen or, on Windows 11, a single window.
 
-- Guarda de **15 segundos a 10 minutos** hacia atrás.
-- El historial va **comprimido en memoria** y pasa solo al disco cuando es grande, para no ocupar tu RAM.
-- **Liviano en la bandeja:** la ventana y la Biblioteca solo ocupan memoria mientras están abiertas.
-- **Grabación manual** para partidas completas, sin detener el replay.
-- **Mezclador de audio** con micrófono, aplicaciones y **pulsar para hablar**.
-- Atajos con **cualquier combinación** de teclas, también del teclado numérico.
-- En **español y en inglés**, según el idioma de Windows o el que elijas.
-- Funciona en **Windows 10 desde la 1809** (incluidas LTSC 2019 y 2021) y en **Windows 11**.
+[**Website**](https://cutreplay.cl/en/) · [**Download Cut for Windows x64**](https://github.com/00faithlss/Cut/releases/latest) · [Changelog](https://cutreplay.cl/en/changelog/) · [Report a problem](https://github.com/00faithlss/Cut/issues)
 
-> **Aviso de Windows.** El instalador no está firmado digitalmente, así que SmartScreen puede mostrar «Windows protegió su PC». Descárgalo solo desde el enlace de arriba. Cada versión incluye un archivo SHA-256 para comprobar la descarga. El instalador está en español y en inglés.
+## Features
 
-## Primeros pasos
+- **Instant replay** of the last 15 seconds to 10 minutes.
+- **720p to 2160p, 30 to 120 FPS**, in H.264, HEVC or AV1, encoded on your GPU.
+- The replay is kept **compressed in memory**, and moves to disk on its own when it gets large.
+- **Manual recording** for full matches, without stopping the replay.
+- **Audio mixer** with microphone, per-app audio and **push to talk**, with optional separate tracks in the MP4.
+- **Library** with favorites, quick trim and **Copy for Discord** (a copy under 20 MB).
+- **Editor** to trim, join, add text, zoom, change speed and export.
+- **Screenshots** and an optional **keyboard and mouse overlay**.
+- Hotkeys with **any key combination**, including the numpad and mouse buttons.
+- Available in **English and Spanish**.
 
-1. Descarga y ejecuta `Cut-<versión>-Setup-x64.exe`. No hace falta instalar nada más: ni WebView2 ni el Visual C++ Redistributable.
-2. Abre Cut. Empieza a capturar la pantalla principal desde el primer momento, y la primera vez un tutorial corto te muestra lo principal.
-3. Pulsa **F9** o **Guardar clip**. Un tono breve confirma que el clip quedó guardado en `Videos\Cut`.
+## Download and install
 
-Para cambiar la fuente, la calidad o la duración, entra en **Clips**. Para cambiar dónde se guardan los clips o los pantallazos, usa **Clips → Carpeta de clips** y **Clips → Carpeta de pantallazos**. Para repetir el tutorial, entra en **Ajustes → Acerca de → Tutorial**.
+> **Windows warning.** The installer is not digitally signed, so SmartScreen may show “Windows protected your PC”. Download it only from the [latest release](https://github.com/00faithlss/Cut/releases/latest). Each release includes a SHA-256 file to verify the download. The installer is available in English and Spanish.
 
-## Atajos
+1. Download `Cut-<version>-Setup-x64.exe` and run it. Nothing else needs to be installed, neither WebView2 nor the Visual C++ Redistributable.
+2. Open Cut. It starts capturing the main screen right away (1080p, 60 FPS, 30-second replay by default), and a short tutorial shows you around the first time.
+3. Press **F9** or **Save clip**. A short sound confirms the clip was saved to `Videos\Cut`.
 
-Los atajos funcionan con Cut en segundo plano o en la bandeja, también dentro del juego. Para cambiarlos, haz clic en el atajo en **Ajustes → Atajos**. Pulsa Esc para cancelar.
+To change the source, quality or length, open **Clips**. To change where clips or screenshots are saved, use **Clips → Clips folder** and **Clips → Screenshots folder**. To see the tutorial again, open **Settings → About → Tutorial**.
 
-Para encontrar cualquier otra opción, usa el buscador de **Ajustes** (Ctrl+F).
+## Requirements
 
-| Acción | Qué entradas acepta |
+| Feature | Requirement |
 | --- | --- |
-| **Guardar clip** (F9 por defecto) | Teclas y botones del mouse, solos o combinados, incluidos el teclado numérico y los laterales. |
-| **Guardar clip corto** (opcional, se propone F10) | Teclas y botones del mouse, solos o combinados, incluidos el teclado numérico y los laterales. |
-| **Grabación manual** (opcional, se propone F8) | Teclas y botones del mouse, solos o combinados, incluidos el teclado numérico y los laterales. |
-| **Sacar pantallazo** (opcional, se propone F7) | Teclas y botones del mouse, solos o combinados, incluidos el teclado numérico y los laterales. |
-| **Pulsar para hablar** (opcional) | Teclas y botones del mouse, solos o combinados, incluidos el teclado numérico y los laterales. |
+| Cut | 64-bit Windows 10 1809 or later (including LTSC 2019 and 2021), or Windows 11 (including LTSC 2024) |
+| Full screen capture | GPU with Direct3D 11 |
+| Hardware encoding | GPU with an H.264 encoder; otherwise the CPU is used, up to 1080p, 30 FPS and 20 Mb/s |
+| HEVC or AV1 recording | GPU that can encode that format. Cut plays HEVC with the GPU; AV1 needs Windows to be able to play it |
+| Window capture | Windows 11 |
+| Separate audio per app | Depends on WASAPI being able to open a per-process capture on your PC |
 
-- Mantén las teclas y los botones de la combinación juntos y suelta para asignarla.
-- Con **pulsar para hablar** activo, tu voz entra al clip mientras mantienes el atajo. Puedes pulsar otras teclas o guardar un clip mientras hablas.
-- **Guardar clip corto** guarda solo los últimos segundos que elijas, hasta la duración del replay.
-- **Sacar pantallazo** guarda un PNG de la pantalla o la ventana elegida en **Clips**, a su tamaño original. La carpeta predeterminada es **Imágenes\Cut** y puedes cambiarla en **Clips → Carpeta de pantallazos**. También funciona con la captura en pausa.
-- Si eliges una tecla que ya usa otro atajo, Cut te ofrece intercambiarlos o elegir otra.
+LTSB 2015/2016, early versions of Windows 10 and 32-bit Windows are not supported. Results also depend on your GPU and drivers; not every combination has been tested.
 
-## Calidad y duración
+## Hotkeys
 
-En **Clips** eliges:
+Hotkeys work with Cut in the background or in the system tray, including while you are in a game.
 
-- **Fuente:** pantalla completa o una ventana (ver [Ventana o pantalla completa](#ventana-o-pantalla-completa)).
-- **Video:** de 720p a 2160p, de 30 a 120 FPS y de 10 a 80 Mb/s. La salida es 16:9; las fuentes 4:3 se estiran para llenar el cuadro.
-- **Duración del replay:** 15 s, 30 s, 1, 2, 5 o 10 minutos.
-- **Organizar por juego** crea una subcarpeta por juego y otra para el escritorio. Desactívalo para guardar los clips, las grabaciones manuales y los pantallazos directamente en las carpetas elegidas. Los archivos anteriores se quedan donde están.
+| Action | Key |
+| --- | --- |
+| **Save clip** | F9 |
+| **Save short clip** (optional) | F10 suggested |
+| **Manual recording** (optional) | F8 suggested |
+| **Take screenshot** (optional) | F7 suggested |
+| **Push to talk** (optional) | You choose |
 
-Cut codifica por hardware con tu GPU. Si no lo consigue, usa el codificador de Windows por CPU, limitado a 1080p, 30 FPS y 20 Mb/s. La interfaz y el MP4 muestran siempre el perfil real.
+- To change one, click it in **Settings → Shortcuts**, hold the keys or buttons together and release. Esc cancels. Keyboard keys and mouse buttons work, alone or combined.
+- If you pick a key another shortcut already uses, Cut offers to swap them or choose another.
+- **Save short clip** saves only the last seconds you choose, up to the replay length.
+- **Take screenshot** saves a PNG of the selected screen or window at its original size to `Pictures\Cut`. It also works while capture is paused.
+- With **push to talk**, your voice goes into the clip while you hold the shortcut. You can press other keys or save a clip while talking.
 
-En **Clips → Video y audio → Fotogramas** puedes ver cuántas imágenes nuevas recibe Cut por segundo durante la captura. Si eliges 90 FPS y la fuente entrega 60 imágenes nuevas por segundo, el archivo puede marcar 90 FPS porque Cut repite fotogramas.
+To find any other option, use the search box in **Settings** (Ctrl+F).
 
-### Cuánta memoria usa
+## Quality and replay length
 
-El historial guarda el video ya comprimido, nunca imágenes sin comprimir. Lo que ocupa depende del bitrate y la duración. Con HEVC o AV1 ocupa cerca de la mitad:
+In **Clips** you choose:
 
-| Duración | 20 Mb/s | 40 Mb/s | 80 Mb/s |
+- **Source:** full screen or a window (see [Window or full screen](#window-or-full-screen)).
+- **Video:** 720p to 2160p, 30 to 120 FPS and 10 to 80 Mb/s. Output is 16:9; 4:3 sources are stretched to fill the frame.
+- **Replay length:** 15 s, 30 s, 1, 2, 5 or 10 minutes.
+- **Organize by game:** one subfolder per game and another for the desktop. Turn it off to save clips, manual recordings and screenshots straight into the chosen folders. Existing files stay where they are.
+
+If hardware encoding fails, Cut falls back to the Windows CPU encoder, limited to 1080p, 30 FPS and 20 Mb/s. The interface and the MP4 always show the real profile.
+
+**Clips → Video and audio → Frame rate** shows how many new frames per second Cut receives. If you choose 90 FPS and the source delivers 60 new frames per second, the file can say 90 FPS because Cut repeats frames.
+
+### How much memory the replay uses
+
+The history stores video that is already compressed, never raw frames. Its size depends on bitrate and length. At the same quality setting, HEVC takes about 60% of the space of H.264, and AV1 about half.
+
+| Length (H.264) | 20 Mb/s | 40 Mb/s | 80 Mb/s |
 | --- | --- | --- | --- |
-| 30 segundos | ~75 MB | ~150 MB | ~300 MB |
-| 2 minutos | ~300 MB | ~600 MB | ~1,2 GB |
-| 10 minutos | ~1,5 GB | ~3 GB | ~6 GB |
+| 30 seconds | ~75 MB | ~150 MB | ~300 MB |
+| 2 minutes | ~300 MB | ~600 MB | ~1.2 GB |
+| 10 minutes | ~1.5 GB | ~3 GB | ~6 GB |
 
-Son cifras aproximadas del video; el audio y la propia app suman algo más. La parte que sale de la ventana del replay se libera en cuanto ningún guardado la necesita.
+These are approximate video figures; audio and the app itself add some more. Footage that leaves the replay window is freed as soon as no pending save needs it.
 
-En **Clips → Duración del replay → Guardar el historial en** eliges dónde vive. **Automático** (el valor por defecto) lo deja en memoria hasta unos 500 MB, que es lo más rápido, y lo pasa a archivos temporales en el disco por encima de eso. **Memoria** y **Disco** fijan uno de los dos. La calidad es la misma en los tres modos; los archivos temporales se borran solos.
+In **Clips → Replay length → Keep the history in** you choose where it lives. **Automatic** (default) keeps it in memory up to about 500 MB, which is the fastest, and uses temporary files on disk above that. **Memory** and **Disk** force one of them. Quality is the same in all three; temporary files are deleted automatically.
 
-Al pulsar F9 se guarda lo que haya en esa ventana: con 2 minutos elegidos, aproximadamente los dos últimos minutos, aunque Cut lleve horas abierto. El inicio se ajusta a un fotograma clave, así que puede añadir un instante más. Si acabas de abrir Cut, guarda lo que haya disponible. La captura sigue mientras se escribe el MP4.
+When you press F9, Cut saves what is in that window: with 2 minutes selected, roughly the last two minutes, even if Cut has been open for hours. The start snaps to a keyframe, so it may include a moment more. If you just opened Cut, it saves what is available. Capture continues while the MP4 is written.
 
-### Lo que consume la app
+### What the app uses
 
-Ahora la Biblioteca funciona como una ventana independiente, al igual que el editor. Junto con la ventana principal y el indicador de grabación, solo ocupa memoria mientras está abierta. Frente a la 0.6.0, en un equipo de prueba:
+The Library and the recording indicator, like the main window, use memory only while open. In our tests, with the window closed Cut used about 90% less memory than version 0.6.0, and with the history on disk a 2-minute replay used about 60% less RAM.
 
-- Esperando un juego con la ventana cerrada, Cut usa cerca de un 90 % menos de memoria.
-- Con el historial en el disco, un replay de 2 minutos usa cerca de un 60 % menos de RAM.
-- En una partida de 35 minutos, la memoria se mantuvo estable y la CPU rondó el 1 %.
+Results vary with your PC, GPU and driver. **Settings → Usage** shows yours: average and peak CPU, GPU and memory, and which game or program Cut uses the most with. Measurements are kept for 30 days on your PC, are not sent anywhere, and you can delete them or turn measuring off.
 
-Los resultados cambian según el equipo, la GPU y el controlador. En **Ajustes → Telemetría** ves los del tuyo: el promedio y el pico de procesador, gráfica y memoria, y con qué juego o programa Cut consume más. Se guardan 30 días en tu PC, no se envían a ningún lado y puedes borrarlos o apagar la medición.
+## Recording
 
-## Grabar una partida completa
+### Full matches
 
-**Captura → Iniciar grabación** graba desde ese momento hasta que la detengas. El replay sigue funcionando y puedes guardar clips mientras tanto.
+**Capture → Start recording** records from that moment until you stop it. The replay keeps running and you can save clips meanwhile.
 
-- La grabación se escribe en la carpeta de clips, no en la RAM. Si queda menos de 1 GB libre, Cut la cierra y la guarda.
-- Un punto rojo con el tiempo aparece en una esquina de la pantalla y no sale en el video. Puedes ocultarlo en **Ajustes → Grabación**.
-- Para cambiar la fuente, la calidad o la duración del replay, detén antes la grabación. Si el equipo se apaga de golpe mientras grabas, esa grabación se pierde.
+- The recording is written to the clips folder, not to RAM. If less than 1 GB is free, Cut closes and saves it.
+- A red dot with a timer appears in a corner of the screen and is not part of the video. You can hide it in **Settings → Recording**.
+- Stop the recording before changing source, quality or replay length. If the PC shuts down suddenly while recording, that recording is lost.
 
-## Grabar solo con un juego abierto
+### Record only with a game open
 
-Activa la opción en **Ajustes → Grabación** y el replay esperará apagado hasta que abras un juego. Al cerrarlo, se conserva dos minutos para que guardes lo último. Si Cut no reconoce un juego, agrégalo con **Añadir juego…**. Con la captura de una ventana se graba siempre.
+Turn it on in **Settings → Recording** and the replay stays off until you open a game. After you close it, the replay is kept for two minutes so you can save the end. If Cut does not recognize a game, add it with **Add game…**. Window capture always records.
 
-## Pausar si no usas el PC
+### Pause when you're away
 
-El replay se apaga tras 10 minutos sin teclado, mouse, sonido ni un juego abierto, y vuelve a grabar solo cuando regresas. Una grabación manual nunca se corta, y con la captura de una ventana se graba siempre. Desactívalo en **Ajustes → Grabación**.
-
-## Biblioteca
-
-La Biblioteca se abre en su propia ventana, desde la barra lateral o desde la bandeja, y no ocupa memoria mientras está cerrada. Para recorrer un clip pasando el mouse por su miniatura, activa **Ajustes → General → Vista previa al pasar el mouse**.
-
-- **De un clip a otro.** Con un clip o un pantallazo abierto, las flechas izquierda y derecha pasan al anterior y al siguiente, en el orden de la lista. Mayús con las flechas retrocede o avanza 5 segundos; en **Recorte rápido** basta con las flechas.
-- **Favoritos.** Marca la estrella de un clip o pulsa F. Puedes ver solo los favoritos.
-- **Pantallazos.** Aparecen junto a los clips y tienen su propio filtro. Al abrir uno puedes recortarlo con R, copiar la imagen con Ctrl C o guardar el recorte como un PNG nuevo; el original no cambia.
-- **Renombrar.** Desde el menú del clip o con F2; también cambia el nombre del archivo.
-- **Copiar para Discord.** Deja en el portapapeles una copia de menos de 20 MB con la mejor imagen que entra en ese espacio. Los clips de más de 5:20 que no quepan necesitan un recorte antes. En **Recorte rápido** copia solo el tramo elegido, sin guardar un clip nuevo.
-- **Límite de espacio.** En **Ajustes → Espacio** eliges entre 10 y 100 GB. Al guardar un clip y pasar el límite, los más antiguos van a la papelera. Los favoritos, los pantallazos y los videos que no son de Cut no se tocan.
-
-## Teclado y mouse
-
-Activa **Ajustes → Grabación → Mostrar teclado y mouse** y tus próximos clips mostrarán las teclas y los clics de la partida.
-
-- **En todas partes.** Es la opción inicial: las teclas quedan en el video y se ven en cualquier programa. Elige antes la forma, el tamaño y la posición (arriba o abajo, a la izquierda, al centro o a la derecha) con la **Vista previa**, porque después no se pueden mover ni quitar.
-- **Solo en Cut.** Las pulsaciones se guardan aparte dentro del MP4. Se ven en la Biblioteca, en el Editor, en lo que exportas y en **Copiar para Discord**, y en el Editor puedes moverlas o quitarlas. Si abres el MP4 original en otro programa no aparecen.
-- **Clips anteriores.** El cambio se aplica a lo que grabes desde entonces. Para que un clip guardado con **Solo en Cut** las muestre en todas partes, expórtalo desde el Editor.
-- **Qué se registra.** Solo con el juego delante, y solo Esc, 1 a 5, Tab, Bloq Mayús, Shift, Ctrl, Alt, espacio, las letras Q W E R T A S D F G Z X C V B y los botones del mouse. Lo que escribas con esas teclas en el chat del juego también se vería. Está apagado hasta que lo actives.
+The replay turns off after 10 minutes with no keyboard, mouse, sound or open game, and resumes when you come back. A manual recording is never cut off, and window capture always records. You can turn this off in **Settings → Recording**.
 
 ## Audio
 
-- **Mezclador.** En **Captura** ves cada fuente con su interruptor para incluirla en el clip y su volumen. Cut recuerda ambos por fuente.
-  - Si Windows permite iniciar la captura por aplicación, cada aplicación aparece al emitir sonido y se oculta al cerrarse o tras tres segundos de silencio.
-  - Si esa captura no está disponible, **Audio del sistema** reúne lo que suena en la salida predeterminada. Para separar el juego y Discord, envía cada uno a una salida distinta desde sus ajustes o los de Windows y activa esas salidas en el mezclador de Cut. Si seleccionas la salida predeterminada por su nombre, Cut la graba una sola vez. El micrófono sigue siendo una fuente aparte.
-- **Micrófono.** Tiene su propia pista. En **Ajustes → Micrófono** eliges el dispositivo, el volumen de grabación y las opciones **Mono**, **Silenciar** y **Supresión** de ruido. Pulsa **Escucharme** para oír tu voz mientras ajustas el micrófono, incluso con la captura en pausa.
-- **Pistas del MP4.** En **Clips → Pistas de audio**:
-  - **Una pista (mezcla):** todo lo incluido en una sola pista AAC.
-  - **Varias pistas:** la mezcla más una pista por fuente de sonido incluida, útil para editar después. Solo la mezcla suena por defecto, para no oír el audio duplicado.
+- **Mixer.** In **Capture**, each source has a switch to include it in the clip and its own volume. Cut remembers both.
+  - If Windows allows per-app capture, each app appears when it plays sound and is hidden when it closes or after three seconds of silence.
+  - Otherwise, **System audio** collects what plays on the default output. To separate the game and Discord, send each to a different output from their settings or from Windows, and enable those outputs in Cut's mixer. If you select the default output by name, Cut records it only once. The microphone is always a separate source.
+- **Microphone.** It has its own track. **Settings → Microphone** has the device, recording volume, **Mono**, **Mute** and noise **Suppression**. **Hear myself** lets you listen while you adjust it, even with capture paused.
+- **MP4 tracks.** In **Clips → Audio tracks**:
+  - **One track (mix):** everything included in a single AAC track.
+  - **Multiple tracks:** the mix plus one track per included source, useful for editing. Only the mix plays by default, so you don't hear audio twice.
 
-## Ventana o pantalla completa
+## Window or full screen
 
-| | Pantalla completa | Una ventana |
+| | Full screen | One window |
 | --- | --- | --- |
 | Windows 10 / LTSC | ✅ | ❌ |
-| Windows 11 | ✅ | ✅ sin borde, si Windows lo permite |
-| Borde amarillo de Windows | Nunca | No; Cut no inicia la captura si no puede evitarlo |
+| Windows 11 | ✅ | ✅ without border, if Windows allows it |
+| Yellow Windows border | Never | No; Cut won't start the capture if it can't avoid it |
 
-**Pantalla completa** es la opción recomendada en Windows 10, y la que nunca muestra el borde amarillo. La captura de una ventana necesita Windows 11. Si otra aplicación captura la misma ventana, Windows puede mostrar su propio indicador.
+**Full screen** is the recommended option on Windows 10, and never shows the yellow border. If another program captures the same window, Windows may show its own indicator.
 
-## Compatibilidad
+## Library
 
-| Función | Requisito |
-| --- | --- |
-| Cut | Windows 10 1809 o posterior de 64 bits (incluidas LTSC 2019 y 2021) o Windows 11 (también LTSC 2024) |
-| Capturar pantalla completa | GPU compatible con Direct3D 11 |
-| Codificar por hardware | GPU con codificador H.264; si no, se usa la CPU hasta 1080p/30 FPS |
-| Grabar en HEVC o AV1 | GPU que codifique ese formato. HEVC se reproduce en Cut con la GPU; AV1 necesita que Windows pueda reproducirlo |
-| Capturar una ventana | Windows 11 |
-| Audio separado por aplicación | Depende de que WASAPI pueda abrir una captura por proceso en el equipo |
+The Library opens in its own window, from the sidebar or the tray. To scrub through a clip by hovering its thumbnail, turn on **Settings → General → Preview on hover**.
 
-Las ediciones LTSB 2015/2016, las primeras versiones de Windows 10 y Windows de 32 bits no son compatibles. El funcionamiento depende también de la GPU y sus controladores; no se han probado todas las combinaciones.
+- **Move between clips.** With a clip or screenshot open, the left and right arrows go to the previous and next one. Shift with the arrows jumps 5 seconds; in **Quick trim** the arrows alone are enough.
+- **Favorites.** Click a clip's star, or press F with the clip selected in the list. You can show only favorites.
+- **Screenshots.** They appear next to clips and have their own filter. Open one to crop it with R, copy it with Ctrl+C or save the crop as a new PNG; the original does not change.
+- **Rename** from the clip menu or with F2; the file name changes too.
+- **Copy for Discord** puts a copy under 20 MB on the clipboard, with the best picture that fits. Clips longer than 5:20 that don't fit need a trim first. In **Quick trim** it copies only the selected part, without saving a new clip.
+- **Storage limit.** In **Settings → Storage** choose between 10 and 100 GB. When saving a clip goes over the limit, the oldest ones go to the Recycle Bin. Favorites, screenshots and videos not made by Cut are left alone.
 
-## Bandeja, actualizaciones y desinstalación
+## Editor
 
-- **Cerrar la ventana** deja Cut capturando en la bandeja y libera la memoria de la interfaz. Desde su menú puedes abrir Cut o la **Biblioteca**, pausar o reanudar la captura, guardar un clip, iniciar una grabación o **Salir de Cut**. Al iniciar con Windows, Cut arranca directo en la bandeja. Si prefieres que la X minimice la ventana, activa **Ajustes → General → Minimizar al cerrar**.
-- **Editor.** Abre **Editor** desde la barra lateral para recortar un MP4 en su propia ventana. Puedes agregar más videos y audio, escribir textos sobre la imagen, acercarla con zoom, poner un fragmento en cámara lenta o acelerarlo, moverlo, duplicarlo, congelar la imagen, ajustar el color, elegir cómo se ven el teclado y el mouse, revisar el montaje a pantalla completa y exportar mientras Cut sigue capturando. Tu trabajo se guarda solo y sigue ahí al volver a abrir el clip. Pulsa `?` en el Editor para ver sus atajos.
-- **Actualizaciones.** Cut busca versiones nuevas al iniciar y cada seis horas; también puedes buscarlas desde **Más**, abajo en la barra lateral, o en **Ajustes → Acerca de**. Cierra Cut Editor antes de instalar. Al aceptar, Cut descarga y verifica el instalador, espera a que terminen los clips pendientes, se actualiza y vuelve a abrirse. Después de cada actualización, una presentación te muestra lo más importante y cómo usarlo; puedes volver a abrirla en **Novedades**.
-- **Registros.** En **Ajustes → Registros** ves qué hizo Cut en los últimos 14 días, con filtros para los avisos y errores y un buscador. Se quedan en tu PC. Si reportas un problema, copia desde ahí las líneas de ese momento.
-- **Desinstalar.** Usa antes **Salir de Cut** en la bandeja. La desinstalación conserva tus clips y los ajustes del mezclador.
+Open **Editor** from the sidebar to work on an MP4 in its own window. You can trim it, add more videos and audio, write text over the picture, zoom in, slow down or speed up a segment, move and duplicate segments, freeze the frame, adjust color, choose how the keyboard and mouse look, preview full screen and export while Cut keeps capturing. Your work is saved automatically. Press `?` in the Editor to see its shortcuts.
 
-En **Ajustes** también puedes iniciar Cut con Windows, capturar el cursor, apagar los sonidos al guardar clips y pantallazos y elegir el tema oscuro, claro o el del sistema. Los tiburones del fondo se pueden pausar y se detienen solos al minimizar Cut.
+## Keyboard and mouse overlay
 
-Cut empieza en español si Windows está en español, y en inglés con cualquier otro idioma. Si en el instalador eliges uno distinto, empieza en ese. Puedes cambiarlo en **Ajustes → General → Idioma**. Si el Editor está abierto, toma el cambio la próxima vez que lo abras. Los registros se guardan siempre en español.
+Turn on **Settings → Recording → Show keyboard and mouse** and your next clips will show the keys and clicks from the game. It is off until you turn it on.
 
-## Preguntas frecuentes
+- **Everywhere** (initial option): the keys are part of the video and show in any program. Pick the shape, size and position with the **Preview** first, because they can't be moved or removed afterwards.
+- **Only in Cut:** the presses are stored separately inside the MP4. They show in the Library, the Editor, exports and **Copy for Discord**, and you can move or remove them in the Editor. Other programs playing the original MP4 won't show them.
+- **Older clips** don't change. To make a clip saved with **Only in Cut** show them everywhere, export it from the Editor.
+- **What is logged:** only while the game is in front, and only Esc, 1 to 5, Tab, Caps Lock, Shift, Ctrl, Alt, space, the letters Q W E R T A S D F G Z X C V B and the mouse buttons. Whatever you type with those keys in the game chat would show too.
 
-**¿Por qué no puedo capturar una ventana?** En Windows 10 y LTSC no está disponible: usa **Pantalla completa**. En Windows 11, Cut no inicia la captura de una ventana si Windows no le permite hacerlo sin el borde amarillo.
+## Tray, updates and uninstall
 
-**¿Por qué no veo cada aplicación en el mezclador?** Cuando Windows no puede iniciar la captura por proceso, el mezclador ofrece las salidas de audio. Cada salida reúne todas las aplicaciones que suenan por ella; con **Varias pistas** puedes editar cada salida seleccionada y el micrófono por separado.
+- **Closing the window** leaves Cut capturing in the tray. From its menu you can open Cut or the Library, pause or resume capture, save a clip, start a recording or **Quit Cut**. When it starts with Windows, Cut goes straight to the tray. To have the X minimize instead, turn on **Settings → General → Minimize on close**.
+- **Updates.** **Automatic updates** are on by default: Cut checks every hour, downloads new versions and installs them when you've been away from your PC for a few minutes. You can turn this off in **Settings → About**; Cut then checks every six hours and installs when you accept. You can also check from **More** in the sidebar. Close Cut Editor before installing.
+- **Logs.** **Settings → Logs** shows what Cut did over the last 14 days. They stay on your PC. If you report a problem, copy the lines from that moment. Logs are always written in Spanish.
+- **Uninstall.** Choose **Quit Cut** in the tray first. Uninstalling keeps your clips and mixer settings.
 
-**¿Por qué un clip antiguo se ve lavado en VLC?** Desde 0.3.0, Cut indica en el MP4 cómo interpretar los colores para que los reproductores los muestren bien. Los clips guardados antes no cambian. El contenido HDR no está validado.
+In **Settings** you can also start Cut with Windows, capture the cursor, turn off save sounds, and pick the dark, light or system theme. The animated sharks in the background can be paused.
 
-**¿Cut gasta mucha memoria?** Depende de la duración y el bitrate que elijas (ver [Cuánta memoria usa](#cuánta-memoria-usa)). Para reducirla, elige **Disco** en **Guardar el historial en**, o baja la duración o el bitrate. Cerrar la ventana y la Biblioteca también libera memoria.
+Cut starts in Spanish if Windows is in Spanish, and in English otherwise. If you pick a different language in the installer, it starts in that one. Change it in **Settings → General → Language**. An open Editor picks up the change the next time you open it.
 
-## Compilar desde el código
+## FAQ
 
-Necesitas Rust estable con la toolchain MSVC y el SDK de Windows (Visual Studio Build Tools). `rust-toolchain.toml` elige la toolchain automáticamente.
+**Is Cut free?** Yes. It is free and open source under GPL-3.0.
+
+**How do I clip what just happened in a game?** Keep Cut running and press F9. The clip is saved to `Videos\Cut`.
+
+**Does it work on Windows 10?** Yes, from version 1809, with full screen capture. Capturing a single window needs Windows 11.
+
+**Why can't I capture a window?** It is not available on Windows 10 or LTSC: use **Full screen**. On Windows 11, Cut won't start window capture if Windows doesn't allow it without the yellow border.
+
+**Why don't I see each app in the mixer?** When Windows can't start per-process capture, the mixer offers audio outputs instead. Each output includes every app playing through it; with **Multiple tracks** you can edit each selected output and the microphone separately.
+
+**Does Cut use a lot of memory?** It depends on the replay length and bitrate (see [How much memory the replay uses](#how-much-memory-the-replay-uses)). To lower it, choose **Disk** in **Keep the history in**, or reduce length or bitrate.
+
+**Why does an old clip look washed out in VLC?** Since 0.3.0, Cut records in the MP4 how to interpret colors. Clips saved before that don't change. HDR content has not been validated.
+
+## Build from source
+
+You need stable Rust with the MSVC toolchain and the Windows SDK (Visual Studio Build Tools). `rust-toolchain.toml` selects the toolchain.
 
 ```powershell
-./scripts/get-fonts.ps1            # una vez: fuentes de la interfaz (licencia SIL OFL)
+./scripts/get-fonts.ps1            # once: interface fonts (SIL OFL license)
 ./scripts/build-windows.ps1 -Release
 ./target/release/Cut.exe
 ```
 
-`Cut.exe` funciona solo, sin DLL al lado. Para crear el instalador, instala Inno Setup 6.3 o posterior y ejecuta `./scripts/build-installer.ps1` desde PowerShell 7. El resultado queda en `target/installer/`.
+`Cut.exe` runs on its own, with no DLLs next to it. To build the installer, install Inno Setup 6.3 or later and run `./scripts/build-installer.ps1` from PowerShell 7. The result is in `target/installer/`.
 
-### Cómo funciona
+### How it works
 
-- **Interfaz:** nativa en Rust con [GPUI](https://www.gpui.rs/), sin navegador incrustado.
-- **Captura:** DXGI Desktop Duplication para el monitor y Windows Graphics Capture para ventanas.
-- **Video:** Direct3D 11 escala y convierte a NV12 BT.709 de rango limitado en la GPU. Media Foundation codifica a H.264, HEVC o AV1 por hardware o, como respaldo, con el [codificador H.264 de Windows](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-encoder) por CPU. El rango, las primarias y la transferencia se declaran en el MP4.
-- **Audio:** WASAPI, con [loopback por proceso](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) cuando se puede abrir y [loopback del sistema](https://learn.microsoft.com/en-us/windows/win32/coreaudio/loopback-recording) como respaldo.
-- **Procesos:** un proceso de fondo sin interfaz captura, escucha los atajos y vive en la bandeja. La ventana principal, la Biblioteca y el indicador de grabación son procesos aparte que solo existen mientras están abiertos.
-- **Replay:** video y AAC comprimidos dentro de una ventana móvil, en memoria o en archivos temporales en el disco según el ajuste.
-- **Biblioteca:** el reproductor decodifica el video en la ventana donde lo abres. Cut guarda las miniaturas en disco y usa procesos auxiliares para generar las que faltan, mostrar vistas previas al pasar el mouse y exportar recortes.
+- **Interface:** native Rust with [GPUI](https://www.gpui.rs/), no embedded browser.
+- **Capture:** DXGI Desktop Duplication for the monitor and Windows Graphics Capture for windows.
+- **Video:** Direct3D 11 scales and converts to limited-range BT.709 NV12 on the GPU. Media Foundation encodes H.264, HEVC or AV1 in hardware or, as a fallback, with the [Windows H.264 encoder](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-encoder) on the CPU. Range, primaries and transfer are declared in the MP4.
+- **Audio:** WASAPI, with [per-process loopback](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) when it can be opened and [system loopback](https://learn.microsoft.com/en-us/windows/win32/coreaudio/loopback-recording) as a fallback.
+- **Processes:** a background process without interface captures, listens for hotkeys and lives in the tray. The main window, the Library and the recording indicator are separate processes that exist only while open.
+- **Replay:** compressed video and AAC in a rolling window, in memory or in temporary files on disk.
+- **Library:** the player decodes video in the window where you open it. Cut caches thumbnails on disk and uses helper processes to generate missing ones, show hover previews and export trims.
 
-Los límites de compatibilidad vienen de las APIs de Microsoft para [capturar ventanas](https://learn.microsoft.com/en-us/windows/win32/api/windows.graphics.capture.interop/nf-windows-graphics-capture-interop-igraphicscaptureiteminterop-createforwindow) y [controlar el cursor](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscapturesession.iscursorcaptureenabled). La interfaz necesita además DirectWrite de Windows 10 Creators Update o posterior.
+Compatibility limits come from Microsoft's APIs for [window capture](https://learn.microsoft.com/en-us/windows/win32/api/windows.graphics.capture.interop/nf-windows-graphics-capture-interop-igraphicscaptureiteminterop-createforwindow) and [cursor control](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscapturesession.iscursorcaptureenabled). The interface also needs DirectWrite from Windows 10 Creators Update or later.
 
-## Licencia
+## License
 
-Cut se distribuye bajo la [Licencia Pública General de GNU, versión 3](LICENSE) (`GPL-3.0-only`).
+Cut is distributed under the [GNU General Public License, version 3](LICENSE) (`GPL-3.0-only`).
 
-Las fuentes y los iconos de terceros conservan sus [licencias originales](assets/licenses/). La licencia también está en **Ajustes → Acerca de → Licencia**.
+Third-party fonts and icons keep their [original licenses](assets/licenses/). The license is also in **Settings → About → License**.
