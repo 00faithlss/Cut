@@ -633,7 +633,7 @@ impl Studio {
             self.send_extra();
             self.flash = trf!(
                 "Atajo de {} desactivado.",
-                "{} shortcut turned off.",
+                "Turned off the {} shortcut.",
                 shortcut.name().to_lowercase()
             )
             .into();
