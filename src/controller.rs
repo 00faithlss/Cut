@@ -368,6 +368,9 @@ pub struct State {
     /// Cuántos avisos van: el mismo texto dos veces son dos avisos.
     #[serde(default)]
     pub noticed: u64,
+    /// El aviso dice por qué la captura no graba: se queda hasta que vuelva.
+    #[serde(default)]
+    pub failing: bool,
     pub directory: PathBuf,
     /// Dónde se guardan los pantallazos.
     pub photos: PathBuf,
@@ -405,6 +408,7 @@ impl State {
     fn say(&mut self, message: impl Into<String>) {
         self.notice = message.into();
         self.noticed = self.noticed.wrapping_add(1);
+        self.failing = false;
     }
 }
 
@@ -553,6 +557,7 @@ impl Controller {
             game: None,
             notice: tr!("Preparando captura…", "Preparing capture…").into(),
             noticed: 0,
+            failing: false,
             directory: folder_path(Folder::Clips),
             photos: folder_path(Folder::Photos),
             hotkey: crate::hotkey::Binding::load(),
@@ -909,7 +914,10 @@ impl Controller {
                                 }
                                 Err(e) => {
                                     crate::log_error!("No se pudo iniciar el replay: {e}");
-                                    self.notice(e.to_string());
+                                    self.change(|s| {
+                                        s.say(e.to_string());
+                                        s.failing = true;
+                                    });
                                 }
                             }
                         }
@@ -1920,6 +1928,7 @@ impl Controller {
                             && error != s.notice
                         {
                             s.say(error);
+                            s.failing = true;
                         }
                     });
                 }

@@ -1146,8 +1146,7 @@ impl Studio {
     /// «…», o una captura que no logra grabar.
     fn retire_notice(&mut self, visible: bool) {
         let s = &self.state;
-        let stuck = !s.active && !s.paused && !s.waiting;
-        let running = visible && !stuck && !s.notice.is_empty() && !s.notice.ends_with('…');
+        let running = visible && !s.failing && !s.notice.is_empty() && !s.notice.ends_with('…');
         if self
             .notice_clock
             .tick(s.noticed, running, std::time::Instant::now())
