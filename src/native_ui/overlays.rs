@@ -273,6 +273,8 @@ impl Studio {
 
         let scrim = div()
             .id("news-scrim")
+            // La página de atrás tampoco se mueve con la rueda.
+            .occlude()
             .absolute()
             .top_0()
             .left_0()
