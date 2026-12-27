@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     # Cambiar solo estos archivos no publica una versión nueva.
-    paths-ignore: [README.md, README.es.md, .github/workflows/release.yml]
+    paths-ignore: [README.md, README.es.md, medicion/**, .github/workflows/release.yml]
   workflow_dispatch:
 
 permissions:
