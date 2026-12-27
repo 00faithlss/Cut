@@ -273,7 +273,7 @@ try {
 } catch {
   $_ | Out-String | Add-Content -LiteralPath $env:CUT_UPDATE_LOG
   Add-Type -AssemblyName System.Windows.Forms
-  [void][System.Windows.Forms.MessageBox]::Show('No se pudo actualizar Cut. Puedes abrirlo de nuevo y reintentar. Registro: '+$env:CUT_UPDATE_LOG,'Actualización de Cut')
+  [void][System.Windows.Forms.MessageBox]::Show($env:CUT_UPDATE_FAILED+$env:CUT_UPDATE_LOG,$env:CUT_UPDATE_TITLE)
 } finally {
   Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue
   Remove-Item -LiteralPath (Split-Path -Parent $file) -ErrorAction SilentlyContinue
@@ -287,6 +287,17 @@ try {
         .env("CUT_UPDATE_EXE", exe)
         .env("CUT_UPDATE_PID", std::process::id().to_string())
         .env("CUT_UPDATE_LOG", log)
+        .env(
+            "CUT_UPDATE_TITLE",
+            tr!("Actualización de Cut", "Cut update"),
+        )
+        .env(
+            "CUT_UPDATE_FAILED",
+            tr!(
+                "No se pudo actualizar Cut. Puedes abrirlo de nuevo y reintentar. Registro: ",
+                "Cut couldn't be updated. You can open it again and retry. Log: "
+            ),
+        )
         // Con la ventana cerrada, Cut vuelve a la bandeja sin abrirla.
         .env(
             "CUT_UPDATE_ARGS",

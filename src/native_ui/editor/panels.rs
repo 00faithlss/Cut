@@ -538,7 +538,7 @@ impl Editor {
         });
         type Part = fn(&mut Tone) -> &mut i32;
         let parts: [(&str, i32, Part); 3] = [
-            (tr!("Luz", "Light"), tone.light, |t| &mut t.light),
+            (tr!("Luz", "Brightness"), tone.light, |t| &mut t.light),
             (tr!("Contraste", "Contrast"), tone.contrast, |t| {
                 &mut t.contrast
             }),
