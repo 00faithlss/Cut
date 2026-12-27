@@ -18,7 +18,7 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.cl/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
 pub(super) const REPORT_PAGE: &str = "https://cutreplay.cl/reportar/";
 
-const ITEMS: [(&str, Label, Label); 4] = [
+const ITEMS: [(&str, Label, Label); 5] = [
     (
         "globe",
         text("Cut en inglés", "Cut in English"),
@@ -33,6 +33,14 @@ const ITEMS: [(&str, Label, Label); 4] = [
         text(
             "Con un clip o un pantallazo abierto, pasa al anterior o al siguiente con las flechas del teclado o los botones de los lados. Para retroceder o avanzar 5 segundos en el video, usa Mayús y las flechas.",
             "With a clip or screenshot open, go to the previous or next one with the arrow keys or the buttons on the sides. To jump back or forward 5 seconds in the video, use Shift and the arrows.",
+        ),
+    ),
+    (
+        "sound",
+        text("Un sonido para cada cosa", "A sound for each type of save"),
+        text(
+            "Los clips, los clips cortos y los pantallazos ahora suenan distinto, para que sepas qué guardaste sin salir del juego. Puedes apagar los sonidos en Ajustes › Grabación.",
+            "Clips, short clips, and screenshots now sound different, so you know what you saved without leaving the game. You can turn the sounds off in Settings › Recording.",
         ),
     ),
     (

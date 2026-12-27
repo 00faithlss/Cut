@@ -645,9 +645,10 @@ impl Controller {
         let mut preview_generation = 0_u64;
         let mut retiring = false;
         let mut pending: Option<Profile> = None;
-        let mut saving = false;
+        // El clip que se está guardando, si hay uno: lo que suena cuando termina.
+        let mut saving: Option<Sound> = None;
         let mut save_began = Instant::now();
-        let mut queued: Option<(Snapshot, PathBuf)> = None;
+        let mut queued: Option<(Snapshot, PathBuf, Sound)> = None;
         // Pantallazos que todavía se están escribiendo.
         let mut shots = 0_usize;
         let mut exiting = false;
@@ -1043,7 +1044,7 @@ impl Controller {
                                 );
                                 let prefs = crate::native_ui::preferences::Preferences::load();
                                 if prefs.sound {
-                                    play_saved();
+                                    Sound::Clip.play();
                                 }
                                 if prefs.limit {
                                     self.enforce_limit(prefs.limit_gb, done.path);
@@ -1273,17 +1274,22 @@ impl Controller {
                                         "un clip"
                                     },
                                     snapshot.describe(),
-                                    if saving {
+                                    if saving.is_some() {
                                         ", en espera del anterior"
                                     } else {
                                         ""
                                     }
                                 );
-                                if saving {
-                                    queued = Some((snapshot, directory));
+                                let sound = if last.is_some() {
+                                    Sound::Short
+                                } else {
+                                    Sound::Clip
+                                };
+                                if saving.is_some() {
+                                    queued = Some((snapshot, directory, sound));
                                     self.notice(tr!("Segundo clip en espera.", "Second clip waiting."));
                                 } else {
-                                    saving = true;
+                                    saving = Some(sound);
                                     save_began = Instant::now();
                                     self.export(snapshot, directory);
                                 }
@@ -1295,7 +1301,7 @@ impl Controller {
                         }
                     }
                     Command::Saved(result) => {
-                        saving = false;
+                        let sound = saving.take();
                         match result {
                             Ok(path) => {
                                 crate::log_info!(target: "clips", "Clip guardado: {} ({}) en {} s.",
@@ -1304,8 +1310,10 @@ impl Controller {
                                     crate::logs::tenths(save_began.elapsed().as_secs_f64())
                                 );
                                 let prefs = crate::native_ui::preferences::Preferences::load();
-                                if prefs.sound {
-                                    play_saved();
+                                if prefs.sound
+                                    && let Some(sound) = sound
+                                {
+                                    sound.play();
                                 }
                                 self.notice(trf!(
                                     "Clip guardado en {}",
@@ -1329,8 +1337,8 @@ impl Controller {
                                 ))
                             }
                         }
-                        if let Some((snapshot, path)) = queued.take() {
-                            saving = true;
+                        if let Some((snapshot, path, sound)) = queued.take() {
+                            saving = Some(sound);
                             save_began = Instant::now();
                             self.export(snapshot, path);
                         }
@@ -1375,7 +1383,7 @@ impl Controller {
                                     path.file_name().unwrap_or_default().to_string_lossy()
                                 );
                                 if crate::native_ui::preferences::Preferences::load().sound {
-                                    play_saved();
+                                    Sound::Screenshot.play();
                                 }
                                 self.notice(trf!(
                                     "Pantallazo guardado en {}",
@@ -1644,7 +1652,7 @@ impl Controller {
             }
             if ready.is_some()
                 && !exiting
-                && !saving
+                && saving.is_none()
                 && shots == 0
                 && recording.is_none()
                 && Instant::now() >= next_install_check
@@ -1665,7 +1673,7 @@ impl Controller {
                     }
                 }
             }
-            if exiting && !retiring && !saving && shots == 0 && recording.is_none() {
+            if exiting && !retiring && saving.is_none() && shots == 0 && recording.is_none() {
                 self.change(|s| s.exit_ready = true);
                 break;
             }
@@ -2193,18 +2201,35 @@ fn set_startup(enabled: bool) -> std::io::Result<()> {
     }
 }
 
-fn play_saved() {
-    use windows::{
-        Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT},
-        core::PCWSTR,
-    };
-    static SOUND: &[u8] = include_bytes!("clip-saved.wav");
-    unsafe {
-        let _ = PlaySoundW(
-            PCWSTR(SOUND.as_ptr().cast()),
-            None,
-            SND_ASYNC | SND_MEMORY | SND_NODEFAULT,
-        );
+/// Lo que suena al guardar. Las grabaciones manuales usan el del clip.
+#[derive(Clone, Copy)]
+enum Sound {
+    Clip,
+    Short,
+    Screenshot,
+}
+
+impl Sound {
+    fn play(self) {
+        use windows::{
+            Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT},
+            core::PCWSTR,
+        };
+        static CLIP: &[u8] = include_bytes!("clip-saved.wav");
+        static SHORT: &[u8] = include_bytes!("clip-short.wav");
+        static SCREENSHOT: &[u8] = include_bytes!("screenshot-saved.wav");
+        let wave = match self {
+            Self::Clip => CLIP,
+            Self::Short => SHORT,
+            Self::Screenshot => SCREENSHOT,
+        };
+        unsafe {
+            let _ = PlaySoundW(
+                PCWSTR(wave.as_ptr().cast()),
+                None,
+                SND_ASYNC | SND_MEMORY | SND_NODEFAULT,
+            );
+        }
     }
 }
 

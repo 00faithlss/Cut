@@ -159,7 +159,7 @@ Las ediciones LTSB 2015/2016, las primeras versiones de Windows 10 y Windows de 
 - **Registros.** En **Ajustes → Registros** ves qué hizo Cut en los últimos 14 días, con filtros para los avisos y errores y un buscador. Se quedan en tu PC. Si reportas un problema, copia desde ahí las líneas de ese momento.
 - **Desinstalar.** Usa antes **Salir de Cut** en la bandeja. La desinstalación conserva tus clips y los ajustes del mezclador.
 
-En **Ajustes** también puedes iniciar Cut con Windows, capturar el cursor, apagar el sonido al guardar y elegir el tema oscuro, claro o el del sistema. Los tiburones del fondo se pueden pausar y se detienen solos al minimizar Cut.
+En **Ajustes** también puedes iniciar Cut con Windows, capturar el cursor, apagar los sonidos al guardar clips y pantallazos y elegir el tema oscuro, claro o el del sistema. Los tiburones del fondo se pueden pausar y se detienen solos al minimizar Cut.
 
 Cut empieza en español si Windows está en español, y en inglés con cualquier otro idioma. Puedes cambiarlo en **Ajustes → General → Idioma**. Si el Editor está abierto, toma el cambio la próxima vez que lo abras. Los registros se guardan siempre en español.
 

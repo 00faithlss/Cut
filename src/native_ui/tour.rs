@@ -38,7 +38,7 @@ struct Step {
     art: fn(&Theme) -> Div,
 }
 
-const STEPS: [Step; 4] = [
+const STEPS: [Step; 5] = [
     Step {
         name: text("Idioma", "Language"),
         title: text("Cut en inglés", "Cut in English"),
@@ -89,6 +89,41 @@ const STEPS: [Step; 4] = [
                         "chevr",
                         text("Flecha derecha", "Right arrow"),
                         text("El clip siguiente", "The next clip"),
+                        true,
+                    ),
+                ],
+            )
+        },
+    },
+    Step {
+        name: text("Sonidos", "Sounds"),
+        title: text("Un sonido para cada cosa", "A sound for each type of save"),
+        body: text(
+            "Los clips, los clips cortos y los pantallazos ahora suenan distinto, para que sepas qué guardaste sin salir del juego. Puedes apagar los sonidos en Ajustes › Grabación.",
+            "Clips, short clips, and screenshots now sound different, so you know what you saved without leaving the game. You can turn the sounds off in Settings › Recording.",
+        ),
+        action: text("Ver la opción", "See the option"),
+        go: Go::Show("set-sound"),
+        art: |th| {
+            rows(
+                th,
+                &[
+                    (
+                        "film",
+                        same("Clip"),
+                        text("El de siempre", "Same as before"),
+                        false,
+                    ),
+                    (
+                        "clock",
+                        text("Clip corto", "Short clip"),
+                        text("Sonido nuevo", "New sound"),
+                        true,
+                    ),
+                    (
+                        "camera",
+                        text("Pantallazo", "Screenshot"),
+                        text("Sonido nuevo", "New sound"),
                         true,
                     ),
                 ],

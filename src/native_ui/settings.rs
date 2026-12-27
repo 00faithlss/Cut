@@ -962,7 +962,7 @@ impl Studio {
                     th,
                     "set-sound",
                     tr!("Sonido al guardar", "Sound when saving"),
-                    tr!("Un tono breve confirma cada clip, sin nada en pantalla.", "A short tone confirms each clip, with nothing on screen."),
+                    tr!("Un sonido breve distinto para clips, clips cortos y pantallazos, sin nada en pantalla.", "A different brief sound for clips, short clips, and screenshots, with nothing on screen."),
                     sound,
                     false,
                 )

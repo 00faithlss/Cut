@@ -143,8 +143,8 @@ const OPTIONS: [(&str, Place, Label, Label); 45] = [
         In(Recording),
         text("Sonido al guardar", "Sound when saving"),
         text(
-            "tono aviso notificacion alerta",
-            "tone notification alert chime",
+            "tono aviso notificacion alerta clip corto pantallazo captura",
+            "tone notification alert chime short clip screenshot",
         ),
     ),
     (
