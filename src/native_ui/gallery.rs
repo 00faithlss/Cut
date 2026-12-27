@@ -1913,7 +1913,7 @@ impl Studio {
                     let w = f32::from(bounds.size.width);
                     if (width.get() - w).abs() > 0.5 {
                         width.set(w);
-                        window.refresh();
+                        widgets::redraw_measured(window);
                     }
                 },
                 |_, _, _, _| {},
