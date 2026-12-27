@@ -65,12 +65,16 @@ pub fn error(owner: Option<HWND>, detail: &str) {
 pub fn choose(owner: HWND, folder: &Path, audio: bool) -> Result<Option<PathBuf>> {
     let kind = if audio {
         (
-            w!("Agregar audio"),
-            w!("Archivos de audio"),
+            tr!(w!("Agregar audio"), w!("Add audio")),
+            tr!(w!("Archivos de audio"), w!("Audio files")),
             w!("*.mp3;*.wav;*.m4a;*.aac;*.wma"),
         )
     } else {
-        (w!("Abrir un clip"), w!("Clips MP4"), w!("*.mp4"))
+        (
+            tr!(w!("Abrir un clip"), w!("Open a clip")),
+            tr!(w!("Clips MP4"), w!("MP4 clips")),
+            w!("*.mp4"),
+        )
     };
     pick_file(owner, Some(folder), kind)
 }
@@ -81,7 +85,11 @@ pub fn choose_program(owner: isize) -> Result<Option<PathBuf>> {
     let result = pick_file(
         HWND(owner as *mut _),
         None,
-        (w!("Añadir juego"), w!("Programas"), w!("*.exe")),
+        (
+            tr!(w!("Añadir juego"), w!("Add game")),
+            tr!(w!("Programas"), w!("Programs")),
+            w!("*.exe"),
+        ),
     );
     if ready {
         unsafe { CoUninitialize() };

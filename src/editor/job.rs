@@ -73,7 +73,7 @@ pub fn is_mp4(path: &Path) -> bool {
 fn read(path: &Path) -> Result<Clip> {
     let _com = crate::com::Mta::enter()?;
     if !is_mp4(path) {
-        return Err("Elige un clip MP4.".into());
+        return Err(tr!("Elige un clip MP4.", "Choose an MP4 clip.").into());
     }
     // Media Foundation interpreta como una URL el prefijo \\?\ de canonicalize.
     Clip::open(&std::path::absolute(path)?)
@@ -141,10 +141,14 @@ pub fn choose(owner: isize, folder: PathBuf, pick: Pick, epoch: u64, tx: Sender<
                     epoch,
                     video: pick == Pick::Video,
                 },
-                (Err(error), Pick::Clip) => {
-                    Event::Error(format!("No se pudo abrir el clip. {error}"))
-                }
-                (Err(error), _) => Event::Error(format!("No se pudo importar el archivo. {error}")),
+                (Err(error), Pick::Clip) => Event::Error(trf!(
+                    "No se pudo abrir el clip. {error}",
+                    "Couldn't open the clip. {error}"
+                )),
+                (Err(error), _) => Event::Error(trf!(
+                    "No se pudo importar el archivo. {error}",
+                    "Couldn't import the file. {error}"
+                )),
             };
             let _ = tx.send(event);
         });
@@ -155,7 +159,10 @@ pub fn open(path: PathBuf, tx: Sender<Event>) {
     std::thread::spawn(move || {
         let _ = tx.send(match read(&path) {
             Ok(clip) => Event::Open(clip),
-            Err(error) => Event::Error(format!("No se pudo abrir el clip. {error}")),
+            Err(error) => Event::Error(trf!(
+                "No se pudo abrir el clip. {error}",
+                "Couldn't open the clip. {error}"
+            )),
         });
     });
 }
@@ -188,7 +195,7 @@ pub fn folder(owner: isize, current: PathBuf, tx: Sender<Event>) {
         let event = match crate::export_folder::choose(
             owner,
             &current,
-            crate::export_folder::CLIPS_TITLE,
+            crate::export_folder::Folder::Clips.title(),
         ) {
             Ok(Some(path)) => Event::Directory(path),
             Ok(None) => return,
@@ -329,7 +336,7 @@ fn save_frame(
         pixel.swap(0, 2);
     }
     std::fs::create_dir_all(directory)?;
-    let name = clip_name::safe_game_name(&format!("{}_fotograma", clip.stem()));
+    let name = clip_name::safe_game_name(&format!("{}_{}", clip.stem(), tr!("fotograma", "frame")));
     for i in 1.. {
         let suffix = if i == 1 {
             String::new()

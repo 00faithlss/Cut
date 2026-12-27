@@ -290,7 +290,7 @@ fn recorded_game(window: HWND, target: &CaptureTarget) -> bool {
         }
     };
     let window = || Window::of(window.0 as isize);
-    recorded && clip_folder::classify(window().as_ref(), captured) != clip_folder::DESKTOP
+    recorded && !clip_folder::DESKTOP.is(&clip_folder::classify(window().as_ref(), captured))
 }
 
 #[cfg(test)]

@@ -10,9 +10,10 @@
 - **Grabación manual** para partidas completas, sin detener el replay.
 - **Mezclador de audio** con micrófono, aplicaciones y **pulsar para hablar**.
 - Atajos con **cualquier combinación** de teclas, también del teclado numérico.
+- En **español y en inglés**, según el idioma de Windows o el que elijas.
 - Funciona en **Windows 10 desde la 1809** (incluidas LTSC 2019 y 2021) y en **Windows 11**.
 
-> **Aviso de Windows.** El instalador no está firmado digitalmente, así que SmartScreen puede mostrar «Windows protegió su PC». Descárgalo solo desde el enlace de arriba. Cada versión incluye un archivo SHA-256 para comprobar la descarga.
+> **Aviso de Windows.** El instalador no está firmado digitalmente, así que SmartScreen puede mostrar «Windows protegió su PC». Descárgalo solo desde el enlace de arriba. Cada versión incluye un archivo SHA-256 para comprobar la descarga. El instalador está en español y en inglés.
 
 ## Primeros pasos
 
@@ -101,6 +102,7 @@ El replay se apaga tras 10 minutos sin teclado, mouse, sonido ni un juego abiert
 
 La Biblioteca se abre en su propia ventana, desde la barra lateral o desde la bandeja, y no ocupa memoria mientras está cerrada. Para recorrer un clip pasando el mouse por su miniatura, activa **Ajustes → General → Vista previa al pasar el mouse**.
 
+- **De un clip a otro.** Con un clip o un pantallazo abierto, las flechas izquierda y derecha pasan al anterior y al siguiente, en el orden de la lista. Mayús con las flechas retrocede o avanza 5 segundos; en **Recorte rápido** basta con las flechas.
 - **Favoritos.** Marca la estrella de un clip o pulsa F. Puedes ver solo los favoritos.
 - **Pantallazos.** Aparecen junto a los clips y tienen su propio filtro. Al abrir uno puedes recortarlo con R, copiar la imagen con Ctrl C o guardar el recorte como un PNG nuevo; el original no cambia.
 - **Renombrar.** Desde el menú del clip o con F2; también cambia el nombre del archivo.
@@ -157,7 +159,9 @@ Las ediciones LTSB 2015/2016, las primeras versiones de Windows 10 y Windows de 
 - **Registros.** En **Ajustes → Registros** ves qué hizo Cut en los últimos 14 días, con filtros para los avisos y errores y un buscador. Se quedan en tu PC. Si reportas un problema, copia desde ahí las líneas de ese momento.
 - **Desinstalar.** Usa antes **Salir de Cut** en la bandeja. La desinstalación conserva tus clips y los ajustes del mezclador.
 
-En **Ajustes** también puedes iniciar Cut con Windows, capturar el cursor, apagar el sonido al guardar y elegir el tema oscuro, claro o el del sistema. Los tiburones del fondo se pueden pausar y se detienen solos al minimizar Cut.
+En **Ajustes** también puedes iniciar Cut con Windows, capturar el cursor, apagar los sonidos al guardar clips y pantallazos y elegir el tema oscuro, claro o el del sistema. Los tiburones del fondo se pueden pausar y se detienen solos al minimizar Cut.
+
+Cut empieza en español si Windows está en español, y en inglés con cualquier otro idioma. Si en el instalador eliges uno distinto, empieza en ese. Puedes cambiarlo en **Ajustes → General → Idioma**. Si el Editor está abierto, toma el cambio la próxima vez que lo abras. Los registros se guardan siempre en español.
 
 ## Preguntas frecuentes
 

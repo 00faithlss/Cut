@@ -180,13 +180,14 @@ impl Open {
     fn changes(&self) -> Vec<String> {
         let mut list = self.doc.changes();
         if self.framing.changed() {
-            list.push(format!(
+            list.push(trf!(
                 "Proporción {}",
+                "Aspect ratio {}",
                 model::RATIOS[self.framing.ratio].key
             ));
         }
         if self.doc.edit.fade_in > 0. || self.doc.edit.fade_out > 0. {
-            list.push("Fundido de video".into());
+            list.push(tr!("Fundido de video", "Video fade").into());
         }
         list.truncate(4);
         list
@@ -574,7 +575,7 @@ impl Editor {
         );
         let names = clip.tracks.iter().map(|t| t.name.clone()).collect();
         self.name_field.update(cx, |field, cx| {
-            field.set(format!("{}_recorte", clip.stem()), cx);
+            field.set(format!("{}_{}", clip.stem(), crate::library::CUT.get()), cx);
         });
         self.open = Some(Open {
             doc: Doc::new(clip.dur, f64::from(clip.recorded.fps), names),
@@ -768,7 +769,7 @@ impl Editor {
                     .enumerate()
                     .map(|(i, track)| {
                         let name = match (video, track.is_mix) {
-                            (true, true) => format!("{} · {title}", clip::MIX),
+                            (true, true) => format!("{} · {title}", clip::MIX.get()),
                             (true, false) => format!("{} · {title}", track.name),
                             (false, _) => track.name.clone(),
                         };
@@ -816,7 +817,10 @@ impl Editor {
                 Err(error) => {
                     self.playing = false;
                     crate::log_warn!("No se pudo reproducir el video: {error}");
-                    self.fail(format!("No se pudo reproducir el video. {error}"));
+                    self.fail(trf!(
+                        "No se pudo reproducir el video. {error}",
+                        "Couldn't play the video. {error}"
+                    ));
                 }
             },
             Event::Thumb(shot, image) => self.keep_thumb(&shot, image),
@@ -829,7 +833,10 @@ impl Editor {
             Event::Exported(result) => self.finish_export(result, cx),
             Event::Color(color) => self.restyle(cx, |text| text.color = color),
             Event::FrameSaved => {
-                self.notice = Some(("Fotograma guardado como PNG", Instant::now()));
+                self.notice = Some((
+                    tr!("Fotograma guardado como PNG", "Frame saved as PNG"),
+                    Instant::now(),
+                ));
             }
             Event::Error(error) => self.fail(error),
         }
@@ -843,7 +850,7 @@ impl Editor {
         }
         let Some(sources) = sources else {
             self.fail(
-                "Tu edición anterior usaba un archivo que ya no está en su carpeta. Devuélvelo a su sitio y abre el clip otra vez para recuperarla; si editas ahora, la reemplazas."
+                tr!("Tu edición anterior usaba un archivo que ya no está en su carpeta. Devuélvelo a su sitio y abre el clip otra vez para recuperarla; si editas ahora, la reemplazas.", "Your previous edit used a file that's no longer in its folder. Put it back and open the clip again to recover it; if you edit now, you'll replace it.")
                     .into(),
             );
             return;
@@ -857,7 +864,13 @@ impl Editor {
         for (id, source) in open.sources.iter().enumerate() {
             job::peaks(source.clone(), Some(id), epoch, self.tx.clone());
         }
-        self.notice = Some(("Recuperamos tu edición anterior", Instant::now()));
+        self.notice = Some((
+            tr!(
+                "Recuperamos tu edición anterior",
+                "We restored your previous edit"
+            ),
+            Instant::now(),
+        ));
     }
 
     fn start_over(&mut self, cx: &mut Context<Self>) {

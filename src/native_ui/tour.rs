@@ -6,6 +6,7 @@ use super::{
     theme::{self, Theme, px},
     widgets::{self, cta, ghost, icon, mark},
 };
+use crate::lang::{Label, same, text};
 use gpui::{prelude::*, *};
 use std::time::Duration;
 
@@ -29,99 +30,129 @@ enum Go {
 }
 
 struct Step {
-    name: &'static str,
-    title: &'static str,
-    body: &'static str,
-    action: &'static str,
+    name: Label,
+    title: Label,
+    body: Label,
+    action: Label,
     go: Go,
     art: fn(&Theme) -> Div,
 }
 
-const STEPS: [Step; 6] = [
+const STEPS: [Step; 5] = [
     Step {
-        name: "Editor",
-        title: "Sonido y video a la par",
-        body: "Corregimos un fallo que podía cortar el sonido del Editor y dejarlo atrasado respecto de la imagen, sobre todo al avanzar por la línea de tiempo.",
-        action: "Ir a la Biblioteca",
+        name: text("Idioma", "Language"),
+        title: text("Cut en inglés", "Cut in English"),
+        body: text(
+            "Ahora puedes usar Cut en español o en inglés. Cut elige uno según el idioma de Windows, y lo cambias cuando quieras en Ajustes › General.",
+            "You can now use Cut in English or Spanish. Cut picks one based on your Windows language, and you can change it anytime in Settings › General.",
+        ),
+        action: text("Elegir el idioma", "Choose language"),
+        go: Go::Show("set-language"),
+        art: |th| {
+            let english = crate::lang::english();
+            let mark = |on| {
+                if on {
+                    text("En uso", "In use")
+                } else {
+                    same("")
+                }
+            };
+            rows(
+                th,
+                &[
+                    ("globe", same("Español"), mark(!english), !english),
+                    ("globe", same("English"), mark(english), english),
+                ],
+            )
+        },
+    },
+    Step {
+        name: text("Flechas", "Arrows"),
+        title: text("De un clip a otro", "From one clip to the next"),
+        body: text(
+            "Con un clip o un pantallazo abierto, pasa al anterior o al siguiente con las flechas del teclado o los botones de los lados. Para retroceder o avanzar 5 segundos en el video, usa Mayús y las flechas.",
+            "With a clip or screenshot open, go to the previous or next one with the arrow keys or the buttons on the sides. To jump back or forward 5 seconds in the video, use Shift and the arrows.",
+        ),
+        action: text("Ir a la Biblioteca", "Go to Library"),
         go: Go::To(Tab::Library),
-        art: |th| {
-            rows(
-                th,
-                &[
-                    ("clock", "Línea de tiempo", "Avanza el clip", false),
-                    ("sound", "Sonido", "Junto a la imagen", true),
-                ],
-            )
-        },
-    },
-    Step {
-        name: "Discord",
-        title: "Copiar un tramo para Discord",
-        body: "En Recorte rápido, elige una parte del clip y cópiala lista para pegar en Discord, sin guardar un clip nuevo en la Biblioteca.",
-        action: "Ir a la Biblioteca",
-        go: Go::To(Tab::Library),
-        art: |th| {
-            rows(
-                th,
-                &[
-                    ("scissors", "Recorte rápido", "Elige el tramo", false),
-                    ("discord", "Copiar para Discord", "Pega con Ctrl V", true),
-                ],
-            )
-        },
-    },
-    Step {
-        name: "Rendimiento",
-        title: "Cut descansa si no estás",
-        body: "El replay se apaga tras 10 minutos sin teclado, mouse, sonido ni un juego abierto, y vuelve solo cuando regresas. Además, mostrar las teclas en todas partes le quita menos tiempo a la captura mientras juegas.",
-        action: "Ver la opción",
-        go: Go::Show("set-pause-away"),
-        art: |th| {
-            rows(
-                th,
-                &[
-                    ("moon", "Nadie usa el PC", "El replay descansa", false),
-                    ("play", "Vuelves", "Graba de nuevo solo", true),
-                ],
-            )
-        },
-    },
-    Step {
-        name: "Lateral",
-        title: "Un lateral más simple",
-        body: "El botón Más reúne las actualizaciones, la web, el repositorio y los reportes. Las pestañas y los menús cambian con más suavidad.",
-        action: "Abrir Más",
-        go: Go::More,
-        art: |th| {
-            rows(
-                th,
-                &[
-                    ("refresh", "Actualizaciones", "Búscalas en Más", true),
-                    ("globe", "Web, repositorio y reportes", "A un clic", false),
-                ],
-            )
-        },
-    },
-    Step {
-        name: "Telemetría",
-        title: "Cuánto consume Cut",
-        body: "En Ajustes › Telemetría, mira el promedio y el pico de procesador, gráfica y memoria, y con qué juego o programa Cut consume más. Las mediciones se quedan en tu PC.",
-        action: "Ver el consumo",
-        go: Go::Show("usage-tiles"),
         art: |th| {
             rows(
                 th,
                 &[
                     (
-                        "chart",
-                        "Procesador, gráfica y memoria",
-                        "Promedio y pico",
+                        "chevl",
+                        text("Flecha izquierda", "Left arrow"),
+                        text("El clip anterior", "The previous clip"),
+                        false,
+                    ),
+                    (
+                        "chevr",
+                        text("Flecha derecha", "Right arrow"),
+                        text("El clip siguiente", "The next clip"),
+                        true,
+                    ),
+                ],
+            )
+        },
+    },
+    Step {
+        name: text("Sonidos", "Sounds"),
+        title: text("Un sonido para cada cosa", "A sound for each type of save"),
+        body: text(
+            "Los clips, los clips cortos y los pantallazos ahora suenan distinto, para que sepas qué guardaste sin salir del juego. Puedes apagar los sonidos en Ajustes › Grabación.",
+            "Clips, short clips, and screenshots now sound different, so you know what you saved without leaving the game. You can turn the sounds off in Settings › Recording.",
+        ),
+        action: text("Ver la opción", "See the option"),
+        go: Go::Show("set-sound"),
+        art: |th| {
+            rows(
+                th,
+                &[
+                    (
+                        "film",
+                        same("Clip"),
+                        text("El de siempre", "Same as before"),
+                        false,
+                    ),
+                    (
+                        "clock",
+                        text("Clip corto", "Short clip"),
+                        text("Sonido nuevo", "New sound"),
                         true,
                     ),
                     (
-                        "game",
-                        "Tus juegos y programas",
-                        "Con cuál consume más",
+                        "camera",
+                        text("Pantallazo", "Screenshot"),
+                        text("Sonido nuevo", "New sound"),
+                        true,
+                    ),
+                ],
+            )
+        },
+    },
+    Step {
+        name: text("Biblioteca", "Library"),
+        title: text("Sin clics en el fondo", "No clicks in the background"),
+        body: text(
+            "Corregimos un error de la Biblioteca que dejaba usar los botones de atrás, como Ordenar, mientras veías un clip o un pantallazo.",
+            "We fixed a Library bug that let you use the buttons behind, like Sort, while viewing a clip or screenshot.",
+        ),
+        action: text("Ir a la Biblioteca", "Go to Library"),
+        go: Go::To(Tab::Library),
+        art: |th| {
+            rows(
+                th,
+                &[
+                    (
+                        "play",
+                        text("Ves un clip", "You're watching a clip"),
+                        text("Sus controles responden", "Its controls respond"),
+                        true,
+                    ),
+                    (
+                        "sliders",
+                        text("El fondo", "The background"),
+                        text("Espera a que lo cierres", "Waits until you close it"),
                         false,
                     ),
                 ],
@@ -129,17 +160,30 @@ const STEPS: [Step; 6] = [
         },
     },
     Step {
-        name: "Registros",
-        title: "Registros a la vista",
-        body: "En Ajustes › Registros, revisa qué hizo Cut cada día, filtra los avisos y errores, y busca o copia lo que necesites. Ahora anotan más detalles y se entienden mejor.",
-        action: "Ver los registros",
-        go: Go::Show("records-list"),
+        name: same("Web"),
+        title: text("Cut tiene nueva dirección", "Cut has a new address"),
+        body: text(
+            "La página ahora es cutreplay.cl, y los enlaces de la app te llevan ahí.",
+            "The website is now cutreplay.cl, and the links in the app take you there.",
+        ),
+        action: text("Abrir Más", "Open More"),
+        go: Go::More,
         art: |th| {
             rows(
                 th,
                 &[
-                    ("list", "Lo que hizo Cut", "Por día y por hora", false),
-                    ("alert", "Avisos y errores", "Fáciles de encontrar", true),
+                    (
+                        "globe",
+                        text("Página web", "Website"),
+                        same("cutreplay.cl"),
+                        true,
+                    ),
+                    (
+                        "flag",
+                        text("Reportar un problema", "Report a problem"),
+                        text("También ahí", "There too"),
+                        false,
+                    ),
                 ],
             )
         },
@@ -151,8 +195,8 @@ fn label(text: &'static str, color: Hsla) -> Div {
 }
 
 /// Filas con un icono, un nombre y su estado; las marcadas van en el color de Cut.
-fn rows(th: &Theme, items: &[(&'static str, &'static str, &'static str, bool)]) -> Div {
-    let row = |&(name, text, note, on): &(&'static str, &'static str, &'static str, bool)| {
+fn rows(th: &Theme, items: &[(&'static str, Label, Label, bool)]) -> Div {
+    let row = |&(name, text, note, on): &(&'static str, Label, Label, bool)| {
         div()
             .flex()
             .items_center()
@@ -169,9 +213,12 @@ fn rows(th: &Theme, items: &[(&'static str, &'static str, &'static str, bool)]) 
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if on { th.text } else { th.secondary })
-                    .child(text),
+                    .child(text.get()),
             )
-            .child(label(note, if on { th.accent_text } else { th.muted }))
+            .child(label(
+                note.get(),
+                if on { th.accent_text } else { th.muted },
+            ))
     };
     div()
         .flex()
@@ -242,7 +289,7 @@ impl Studio {
                             th.ink(0.16)
                         }),
                 )
-                .child(other.name)
+                .child(other.name.get())
                 .on_click(cx.listener(move |this, _, _, cx| this.tour_step(i, cx)))
         });
         let side = div()
@@ -259,7 +306,7 @@ impl Studio {
                     .mt(px(20.))
                     .text_size(px(13.))
                     .text_color(th.secondary)
-                    .child("Lo nuevo en"),
+                    .child(tr!("Lo nuevo en", "What's new in")),
             )
             .child(
                 div()
@@ -298,7 +345,7 @@ impl Studio {
                     .text_color(th.muted)
                     .cursor_pointer()
                     .hover(move |s| s.text_color(hover))
-                    .child("Ver todos los cambios")
+                    .child(tr!("Ver todos los cambios", "See all changes"))
                     .child(icon("chevr", 12., th.muted))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.close_tour(cx);
@@ -329,7 +376,7 @@ impl Studio {
                     .text_size(px(25.))
                     .line_height(relative(1.2))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(step.title),
+                    .child(step.title.get()),
             )
             .child(
                 div()
@@ -337,7 +384,7 @@ impl Studio {
                     .text_size(px(14.))
                     .line_height(relative(1.6))
                     .text_color(th.secondary)
-                    .child(step.body),
+                    .child(step.body.get()),
             )
             .with_animation(
                 ("tour-page", tour.generation),
@@ -359,7 +406,7 @@ impl Studio {
                     .px(px(20.))
                     .rounded(px(14.))
                     .text_size(px(14.))
-                    .child(step.action)
+                    .child(step.action.get())
                     .on_click(cx.listener(move |this, _, _, cx| this.tour_go(go, cx))),
             )
             .child(div().flex_1())
@@ -370,7 +417,7 @@ impl Studio {
                         .px(px(18.))
                         .rounded(px(14.))
                         .text_size(px(14.))
-                        .child("Atrás")
+                        .child(tr!("Atrás", "Back"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.tour_step(tour.at.saturating_sub(1), cx);
                         })),
@@ -382,7 +429,11 @@ impl Studio {
                     .px(px(18.))
                     .rounded(px(14.))
                     .text_size(px(14.))
-                    .child(if last { "Terminar" } else { "Siguiente" })
+                    .child(if last {
+                        tr!("Terminar", "Finish")
+                    } else {
+                        tr!("Siguiente", "Next")
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if last {
                             this.close_tour(cx);

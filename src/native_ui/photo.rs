@@ -3,7 +3,9 @@
 use super::{
     Escape,
     theme::{self, Theme, hex, hexa, px},
-    viewer::{Area, keycap, measure},
+    viewer::{
+        Area, Handoff, Near, STEP_SIDE, inner_width, keycap, measure, step_button, step_side,
+    },
     widgets::{self, cta, ghost, icon},
 };
 use crate::{
@@ -26,6 +28,8 @@ pub(super) enum PhotoEvent {
     Delete(PathBuf),
     /// El recorte nuevo.
     Saved(PathBuf),
+    /// Pasar a lo anterior o, con `true`, a lo siguiente.
+    Step(bool),
 }
 
 impl EventEmitter<PhotoEvent> for PhotoViewer {}
@@ -41,6 +45,10 @@ struct Grab {
 
 pub(super) struct PhotoViewer {
     entry: Arc<Entry>,
+    near: Near,
+    /// Se llegó desde otro clip: el diálogo ya estaba en pantalla y no vuelve a entrar.
+    stepped: bool,
+    poster: Option<Arc<RenderImage>>,
     size: (u32, u32),
     owner: isize,
     light: bool,
@@ -91,7 +99,10 @@ impl PhotoViewer {
                         this.photo = Some(photo);
                     }
                     Err(error) => {
-                        this.error = Some(format!("No se pudo abrir el pantallazo. {error}"));
+                        this.error = Some(trf!(
+                            "No se pudo abrir el pantallazo. {error}",
+                            "Couldn't open the screenshot. {error}"
+                        ));
                     }
                 }
                 cx.notify();
@@ -100,6 +111,9 @@ impl PhotoViewer {
         .detach();
         Self {
             entry,
+            near: Near::default(),
+            stepped: false,
+            poster: None,
             size,
             owner,
             light,
@@ -119,6 +133,50 @@ impl PhotoViewer {
             copies: 0,
             error: None,
             today: Local::now(),
+        }
+    }
+
+    pub(super) fn path(&self) -> &PathBuf {
+        &self.entry.path
+    }
+
+    pub(super) fn set_near(&mut self, near: Near, cx: &mut Context<Self>) {
+        if self.near != near {
+            self.near = near;
+            cx.notify();
+        }
+    }
+
+    /// Lo que recibe el visor que reemplaza a este.
+    pub(super) fn handoff(&self) -> Handoff {
+        Handoff {
+            full: self.full,
+            stage: self.stage.get(),
+            poster: None,
+        }
+    }
+
+    /// Sigue donde estaba el visor anterior, sin volver a entrar.
+    pub(super) fn take_over(&mut self, from: Handoff) {
+        self.stepped = true;
+        self.full = from.full;
+        self.stage.set(from.stage);
+        self.poster = from.poster;
+    }
+
+    /// Cambiar de imagen a mitad de un recorte lo perdería.
+    fn can_step(&self) -> bool {
+        self.crop.is_none() && !self.saving
+    }
+
+    fn step(&mut self, ahead: bool, cx: &mut Context<Self>) {
+        let there = if ahead {
+            self.near.ahead
+        } else {
+            self.near.back
+        };
+        if there && self.can_step() {
+            cx.emit(PhotoEvent::Step(ahead));
         }
     }
 
@@ -162,6 +220,7 @@ impl PhotoViewer {
             let image = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.fitting = false;
+                this.poster = None;
                 if let Some((_, old)) = this.shown.replace((want, image)) {
                     this.trash.push(old);
                 }
@@ -227,7 +286,7 @@ impl PhotoViewer {
                 this.copies += 1;
                 this.copied = result.is_ok();
                 if let Err(error) = result {
-                    this.error = Some(format!("No se pudo copiar. {error}"));
+                    this.error = Some(trf!("No se pudo copiar. {error}", "Couldn't copy. {error}"));
                 }
                 cx.notify();
                 this.copies
@@ -256,10 +315,9 @@ impl PhotoViewer {
         let work = cx.background_spawn(async move {
             let directory = path.parent().unwrap_or(&path);
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-            let base = stem.split("_recorte").next().unwrap_or(&stem);
             let saved = photo
                 .cropped(crop)
-                .save(directory, &format!("{base}_recorte"))
+                .save(directory, &crate::library::trimmed_stem(&stem))
                 .map_err(|error| error.to_string())?;
             // Sin la marca, el recorte de un pantallazo renombrado no saldría en la lista.
             if let Err(error) = crate::clip_space::adopt(&saved) {
@@ -281,7 +339,10 @@ impl PhotoViewer {
                     }
                     Err(error) => {
                         crate::log_warn!("No se pudo guardar el recorte del pantallazo: {error}");
-                        this.error = Some(format!("No se pudo guardar. {error}"));
+                        this.error = Some(trf!(
+                            "No se pudo guardar. {error}",
+                            "Couldn't save. {error}"
+                        ));
                     }
                 }
                 cx.notify();
@@ -308,6 +369,11 @@ impl PhotoViewer {
             ("r", false) => self.toggle_crop(cx),
             ("f", false) => self.toggle_full(window, cx),
             ("delete", false) => self.delete(cx),
+            (key @ ("left" | "right"), false) => {
+                if !event.is_held {
+                    self.step(key == "right", cx);
+                }
+            }
             _ => return,
         }
         cx.stop_propagation();
@@ -410,17 +476,22 @@ impl PhotoViewer {
         let Some(crop) = self.crop else {
             return row
                 .child(
-                    tool("photo-crop", "scissors", "Recortar")
+                    tool("photo-crop", "scissors", tr!("Recortar", "Crop"))
                         .child(keycap(th, "R"))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_crop(cx))),
                 )
                 .child(
-                    tool("photo-reveal", "folder", "Mostrar en la carpeta").on_click(cx.listener(
-                        |this, _, _, cx| cx.emit(PhotoEvent::Reveal(this.entry.path.clone())),
-                    )),
+                    tool(
+                        "photo-reveal",
+                        "folder",
+                        tr!("Mostrar en la carpeta", "Show in folder"),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.emit(PhotoEvent::Reveal(this.entry.path.clone()))
+                    })),
                 )
                 .child(
-                    tool("photo-delete", "trash", "Eliminar")
+                    tool("photo-delete", "trash", tr!("Eliminar", "Delete"))
                         .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
                 )
                 .child(div().flex_1())
@@ -433,9 +504,9 @@ impl PhotoViewer {
                         .text_size(px(13.))
                         .child(icon(copied, 16., th.on_accent))
                         .child(if self.copied {
-                            "Copiado"
+                            tr!("Copiado", "Copied")
                         } else {
-                            "Copiar imagen"
+                            tr!("Copiar imagen", "Copy image")
                         })
                         .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
                 );
@@ -461,12 +532,15 @@ impl PhotoViewer {
                         .truncate()
                         .text_size(px(12.))
                         .text_color(th.muted)
-                        .child("Arrastra sobre la imagen o desde sus bordes."),
+                        .child(tr!(
+                            "Arrastra sobre la imagen o desde sus bordes.",
+                            "Drag on the image or from its edges."
+                        )),
                 ),
         )
         .when(ready, |d| {
             d.child(
-                tool("photo-reset", "reset", "Restablecer").on_click(cx.listener(
+                tool("photo-reset", "reset", tr!("Restablecer", "Reset")).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.crop = Some(Crop::whole(this.size));
                         cx.notify();
@@ -475,14 +549,18 @@ impl PhotoViewer {
             )
         })
         .child(
-            tool("photo-cancel", "x", "Cancelar")
+            tool("photo-cancel", "x", tr!("Cancelar", "Cancel"))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_crop(cx))),
         )
         .child(
             tool(
                 "photo-crop-copy",
                 copied,
-                if self.copied { "Copiado" } else { "Copiar" },
+                if self.copied {
+                    tr!("Copiado", "Copied")
+                } else {
+                    tr!("Copiar", "Copy")
+                },
             )
             .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
         )
@@ -496,9 +574,9 @@ impl PhotoViewer {
                 .opacity(if ready { 1. } else { 0.45 })
                 .child(icon("save", 16., th.on_accent))
                 .child(if self.saving {
-                    "Guardando…"
+                    tr!("Guardando…", "Saving…")
                 } else {
-                    "Guardar recorte"
+                    tr!("Guardar recorte", "Save crop")
                 })
                 .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
         )
@@ -604,16 +682,26 @@ impl Render for PhotoViewer {
         } else {
             (f32::from(view.height) - f32::from(px(46. + 40. + 42. + 36. + 42. + 44.))).max(160.)
         };
-        // Una imagen chica no se estira más del doble.
-        let vw = f32::from(stage.width)
-            .max(1.)
-            .min(room * aspect)
-            .min(w * 2.);
-        let vh = (vw / aspect).max(1.);
-        self.fit(vw * window.scale_factor(), vh * window.scale_factor(), cx);
         // El diálogo crece con la ventana hasta donde la imagen entra entera.
         let dialog_w = px(940.).max(gpui::px(room * aspect).min(view.width * 0.86) + px(46.));
-        let image = self.shown.as_ref().map(|(_, image)| image.clone());
+        let near = self.near;
+        let can_step = self.can_step();
+        let steps = (near.back || near.ahead) && self.crop.is_none();
+        let side = px(if steps { STEP_SIDE } else { 20. });
+        let sw = if full {
+            f32::from(stage.width)
+        } else {
+            inner_width(dialog_w, view.width, side)
+        };
+        // Una imagen chica no se estira más del doble.
+        let vw = sw.max(1.).min(room * aspect).min(w * 2.);
+        let vh = (vw / aspect).max(1.);
+        self.fit(vw * window.scale_factor(), vh * window.scale_factor(), cx);
+        let image = self
+            .shown
+            .as_ref()
+            .map(|(_, image)| image.clone())
+            .or_else(|| self.poster.clone());
         let crop = self.crop;
         let size = self.size;
         let thirds = self.grab.as_ref().is_some_and(|grab| grab.moved);
@@ -741,6 +829,7 @@ impl Render for PhotoViewer {
                 square("photo-close", "x").on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             );
         let footer = self.footer(&th, cx);
+        let stepped = self.stepped;
         let error = self.error.clone().map(|error| {
             div()
                 .flex_none()
@@ -785,6 +874,8 @@ impl Render for PhotoViewer {
             .child(footer);
         div()
             .id("photo-scrim")
+            // Lo que queda detrás no recibe clics, ruedas ni el paso del mouse.
+            .occlude()
             .size_full()
             // La barra de título de Cut queda encima; el visor empieza debajo.
             .pt(px(46.))
@@ -795,17 +886,25 @@ impl Render for PhotoViewer {
             .font_family(theme::sans())
             .text_size(px(16.))
             .bg(if full { hex(0x050505) } else { th.modal_scrim })
-            .when(!full, |d| d.px(px(20.)).pb(px(20.)).pt(px(46. + 20.)))
+            .when(!full, |d| d.px(side).pb(px(20.)).pt(px(46. + 20.)))
             // Fuera del diálogo: el arrastre sigue aunque el puntero salga de él.
             .on_mouse_move(cx.listener(Self::drag))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .child(dialog.with_animation(
                 "photo-in",
                 Animation::new(Duration::from_millis(450)),
-                |el, d| {
-                    let k = widgets::ease_out(d);
+                move |el, d| {
+                    let k = if stepped { 1. } else { widgets::ease_out(d) };
                     el.opacity(k).mt(px(16. * (1. - k)))
                 },
             ))
+            .when(steps, |d| {
+                let back = step_button(&th, "photo-back", "chevl", near.back && can_step)
+                    .on_click(cx.listener(|this, _, _, cx| this.step(false, cx)));
+                let ahead = step_button(&th, "photo-ahead", "chevr", near.ahead && can_step)
+                    .on_click(cx.listener(|this, _, _, cx| this.step(true, cx)));
+                d.child(step_side(false, back))
+                    .child(step_side(true, ahead))
+            })
     }
 }

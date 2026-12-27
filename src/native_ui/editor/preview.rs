@@ -10,9 +10,14 @@ use crate::editor::{
     compose::View,
     model::{self, Fit, Lane, RATIOS, Sel},
 };
+use crate::lang::{Label, same, text};
 use gpui::{prelude::*, *};
 
-const SPEEDS: [(f64, &str); 3] = [(0.5, "0,5×"), (1., "1×"), (2., "2×")];
+const SPEEDS: [(f64, Label); 3] = [
+    (0.5, text("0,5×", "0.5×")),
+    (1., same("1×")),
+    (2., same("2×")),
+];
 
 /// Name of the clip's own shape: "16:9", "64:27"…
 pub(super) fn original_key(open: &Open) -> String {
@@ -35,7 +40,7 @@ pub(super) fn ratio_name(open: &Open, i: usize) -> &'static str {
     if i == 0 && original_key(open) != "16:9" {
         "Original"
     } else {
-        RATIOS[i].name
+        RATIOS[i].name.get()
     }
 }
 
@@ -213,7 +218,7 @@ impl Editor {
         let seg = open.doc.edit.video[open.video_at(t)?];
         let color = hex(0xF2F2EF);
         let (name, text) = match seg.hold {
-            Some(_) => ("freeze", "Congelado".into()),
+            Some(_) => ("freeze", tr!("Congelado", "Frozen").into()),
             None => ("clock", model::speed_label(seg.speed)),
         };
         ((seg.hold.is_some() || seg.speed != 1.) && !self.fullscreen).then(|| {
@@ -278,7 +283,13 @@ impl Editor {
                 .w(relative(w as f32))
                 .h(relative(h as f32))
                 .cursor_pointer()
-                .tooltip(hint(&self.th, "Ajustar o quitar el teclado y el mouse"))
+                .tooltip(hint(
+                    &self.th,
+                    tr!(
+                        "Ajustar o quitar el teclado y el mouse",
+                        "Adjust or remove the keyboard and mouse"
+                    ),
+                ))
                 .on_click(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     this.select(Sel::None, cx);
@@ -420,8 +431,9 @@ impl Editor {
                             .font_weight(FontWeight::SEMIBOLD)
                             .whitespace_nowrap()
                             .child(icon("zoom_in", 13., th.on_accent))
-                            .child(format!(
+                            .child(trf!(
                                 "{} · arrastra para mover",
+                                "{} · drag to move",
                                 model::speed_label(zoom.times)
                             )),
                     ),
@@ -455,10 +467,16 @@ impl Editor {
             .flex()
             .gap(px(6.))
             .when(black && !hole, |d| {
-                d.child(chip().child("Fuera del rango que se exporta"))
+                d.child(chip().child(tr!(
+                    "Fuera del rango que se exporta",
+                    "Outside the exported range"
+                )))
             })
             .when(hole, |d| {
-                d.child(chip().child("Hueco: aquí el video exportado se ve en negro"))
+                d.child(chip().child(tr!(
+                    "Hueco: aquí el video exportado se ve en negro",
+                    "Gap: the exported video is black here"
+                )))
             })
             .when_some(self.notice, |d, (text, _)| {
                 d.child(
@@ -473,8 +491,9 @@ impl Editor {
                 )
             })
             .when_some(self.solo, |d, i| {
-                d.child(chip().bg(th.accent).text_color(th.on_accent).child(format!(
+                d.child(chip().bg(th.accent).text_color(th.on_accent).child(trf!(
                     "Escuchando solo: {}",
+                    "Hearing only: {}",
                     open.doc.lane_name(Lane::Audio(i))
                 )))
             })
@@ -545,8 +564,9 @@ impl Editor {
                                     .text_size(px(11.))
                                     .text_color(hex(0xE2E2DE))
                                     .whitespace_nowrap()
-                                    .child(format!(
+                                    .child(trf!(
                                         "{} · arrastra para encuadrar",
+                                        "{} · drag to frame",
                                         RATIOS[open.framing.ratio].key
                                     )),
                             ),
@@ -576,7 +596,7 @@ impl Editor {
                     mono(ratio_key(open, open.framing.ratio), 12., th.text)
                         .font_weight(FontWeight::SEMIBOLD),
                 )
-                .tooltip(hint(&th, "Proporción del video"))
+                .tooltip(hint(&th, tr!("Proporción del video", "Video aspect ratio")))
                 .on_click(cx.listener(|this, _, _, cx| this.select(Sel::None, cx)))
         });
         // Con poco ancho quedan los controles que no tienen otra forma de usarse.
@@ -590,9 +610,12 @@ impl Editor {
             .text_size(px(11.))
             .tooltip(hint(
                 &th,
-                "Velocidad de la vista previa · no cambia el video",
+                tr!(
+                    "Velocidad de la vista previa · no cambia el video",
+                    "Preview speed · doesn't change the video"
+                ),
             ))
-            .child(SPEEDS[at].1)
+            .child(SPEEDS[at].1.get())
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.speed = SPEEDS[(at + 1) % SPEEDS.len()].0;
                 cx.notify();
@@ -620,7 +643,13 @@ impl Editor {
                 .rounded(px(9.))
                 .cursor_pointer()
                 .hover(move |s| s.bg(th.nav_on))
-                .tooltip(hint(&th, "Clic para escribir un tiempo exacto"))
+                .tooltip(hint(
+                    &th,
+                    tr!(
+                        "Clic para escribir un tiempo exacto",
+                        "Click to type an exact time"
+                    ),
+                ))
                 .child(t)
                 .on_click(cx.listener(|this, _, window, cx| this.edit_time(window, cx)))
                 .into_any_element(),
@@ -629,20 +658,32 @@ impl Editor {
             tool(&th, id, 38., 11., name, 19., true).tooltip(hint(&th, label))
         };
         let full = if self.fullscreen {
-            ("shrink", "Salir de pantalla completa (F)")
+            (
+                "shrink",
+                tr!("Salir de pantalla completa (F)", "Exit full screen (F)"),
+            )
         } else {
-            ("expand", "Vista previa en pantalla completa (F)")
+            (
+                "expand",
+                tr!(
+                    "Vista previa en pantalla completa (F)",
+                    "Full-screen preview (F)"
+                ),
+            )
         };
         let sound = if self.sounding {
-            ("sound", "Silenciar vista previa")
+            ("sound", tr!("Silenciar vista previa", "Mute preview"))
         } else {
-            ("mute", "Activar sonido de la vista previa")
+            (
+                "mute",
+                tr!("Activar sonido de la vista previa", "Unmute preview"),
+            )
         };
         let looping = self.looping;
         let repeat = if looping {
-            "Repetir: activado"
+            tr!("Repetir: activado", "Loop: on")
         } else {
-            "Repetir: desactivado"
+            tr!("Repetir: desactivado", "Loop: off")
         };
         // A pantalla completa no se ve la línea de tiempo: esta barra permite moverse
         // por el clip sin salir.
@@ -730,11 +771,15 @@ impl Editor {
                     .items_center()
                     .gap(px(4.))
                     .child(
-                        button("ed-to-in", "to_in", "Ir al inicio (Inicio)")
-                            .on_click(cx.listener(move |this, _, _, cx| this.seek(a, cx))),
+                        button(
+                            "ed-to-in",
+                            "to_in",
+                            tr!("Ir al inicio (Inicio)", "Go to start (Home)"),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.seek(a, cx))),
                     )
                     .child(
-                        button("ed-prev", "back5", "5 s atrás (J)")
+                        button("ed-prev", "back5", tr!("5 s atrás (J)", "5 s back (J)"))
                             .on_click(cx.listener(|this, _, _, cx| this.step(-5., 0., cx))),
                     )
                     .child(
@@ -758,12 +803,20 @@ impl Editor {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx))),
                     )
                     .child(
-                        button("ed-next", "ahead5", "5 s adelante (L)")
-                            .on_click(cx.listener(|this, _, _, cx| this.step(5., 0., cx))),
+                        button(
+                            "ed-next",
+                            "ahead5",
+                            tr!("5 s adelante (L)", "5 s forward (L)"),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.step(5., 0., cx))),
                     )
                     .child(
-                        button("ed-to-out", "to_out", "Ir al final (Fin)")
-                            .on_click(cx.listener(move |this, _, _, cx| this.seek(b, cx))),
+                        button(
+                            "ed-to-out",
+                            "to_out",
+                            tr!("Ir al final (Fin)", "Go to end (End)"),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.seek(b, cx))),
                     ),
             )
             .child(
@@ -776,8 +829,15 @@ impl Editor {
                     .children(ratio)
                     .when(roomy, |d| {
                         d.child(speed).child(
-                            button("ed-camera", "camera", "Guardar fotograma como imagen (P)")
-                                .on_click(cx.listener(|this, _, _, _| this.save_frame())),
+                            button(
+                                "ed-camera",
+                                "camera",
+                                tr!(
+                                    "Guardar fotograma como imagen (P)",
+                                    "Save frame as image (P)"
+                                ),
+                            )
+                            .on_click(cx.listener(|this, _, _, _| this.save_frame())),
                         )
                     })
                     .child(

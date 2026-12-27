@@ -14,6 +14,7 @@ use std::{
 
 use win_native_media::audio::EncodedAudio;
 
+use crate::editor::clip::MIX;
 use crate::{
     audio::{self, ClipAudio},
     clip_folder, clip_name, clip_space, keys, mp4,
@@ -75,7 +76,11 @@ pub fn start(
 ) -> Result<Recording> {
     std::fs::create_dir_all(directory)?;
     if clip_space::free_space(directory).is_some_and(|free| free < MIN_FREE) {
-        return Err("Queda menos de 1 GB libre en el disco de los clips.".into());
+        return Err(tr!(
+            "Queda menos de 1 GB libre en el disco de los clips.",
+            "There's less than 1 GB free on the clips disk."
+        )
+        .into());
     }
     let folder = clip_folder::current(source.window);
     let name = format!("{}_manual", clip_name::new_name(Some(&folder)));
@@ -90,7 +95,13 @@ pub fn start(
                 save(source, &directory, folder, &temporary, file, &shared)
                     .map_err(|error| error.to_string())
             }))
-            .unwrap_or_else(|_| Err("La grabación se interrumpió.".into()));
+            .unwrap_or_else(|_| {
+                Err(tr!(
+                    "La grabación se interrumpió.",
+                    "The recording was interrupted."
+                )
+                .into())
+            });
             if !matches!(result, Ok(Some(_))) {
                 let _ = std::fs::remove_file(&temporary);
             }
@@ -113,7 +124,7 @@ fn save(
         return Ok(None);
     }
     // Se pudo empezar a grabar antes de abrir el juego.
-    if folder == clip_folder::DESKTOP {
+    if clip_folder::DESKTOP.is(&folder) {
         folder = clip_folder::current(window);
     }
     let name = format!("{}_manual", clip_name::new_name(Some(&folder)));
@@ -143,9 +154,11 @@ fn write(
         ..
     } = source;
     let frame_time = Duration::from_nanos(1_000_000_000 / u64::from(video.fps));
-    let mut previous = frames.recv().map_err(|_| "La grabación quedó vacía.")?;
+    let mut previous = frames
+        .recv()
+        .map_err(|_| tr!("La grabación quedó vacía.", "The recording is empty."))?;
     if !previous.is_keyframe {
-        return Err("Falta un fotograma clave.".into());
+        return Err(tr!("Falta un fotograma clave.", "A keyframe is missing.").into());
     }
     let origin = previous.timestamp;
     let mut mux = mp4::Mux::create(temporary, file, &video, std::iter::empty())?;
@@ -184,7 +197,13 @@ fn write(
         if elapsed >= next_space {
             next_space = elapsed + SPACE_EVERY;
             if clip_space::free_space(directory).is_some_and(|free| free < MIN_FREE) {
-                note = Some("Se cerró sola porque el disco casi no tiene espacio.".into());
+                note = Some(
+                    tr!(
+                        "Se cerró sola porque el disco casi no tiene espacio.",
+                        "It stopped on its own because the disk is almost full."
+                    )
+                    .into(),
+                );
                 break;
             }
         }
@@ -236,7 +255,7 @@ impl Sound {
             tracks: Vec::new(),
             end: None,
         };
-        sound.add(mux, "mix", "Mezcla", 2)?;
+        sound.add(mux, "mix", MIX.get(), 2)?;
         Ok(sound)
     }
 

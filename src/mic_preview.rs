@@ -143,7 +143,7 @@ fn capture_device(settings: &crate::audio::Settings) -> Result<String> {
 
 fn check_stop(stop: &AtomicBool) -> Result<()> {
     if stop.load(Ordering::Relaxed) {
-        return Err("Escucha cancelada.".into());
+        return Err(tr!("Escucha cancelada.", "Listening canceled.").into());
     }
     Ok(())
 }
@@ -155,15 +155,25 @@ fn run(stop: &AtomicBool, settings: &SharedSettings, report: &impl Fn(Event)) ->
     let clock = Clock::new()?;
     let mut previous = settings.lock().unwrap().clone();
     let mut input_device = capture_device(&previous).map_err(|error| {
-        format!("No se pudo abrir el micrófono. Revisa el dispositivo y los permisos: {error}")
+        trf!(
+            "No se pudo abrir el micrófono. Revisa el dispositivo y los permisos: {error}",
+            "Couldn't open the microphone. Check the device and permissions: {error}"
+        )
     })?;
     check_stop(stop)?;
     let mut input = PreviewInput::new(&previous).map_err(|error| {
-        format!("No se pudo abrir el micrófono. Revisa el dispositivo y los permisos: {error}")
+        trf!(
+            "No se pudo abrir el micrófono. Revisa el dispositivo y los permisos: {error}",
+            "Couldn't open the microphone. Check the device and permissions: {error}"
+        )
     })?;
     check_stop(stop)?;
-    let mut output = Output::new(stop)
-        .map_err(|error| format!("No se pudo abrir la salida de sonido predeterminada: {error}"))?;
+    let mut output = Output::new(stop).map_err(|error| {
+        trf!(
+            "No se pudo abrir la salida de sonido predeterminada: {error}",
+            "Couldn't open the default sound output: {error}"
+        )
+    })?;
     if stop.load(Ordering::Relaxed) {
         return Ok(());
     }
@@ -177,7 +187,7 @@ fn run(stop: &AtomicBool, settings: &SharedSettings, report: &impl Fn(Event)) ->
         let discover = Instant::now() >= discover_at;
         let current_input = if discover || preferences.device != previous.device {
             capture_device(&preferences)
-                .map_err(|error| format!("El micrófono dejó de estar disponible. Elige otro dispositivo y vuelve a escucharte: {error}"))?
+                .map_err(|error| trf!("El micrófono dejó de estar disponible. Elige otro dispositivo y vuelve a escucharte: {error}", "The microphone is no longer available. Choose another device and try again: {error}"))?
         } else {
             input_device.clone()
         };
@@ -187,7 +197,7 @@ fn run(stop: &AtomicBool, settings: &SharedSettings, report: &impl Fn(Event)) ->
             || preferences.mono != previous.mono
         {
             input = PreviewInput::new(&preferences)
-                .map_err(|error| format!("No se pudo usar el micrófono seleccionado. Revisa el dispositivo y vuelve a escucharte: {error}"))?;
+                .map_err(|error| trf!("No se pudo usar el micrófono seleccionado. Revisa el dispositivo y vuelve a escucharte: {error}", "Couldn't use the selected microphone. Check the device and try again: {error}"))?;
             check_stop(stop)?;
             input_device = current_input;
             queue.clear();
@@ -200,11 +210,14 @@ fn run(stop: &AtomicBool, settings: &SharedSettings, report: &impl Fn(Event)) ->
                     .get_default_device(Direction::Render)?
                     .get_id()?)
             })()
-            .map_err(|error| format!("No hay una salida de sonido disponible. Revisa el dispositivo predeterminado y vuelve a escucharte: {error}"))?;
+            .map_err(|error| trf!("No hay una salida de sonido disponible. Revisa el dispositivo predeterminado y vuelve a escucharte: {error}", "No sound output available. Check the default device and try again: {error}"))?;
             check_stop(stop)?;
             if current_output != output.device {
                 output = Output::new(stop).map_err(|error| {
-                    format!("No se pudo cambiar a la salida de sonido predeterminada: {error}")
+                    trf!(
+                        "No se pudo cambiar a la salida de sonido predeterminada: {error}",
+                        "Couldn't switch to the default sound output: {error}"
+                    )
                 })?;
                 queue.clear();
             }
@@ -221,11 +234,11 @@ fn run(stop: &AtomicBool, settings: &SharedSettings, report: &impl Fn(Event)) ->
             if queue.len() > MAX_QUEUE_BYTES {
                 queue.drain(..queue.len() - MAX_QUEUE_BYTES);
             }
-        }).map_err(|error| format!("El micrófono dejó de responder. Revisa el dispositivo y vuelve a escucharte: {error}"))?;
+        }).map_err(|error| trf!("El micrófono dejó de responder. Revisa el dispositivo y vuelve a escucharte: {error}", "The microphone stopped responding. Check the device and try again: {error}"))?;
         check_stop(stop)?;
         if let Err(error) = output.write(&mut queue, stop) {
             // El dispositivo puede invalidarse antes de comprobar la salida predeterminada.
-            output = Output::new(stop).map_err(|reopen| format!("La salida de sonido dejó de responder. Revisa el dispositivo y vuelve a escucharte: {error}; {reopen}"))?;
+            output = Output::new(stop).map_err(|reopen| trf!("La salida de sonido dejó de responder. Revisa el dispositivo y vuelve a escucharte: {error}; {reopen}", "The sound output stopped responding. Check the device and try again: {error}; {reopen}"))?;
             queue.clear();
         }
         if Instant::now() >= report_at {

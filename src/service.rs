@@ -71,7 +71,10 @@ pub fn run(background: bool) -> crate::replay::Result<()> {
         match tray::create() {
             Ok(icon) => Some(icon),
             Err(error) => {
-                controller.send(C::Error(format!("No se pudo crear la bandeja: {error}")));
+                controller.send(C::Error(trf!(
+                    "No se pudo crear la bandeja: {error}",
+                    "Couldn't create the tray icon: {error}"
+                )));
                 None
             }
         }
@@ -220,7 +223,10 @@ impl Window {
             Ok(child) => child,
             Err(error) => {
                 crate::log_error!("No se pudo abrir {}: {error}", self.name());
-                controller.send(C::Notice(format!("No se pudo abrir la ventana: {error}")));
+                controller.send(C::Notice(trf!(
+                    "No se pudo abrir la ventana: {error}",
+                    "Couldn't open the window: {error}"
+                )));
                 return;
             }
         };

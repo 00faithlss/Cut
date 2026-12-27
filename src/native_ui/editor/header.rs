@@ -9,6 +9,7 @@ use crate::editor::{
     job::Pick,
     model::{self, Doc},
 };
+use crate::lang::{Label, same, text};
 use gpui::{prelude::*, *};
 use std::time::SystemTime;
 use windows::Win32::{
@@ -16,47 +17,92 @@ use windows::Win32::{
     System::{SystemInformation::GetLocalTime, Time::SystemTimeToTzSpecificLocalTime},
 };
 
-type Keys = &'static [(&'static str, &'static str)];
+type Keys = &'static [(Label, Label)];
 
-const SHORTCUTS: [(&str, Keys); 3] = [
+const SHORTCUTS: [(Label, Keys); 3] = [
     (
-        "REPRODUCIR",
+        text("REPRODUCIR", "PLAYBACK"),
         &[
-            ("Reproducir o pausar", "Espacio · K"),
-            ("5 s atrás o adelante", "J · L"),
-            ("Un fotograma", "← →"),
-            ("Un segundo", "Mayús ← →"),
-            ("Inicio o final", "Inicio · Fin"),
-            ("Pantalla completa", "F"),
-            ("Guardar fotograma", "P"),
+            (
+                text("Reproducir o pausar", "Play or pause"),
+                text("Espacio · K", "Space · K"),
+            ),
+            (
+                text("5 s atrás o adelante", "5 s back or forward"),
+                same("J · L"),
+            ),
+            (text("Un fotograma", "One frame"), same("← →")),
+            (
+                text("Un segundo", "One second"),
+                text("Mayús ← →", "Shift ← →"),
+            ),
+            (
+                text("Inicio o final", "Start or end"),
+                text("Inicio · Fin", "Home · End"),
+            ),
+            (text("Pantalla completa", "Full screen"), same("F")),
+            (text("Guardar fotograma", "Save frame"), same("P")),
         ],
     ),
     (
-        "EDITAR",
+        text("EDITAR", "EDIT"),
         &[
-            ("Dividir en el cabezal", "S"),
-            ("Dividir todas las pistas", "Mayús S"),
-            ("Quitar antes o después", "Q · W"),
-            ("Duplicar", "Ctrl D"),
-            ("Mover el fragmento", "Ctrl ← →"),
-            ("Congelar la imagen", "H"),
-            ("Eliminar lo seleccionado", "Supr"),
-            ("Deshacer o rehacer", "Ctrl Z · Y"),
-            ("Soltar la selección", "Esc"),
-            ("Exportar", "Ctrl E"),
+            (
+                text("Dividir en el cabezal", "Split at the playhead"),
+                same("S"),
+            ),
+            (
+                text("Dividir todas las pistas", "Split all tracks"),
+                text("Mayús S", "Shift S"),
+            ),
+            (
+                text("Quitar antes o después", "Remove before or after"),
+                same("Q · W"),
+            ),
+            (text("Duplicar", "Duplicate"), same("Ctrl D")),
+            (
+                text("Mover el fragmento", "Move the segment"),
+                same("Ctrl ← →"),
+            ),
+            (text("Congelar la imagen", "Freeze the image"), same("H")),
+            (
+                text("Eliminar lo seleccionado", "Delete the selection"),
+                text("Supr", "Del"),
+            ),
+            (
+                text("Deshacer o rehacer", "Undo or redo"),
+                same("Ctrl Z · Y"),
+            ),
+            (
+                text("Soltar la selección", "Clear the selection"),
+                same("Esc"),
+            ),
+            (text("Exportar", "Export"), same("Ctrl E")),
         ],
     ),
     (
-        "LÍNEA DE TIEMPO",
+        text("LÍNEA DE TIEMPO", "TIMELINE"),
         &[
-            ("Añadir texto o zoom", "T · Z"),
-            ("Marcador", "M"),
-            ("Ir a otro marcador", "[ · ]"),
-            ("Seleccionar o tijeras", "V · C"),
-            ("Imán", "N"),
-            ("Acercar o alejar", "+ · −"),
-            ("Marcar inicio y fin", "I · O"),
-            ("Ver estos atajos", "?"),
+            (
+                text("Añadir texto o zoom", "Add text or zoom"),
+                same("T · Z"),
+            ),
+            (text("Marcador", "Marker"), same("M")),
+            (
+                text("Ir a otro marcador", "Go to another marker"),
+                same("[ · ]"),
+            ),
+            (
+                text("Seleccionar o tijeras", "Select or scissors"),
+                same("V · C"),
+            ),
+            (text("Imán", "Snap"), same("N")),
+            (text("Acercar o alejar", "Zoom in or out"), same("+ · −")),
+            (
+                text("Marcar inicio y fin", "Mark start and end"),
+                same("I · O"),
+            ),
+            (text("Ver estos atajos", "Show these shortcuts"), same("?")),
         ],
     ),
 ];
@@ -68,8 +114,11 @@ fn when(modified: SystemTime) -> Option<String> {
     let now = unsafe { GetLocalTime() };
     let day = days(&now) - days(&local);
     let label = match day {
-        0 => "Hoy".into(),
-        1 => "Ayer".into(),
+        0 => tr!("Hoy", "Today").into(),
+        1 => tr!("Ayer", "Yesterday").into(),
+        _ if crate::lang::english() => {
+            format!("{}-{:02}-{:02}", local.wYear, local.wMonth, local.wDay)
+        }
         _ => format!("{:02}-{:02}-{}", local.wDay, local.wMonth, local.wYear),
     };
     Some(format!("{label} · {:02}:{:02}", local.wHour, local.wMinute))
@@ -108,7 +157,9 @@ impl Editor {
         let name = self
             .open
             .as_ref()
-            .map_or("Elegir un clip".to_owned(), |o| o.clip.file_name());
+            .map_or(tr!("Elegir un clip", "Choose a clip").to_owned(), |o| {
+                o.clip.file_name()
+            });
         let meta = self.open.as_ref().map(|o| {
             let recorded = o.clip.recorded;
             format!("{}p · {} FPS", recorded.short(), recorded.fps)
@@ -136,12 +187,12 @@ impl Editor {
                 .child(div().w(px(1.)).h(px(20.)).mr(px(8.)).bg(veil(&th, 0.08)))
                 .child(
                     tool(&th, "ed-undo", 32., 10., "undo", 17., undo)
-                        .tooltip(hint(&th, "Deshacer (Ctrl+Z)"))
+                        .tooltip(hint(&th, tr!("Deshacer (Ctrl+Z)", "Undo (Ctrl+Z)")))
                         .on_click(cx.listener(|this, _, _, cx| this.act(cx, Doc::undo))),
                 )
                 .child(
                     tool(&th, "ed-redo", 32., 10., "redo", 17., redo)
-                        .tooltip(hint(&th, "Rehacer (Ctrl+Y)"))
+                        .tooltip(hint(&th, tr!("Rehacer (Ctrl+Y)", "Redo (Ctrl+Y)")))
                         .on_click(cx.listener(|this, _, _, cx| this.act(cx, Doc::redo))),
                 )
         });
@@ -172,7 +223,10 @@ impl Editor {
             });
         let keys = has.then(|| {
             tool(&th, "ed-keys", 32., 10., "keyboard", 17., true)
-                .tooltip(hint(&th, "Atajos de teclado (?)"))
+                .tooltip(hint(
+                    &th,
+                    tr!("Atajos de teclado (?)", "Keyboard shortcuts (?)"),
+                ))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.menu = Some(Menu::Keys);
                     cx.notify();
@@ -252,7 +306,7 @@ impl Editor {
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(th.secondary)
                                 .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(th.accent))
-                                .child("Sin exportar"),
+                                .child(tr!("Sin exportar", "Not exported")),
                         )
                     }),
             )
@@ -265,9 +319,9 @@ impl Editor {
                         .pr(px(8.))
                         .text_size(px(13.))
                         .child(icon("upload", 16., th.on_accent))
-                        .child("Exportar")
+                        .child(tr!("Exportar", "Export"))
                         .child(key(&th, total, true))
-                        .tooltip(hint(&th, "Exportar (Ctrl+E)"))
+                        .tooltip(hint(&th, tr!("Exportar (Ctrl+E)", "Export (Ctrl+E)")))
                         .on_click(cx.listener(|this, _, _, cx| this.open_export(cx))),
                 )
             })
@@ -365,7 +419,7 @@ impl Editor {
                     .pb(px(6.))
                     .text_size(px(12.))
                     .text_color(th.muted)
-                    .child("Clips recientes"),
+                    .child(tr!("Clips recientes", "Recent clips")),
             )
             .children(rows)
             .child(
@@ -377,17 +431,29 @@ impl Editor {
                     .bg(th.line),
             )
             .child(
-                item("ed-open", "folder", "Abrir otro clip…")
-                    .on_click(cx.listener(|this, _, _, cx| this.choose(Pick::Clip, cx))),
+                item(
+                    "ed-open",
+                    "folder",
+                    tr!("Abrir otro clip…", "Open another clip…"),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.choose(Pick::Clip, cx))),
             )
             .when(self.open.is_some(), |d| {
                 d.child(
-                    item("ed-add-video", "add_video", "Agregar video…")
-                        .on_click(cx.listener(|this, _, _, cx| this.choose(Pick::Video, cx))),
+                    item(
+                        "ed-add-video",
+                        "add_video",
+                        tr!("Agregar video…", "Add video…"),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.choose(Pick::Video, cx))),
                 )
                 .child(
-                    item("ed-add-audio", "add_audio", "Agregar audio…")
-                        .on_click(cx.listener(|this, _, _, cx| this.choose(Pick::Audio, cx))),
+                    item(
+                        "ed-add-audio",
+                        "add_audio",
+                        tr!("Agregar audio…", "Add audio…"),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.choose(Pick::Audio, cx))),
                 )
             })
     }
@@ -405,7 +471,7 @@ impl Editor {
                 .flex_1()
                 .min_w(px(0.))
                 .child(
-                    mono(title, 11., th.muted)
+                    mono(title.get(), 11., th.muted)
                         .font_weight(FontWeight::MEDIUM)
                         .pb(px(10.)),
                 )
@@ -419,8 +485,8 @@ impl Editor {
                         .py(px(6.))
                         .text_size(px(13.))
                         .text_color(pale(&th))
-                        .child(*label)
-                        .child(key(&th, *keys, false))
+                        .child(label.get())
+                        .child(key(&th, keys.get(), false))
                 }))
         });
         self.scrim("ed-keys-scrim").child(
@@ -441,7 +507,7 @@ impl Editor {
                             div()
                                 .text_size(px(24.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Atajos del editor"),
+                                .child(tr!("Atajos del editor", "Editor shortcuts")),
                         )
                         .child(self.close_button("ed-keys-x").on_click(close)),
                 )
@@ -483,9 +549,9 @@ impl Editor {
             }))
         });
         let title = if self.recents.is_empty() {
-            "Todavía no hay clips para editar"
+            tr!("Todavía no hay clips para editar", "No clips to edit yet")
         } else {
-            "Elige un clip para editar"
+            tr!("Elige un clip para editar", "Choose a clip to edit")
         };
         div()
             .flex()
@@ -520,10 +586,13 @@ impl Editor {
                             .text_size(px(14.))
                             .line_height(relative(1.6))
                             .text_color(th.secondary)
-                            .child("Guarda uno con")
+                            .child(tr!("Guarda uno con", "Save one with"))
                             .child(key(&th, "F9", false))
-                            .child("mientras juegas, o abre cualquier MP4")
-                            .child("de tu carpeta de clips."),
+                            .child(tr!(
+                                "mientras juegas, o abre cualquier MP4",
+                                "while you play, or open any MP4"
+                            ))
+                            .child(tr!("de tu carpeta de clips.", "from your clips folder.")),
                     )
                     .child(
                         cta(&th, "ed-empty-open", 46., 14.)
@@ -531,7 +600,7 @@ impl Editor {
                             .px(px(18.))
                             .text_size(px(14.))
                             .child(icon("folder", 17., th.on_accent))
-                            .child("Abrir clip…")
+                            .child(tr!("Abrir clip…", "Open clip…"))
                             .on_click(cx.listener(|this, _, _, cx| this.choose(Pick::Clip, cx))),
                     ),
             )

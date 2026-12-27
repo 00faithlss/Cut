@@ -12,6 +12,7 @@ use crate::editor::{
     model::{self, Bars, CROP_ZOOMS, Doc, Fit, RATIOS, Sel, TONES, Tone},
     overlay::{SPOTS, Show, UNITS},
 };
+use crate::lang::Label;
 use gpui::{prelude::*, *};
 
 fn count(n: usize, one: &str, many: &str) -> String {
@@ -21,10 +22,26 @@ fn count(n: usize, one: &str, many: &str) -> String {
 fn summary(open: &Open) -> String {
     let edit = &open.doc.edit;
     [
-        Some(count(edit.video.len(), "fragmento", "fragmentos")),
-        (!edit.texts.is_empty()).then(|| count(edit.texts.len(), "texto", "textos")),
+        Some(count(
+            edit.video.len(),
+            tr!("fragmento", "segment"),
+            tr!("fragmentos", "segments"),
+        )),
+        (!edit.texts.is_empty()).then(|| {
+            count(
+                edit.texts.len(),
+                tr!("texto", "text"),
+                tr!("textos", "texts"),
+            )
+        }),
         (!edit.zooms.is_empty()).then(|| count(edit.zooms.len(), "zoom", "zooms")),
-        (!edit.markers.is_empty()).then(|| count(edit.markers.len(), "marcador", "marcadores")),
+        (!edit.markers.is_empty()).then(|| {
+            count(
+                edit.markers.len(),
+                tr!("marcador", "marker"),
+                tr!("marcadores", "markers"),
+            )
+        }),
     ]
     .into_iter()
     .flatten()
@@ -87,7 +104,7 @@ impl Editor {
             .pb(px(6.))
             .overflow_hidden()
             .child(
-                mono("AÑADIR", 10., th.muted)
+                mono(tr!("AÑADIR", "ADD"), 10., th.muted)
                     .flex_none()
                     .font_weight(FontWeight::MEDIUM)
                     .pb(px(4.)),
@@ -95,8 +112,8 @@ impl Editor {
             .child(item(
                 "ed-add-text",
                 "text",
-                &["Texto"],
-                "Texto en el cabezal (T)",
+                &[tr!("Texto", "Text")],
+                tr!("Texto en el cabezal (T)", "Text at the playhead (T)"),
                 Add::Text,
                 cx,
             ))
@@ -104,31 +121,40 @@ impl Editor {
                 "ed-add-zoom",
                 "zoom_in",
                 &["Zoom"],
-                "Zoom en el cabezal (Z)",
+                tr!("Zoom en el cabezal (Z)", "Zoom at the playhead (Z)"),
                 Add::Zoom,
                 cx,
             ))
             .child(item(
                 "ed-add-slow",
                 "clock",
-                &["Cámara", "lenta"],
-                "3 s en cámara lenta alrededor del cabezal",
+                &[tr!("Cámara", "Slow"), tr!("lenta", "motion")],
+                tr!(
+                    "3 s en cámara lenta alrededor del cabezal",
+                    "3 s of slow motion around the playhead"
+                ),
                 Add::Slow,
                 cx,
             ))
             .child(item(
                 "ed-add-freeze",
                 "freeze",
-                &["Congelar"],
-                "Deja quieta la imagen del cabezal durante 2 s (H)",
+                &[tr!("Congelar", "Freeze")],
+                tr!(
+                    "Deja quieta la imagen del cabezal durante 2 s (H)",
+                    "Holds the image at the playhead for 2 s (H)"
+                ),
                 Add::Freeze,
                 cx,
             ))
             .child(item(
                 "ed-add-marker",
                 "flag",
-                &["Marcador"],
-                "Marcador en el cabezal (M) · [ y ] saltan entre marcadores",
+                &[tr!("Marcador", "Marker")],
+                tr!(
+                    "Marcador en el cabezal (M) · [ y ] saltan entre marcadores",
+                    "Marker at the playhead (M) · [ and ] jump between markers"
+                ),
                 Add::Marker,
                 cx,
             ))
@@ -136,8 +162,11 @@ impl Editor {
                 d.child(item(
                     "ed-add-keys",
                     "keyboard",
-                    &["Teclas"],
-                    "Muestra o quita el teclado y el mouse de la partida",
+                    &[tr!("Teclas", "Keys")],
+                    tr!(
+                        "Muestra o quita el teclado y el mouse de la partida",
+                        "Shows or hides the keyboard and mouse from the game"
+                    ),
                     Add::Keys,
                     cx,
                 ))
@@ -263,7 +292,7 @@ impl Editor {
                     })
                     .when(!on, |d| d.hover(move |s| s.bg(hover)))
                     .cursor_pointer()
-                    .tooltip(hint(&th, RATIOS[i].usage))
+                    .tooltip(hint(&th, RATIOS[i].usage.get()))
                     .child(
                         div()
                             .flex()
@@ -295,14 +324,20 @@ impl Editor {
         let fades = [
             self.fade(
                 "ed-vfade-in",
-                "Al empezar, aparece desde negro en",
+                tr!(
+                    "Al empezar, aparece desde negro en",
+                    "Fade in from black at the start over"
+                ),
                 fade_in,
                 cx,
                 |this, value, cx| this.act(cx, |d| d.change(|e| e.fade_in = value)),
             ),
             self.fade(
                 "ed-vfade-out",
-                "Al terminar, se apaga a negro en",
+                tr!(
+                    "Al terminar, se apaga a negro en",
+                    "Fade to black at the end over"
+                ),
                 fade_out,
                 cx,
                 |this, value, cx| this.act(cx, |d| d.change(|e| e.fade_out = value)),
@@ -315,19 +350,19 @@ impl Editor {
                 div()
                     .text_size(px(17.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Proyecto"),
+                    .child(tr!("Proyecto", "Project")),
             )
             .child(
                 div()
                     .mt(px(4.))
                     .text_size(px(12.))
                     .text_color(th.muted)
-                    .child("Nada seleccionado"),
+                    .child(tr!("Nada seleccionado", "Nothing selected")),
             )
-            .children(keys.map(|keys| Self::block("Teclado y mouse", keys).mt(px(22.))))
+            .children(keys.map(|keys| Self::block(tr!("Teclado y mouse", "Keyboard and mouse"), keys).mt(px(22.))))
             .child(
                 Self::block(
-                    "Proporción",
+                    tr!("Proporción", "Aspect ratio"),
                     div().flex().flex_wrap().gap(px(7.)).children(tiles),
                 )
                 .mt(px(22.)),
@@ -340,7 +375,7 @@ impl Editor {
                         div()
                             .font_weight(FontWeight::NORMAL)
                             .text_color(th.secondary)
-                            .child("Duración del video"),
+                            .child(tr!("Duración del video", "Video length")),
                     )
                     .child(Self::big(total))
                     .child(
@@ -351,11 +386,11 @@ impl Editor {
                             .text_color(th.muted)
                             .child(what),
                     )
-                    .child(mono(format!("Salida {dims}"), 11., th.muted).mt(px(6.))),
+                    .child(mono(trf!("Salida {dims}", "Output {dims}"), 11., th.muted).mt(px(6.))),
             )
             .child(self.section("Color"))
             .child(tone)
-            .child(self.section("Aparecer y desaparecer"))
+            .child(self.section(tr!("Aparecer y desaparecer", "Fade in and out")))
             .children(fades)
             .when(!untouched, |d| {
                 d.child(
@@ -363,8 +398,8 @@ impl Editor {
                         .w_full()
                         .mt(px(22.))
                         .child(icon("reset", 15., soft(&th)))
-                        .child("Empezar de cero")
-                        .tooltip(hint(&th, "Quita todos los cambios. Ctrl Z los devuelve."))
+                        .child(tr!("Empezar de cero", "Start over"))
+                        .tooltip(hint(&th, tr!("Quita todos los cambios. Ctrl Z los devuelve.", "Removes all changes. Ctrl Z brings them back.")))
                         .on_click(cx.listener(|this, _, _, cx| this.start_over(cx))),
                 )
             })
@@ -388,7 +423,7 @@ impl Editor {
                             .line_height(relative(1.5))
                             .text_color(pale(&th))
                             .child(
-                                "Haz clic en cualquier tramo de abajo para editarlo aquí. Texto, zoom y cámara lenta se añaden desde la columna izquierda, en el cabezal.",
+                                tr!("Haz clic en cualquier tramo de abajo para editarlo aquí. Texto, zoom y cámara lenta se añaden desde la columna izquierda, en el cabezal.", "Click any part below to edit it here. Add text, zoom, and slow motion from the left column, at the playhead."),
                             ),
                     ),
             )
@@ -403,8 +438,11 @@ impl Editor {
         let show = self
             .switch_row(
                 "ed-keys-show",
-                "Mostrar en el video",
-                "Las teclas y los clics que hiciste en la partida.",
+                tr!("Mostrar en el video", "Show in the video"),
+                tr!(
+                    "Las teclas y los clics que hiciste en la partida.",
+                    "The keys and clicks you made in the game."
+                ),
                 on,
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_keys(cx)));
@@ -413,61 +451,68 @@ impl Editor {
         }
         let mut shape = Segments::new(
             "ed-keys-shape",
-            vec!["Completo".into(), "Compacto".into()],
+            vec![
+                tr!("Completo", "Full").into(),
+                tr!("Compacto", "Compact").into(),
+            ],
             usize::from(keys.compact),
         );
         shape.text = 12.;
         let shape = self.segments(shape, cx, |this, i, cx| {
             this.act(cx, |doc| doc.change(|edit| edit.keys.compact = i == 1));
         });
-        let sizes = UNITS.iter().map(|unit| unit.1.into()).collect();
+        let sizes = UNITS.iter().map(|unit| unit.1.get().into()).collect();
         let mut size = Segments::new("ed-keys-size", sizes, keys.size);
         size.text = 12.;
         let size = self.segments(size, cx, |this, i, cx| {
             this.act(cx, |doc| doc.change(|edit| edit.keys.size = i));
         });
         let hover = veil(&th, 0.05);
-        let spots = SPOTS.into_iter().enumerate().map(|(i, name)| {
-            let on = keys.spot == i;
-            div()
-                .id(("ed-keys-spot", i))
-                .relative()
-                .w(relative(0.316))
-                .h(px(34.))
-                .rounded(px(9.))
-                .border_1()
-                .border_color(if on { th.accent } else { veil(&th, 0.08) })
-                .bg(if on {
-                    hexa(super::theme::ACCENT, 0.08)
-                } else {
-                    sunk(&th, 0.25)
-                })
-                .when(!on, |d| d.hover(move |s| s.bg(hover)))
-                .cursor_pointer()
-                .tooltip(hint(&th, name))
-                .flex()
-                .p(px(6.))
-                .map(|d| match i % 3 {
-                    0 => d.justify_start(),
-                    1 => d.justify_center(),
-                    _ => d.justify_end(),
-                })
-                .map(|d| {
-                    if i < 3 {
-                        d.items_start()
+        let spots = SPOTS
+            .into_iter()
+            .map(Label::get)
+            .enumerate()
+            .map(|(i, name)| {
+                let on = keys.spot == i;
+                div()
+                    .id(("ed-keys-spot", i))
+                    .relative()
+                    .w(relative(0.316))
+                    .h(px(34.))
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(if on { th.accent } else { veil(&th, 0.08) })
+                    .bg(if on {
+                        hexa(super::theme::ACCENT, 0.08)
                     } else {
-                        d.items_end()
-                    }
-                })
-                .child(div().w(px(20.)).h(px(8.)).rounded(px(3.)).bg(if on {
-                    th.accent
-                } else {
-                    soft(&th)
-                }))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.act(cx, |doc| doc.change(|edit| edit.keys.spot = i));
-                }))
-        });
+                        sunk(&th, 0.25)
+                    })
+                    .when(!on, |d| d.hover(move |s| s.bg(hover)))
+                    .cursor_pointer()
+                    .tooltip(hint(&th, name))
+                    .flex()
+                    .p(px(6.))
+                    .map(|d| match i % 3 {
+                        0 => d.justify_start(),
+                        1 => d.justify_center(),
+                        _ => d.justify_end(),
+                    })
+                    .map(|d| {
+                        if i < 3 {
+                            d.items_start()
+                        } else {
+                            d.items_end()
+                        }
+                    })
+                    .child(div().w(px(20.)).h(px(8.)).rounded(px(3.)).bg(if on {
+                        th.accent
+                    } else {
+                        soft(&th)
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.act(cx, |doc| doc.change(|edit| edit.keys.spot = i));
+                    }))
+            });
         let spots: Vec<_> = spots.collect();
         div()
             .flex()
@@ -484,7 +529,7 @@ impl Editor {
         let Some(tone) = self.open.as_ref().map(|o| o.doc.edit.tone) else {
             return div();
         };
-        let labels = TONES.iter().map(|t| t.1.into()).collect();
+        let labels = TONES.iter().map(|t| t.1.get().into()).collect();
         let on = TONES.iter().position(|t| t.0 == tone);
         let mut presets = Segments::new("ed-tone", labels, on.unwrap_or(0));
         presets.text = 12.;
@@ -493,8 +538,10 @@ impl Editor {
         });
         type Part = fn(&mut Tone) -> &mut i32;
         let parts: [(&str, i32, Part); 3] = [
-            ("Luz", tone.light, |t| &mut t.light),
-            ("Contraste", tone.contrast, |t| &mut t.contrast),
+            (tr!("Luz", "Brightness"), tone.light, |t| &mut t.light),
+            (tr!("Contraste", "Contrast"), tone.contrast, |t| {
+                &mut t.contrast
+            }),
             ("Color", tone.color, |t| &mut t.color),
         ];
         let rows = parts
@@ -545,7 +592,11 @@ impl Editor {
         };
         let fit = Segments::new(
             "ed-fit",
-            vec!["Llenar".into(), "Ajustar".into(), "Estirar".into()],
+            vec![
+                tr!("Llenar", "Fill").into(),
+                tr!("Ajustar", "Fit").into(),
+                tr!("Estirar", "Stretch").into(),
+            ],
             match framing.fit {
                 Fit::Crop => 0,
                 Fit::Whole => 1,
@@ -559,10 +610,19 @@ impl Editor {
         });
         let text = match framing.fit {
             Fit::Crop => {
-                "Llena el cuadro y recorta lo que sobra. Arrastra el recuadro en la vista previa para elegir qué se ve."
+                tr!(
+                    "Llena el cuadro y recorta lo que sobra. Arrastra el recuadro en la vista previa para elegir qué se ve.",
+                    "Fills the frame and crops what's left over. Drag the box in the preview to choose what shows."
+                )
             }
-            Fit::Whole => "Muestra el video completo con franjas.",
-            Fit::Stretch => "Deforma la imagen hasta llenar el cuadro.",
+            Fit::Whole => tr!(
+                "Muestra el video completo con franjas.",
+                "Shows the whole video with bars."
+            ),
+            Fit::Stretch => tr!(
+                "Deforma la imagen hasta llenar el cuadro.",
+                "Distorts the image to fill the frame."
+            ),
         };
         let more = match framing.fit {
             Fit::Crop => {
@@ -593,7 +653,10 @@ impl Editor {
                                 .border_color(th.field_border)
                                 .child(
                                     tool(&th, "ed-crop-out", 28., 8., "zoom_out", 15., true)
-                                        .tooltip(hint(&th, "Alejar el encuadre"))
+                                        .tooltip(hint(
+                                            &th,
+                                            tr!("Alejar el encuadre", "Zoom the framing out"),
+                                        ))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             zoom(this, -1);
                                             cx.notify();
@@ -610,7 +673,10 @@ impl Editor {
                                 )
                                 .child(
                                     tool(&th, "ed-crop-in", 28., 8., "zoom_in", 15., true)
-                                        .tooltip(hint(&th, "Acercar el encuadre"))
+                                        .tooltip(hint(
+                                            &th,
+                                            tr!("Acercar el encuadre", "Zoom the framing in"),
+                                        ))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             zoom(this, 1);
                                             cx.notify();
@@ -620,7 +686,7 @@ impl Editor {
                         .child(
                             ghost(&th, "ed-center", 36., 11.)
                                 .flex_1()
-                                .child("Centrar")
+                                .child(tr!("Centrar", "Center"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if let Some(open) = &mut this.open {
                                         open.framing.pan = (0.5, 0.5);
@@ -633,7 +699,10 @@ impl Editor {
             Fit::Whole => {
                 let bars = Segments::new(
                     "ed-bars",
-                    vec!["Negro".into(), "Desenfocado".into()],
+                    vec![
+                        tr!("Negro", "Black").into(),
+                        tr!("Desenfocado", "Blurred").into(),
+                    ],
                     usize::from(framing.bars == Bars::Blur),
                 );
                 Some(self.segments(bars, cx, |this, i, _| {
@@ -645,7 +714,7 @@ impl Editor {
             Fit::Stretch => None,
         };
         Self::block(
-            "Encuadre",
+            tr!("Encuadre", "Framing"),
             div()
                 .flex()
                 .flex_col()
@@ -686,7 +755,7 @@ impl Editor {
         let writing = self.text_field.read(cx).focused(window);
         let head = self.title(
             "text",
-            "Texto".into(),
+            tr!("Texto", "Text").into(),
             Self::span_text(text.at, text.until()),
         );
         let field = div()
@@ -707,13 +776,13 @@ impl Editor {
         });
         let letter = Segments::new(
             "ed-text-font",
-            vec!["Títulos".into(), "Mono".into()],
+            vec![tr!("Títulos", "Titles").into(), "Mono".into()],
             usize::from(text.font == Letter::Mono),
         );
         let letter = self.segments(letter, cx, |this, i, cx| {
             this.restyle(cx, |text| text.font = [Letter::Title, Letter::Mono][i]);
         });
-        let labels = MOTIONS.iter().map(|m| m.1.into()).collect();
+        let labels = MOTIONS.iter().map(|m| m.1.get().into()).collect();
         let on = MOTIONS.iter().position(|m| m.0 == text.motion).unwrap_or(0);
         let mut motion = Segments::new("ed-text-motion", labels, on);
         motion.text = 12.;
@@ -741,7 +810,7 @@ impl Editor {
                 ring(known == Some(n))
                     .id(("ed-color", n))
                     .cursor_pointer()
-                    .tooltip(hint(&th, name))
+                    .tooltip(hint(&th, name.get()))
                     .child(
                         div()
                             .w(px(26.))
@@ -760,7 +829,7 @@ impl Editor {
         let custom = ring(known.is_none())
             .id("ed-color-other")
             .cursor_pointer()
-            .tooltip(hint(&th, "Otro color…"))
+            .tooltip(hint(&th, tr!("Otro color…", "Another color…")))
             .child(
                 div()
                     .flex()
@@ -807,21 +876,21 @@ impl Editor {
             .flex_col()
             .gap(px(22.))
             .child(head)
-            .child(Self::block("Texto", field))
+            .child(Self::block(tr!("Texto", "Text"), field))
             .child(
                 div()
                     .flex()
                     .gap(px(14.))
-                    .child(Self::block("Tamaño", size))
-                    .child(Self::block("Letra", letter)),
+                    .child(Self::block(tr!("Tamaño", "Size"), size))
+                    .child(Self::block(tr!("Letra", "Font"), letter)),
             )
             .child(colors)
-            .child(Self::block("Entrada", motion))
+            .child(Self::block(tr!("Entrada", "Entrance"), motion))
             .child(
                 self.switch_row(
                     "ed-text-back",
-                    "Fondo detrás del texto",
-                    "Se lee sobre cualquier escena.",
+                    tr!("Fondo detrás del texto", "Background behind the text"),
+                    tr!("Se lee sobre cualquier escena.", "Readable over any scene."),
                     back,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -830,9 +899,9 @@ impl Editor {
             )
             .child(note(
                 &th,
-                "Arrastra el texto en la vista previa para moverlo. Sus bordes en la pista cambian cuándo aparece.",
+                tr!("Arrastra el texto en la vista previa para moverlo. Sus bordes en la pista cambian cuándo aparece.", "Drag the text in the preview to move it. Its edges on the track change when it appears."),
             ))
-            .child(self.remove_button("ed-text-remove", "Quitar texto", false, cx))
+            .child(self.remove_button("ed-text-remove", tr!("Quitar texto", "Remove text"), false, cx))
     }
 
     // ---------- zoom ----------
@@ -843,7 +912,7 @@ impl Editor {
         let Some(zoom) = zoom.copied() else {
             return div();
         };
-        let labels = CLOSER.iter().map(|c| c.1.into()).collect();
+        let labels = CLOSER.iter().map(|c| c.1.get().into()).collect();
         let on = CLOSER.iter().position(|c| c.0 == zoom.times).unwrap_or(1);
         let mut times = Segments::new("ed-zoom-times", labels, on);
         times.mono = true;
@@ -864,23 +933,34 @@ impl Editor {
                 Self::span_text(zoom.at, zoom.until()),
             ))
             .child(Self::block(
-                "Acercamiento",
+                tr!("Acercamiento", "Zoom level"),
                 div().flex().flex_col().gap(px(8.)).child(times).child(note(
                     &th,
-                    "Mueve el recuadro naranja en la vista previa para elegir qué parte se ve.",
+                    tr!(
+                        "Mueve el recuadro naranja en la vista previa para elegir qué parte se ve.",
+                        "Move the orange box in the preview to choose which part shows."
+                    ),
                 )),
             ))
             .child(
                 self.switch_row(
                     "ed-zoom-ease",
-                    "Entrada suave",
-                    "Acerca en 0,4 s en vez de saltar.",
+                    tr!("Entrada suave", "Smooth entrance"),
+                    tr!(
+                        "Acerca en 0,4 s en vez de saltar.",
+                        "Zooms in over 0.4 s instead of jumping."
+                    ),
                     zoom.ease,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.rezoom(cx, |z| z.ease = !zoom.ease);
                 })),
             )
-            .child(self.remove_button("ed-zoom-remove", "Quitar zoom", false, cx))
+            .child(self.remove_button(
+                "ed-zoom-remove",
+                tr!("Quitar zoom", "Remove zoom"),
+                false,
+                cx,
+            ))
     }
 }

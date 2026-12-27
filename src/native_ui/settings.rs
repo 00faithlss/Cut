@@ -12,6 +12,7 @@ use super::{
 use crate::{
     controller::Command as C,
     editor::overlay::{SPOTS, UNITS},
+    lang::Language,
     updates::Check,
 };
 use gpui::{prelude::*, *};
@@ -50,6 +51,15 @@ fn set_theme(s: &mut Studio, i: usize) {
     s.persist();
 }
 
+const LANGUAGES: [Language; 3] = [Language::System, Language::Spanish, Language::English];
+
+fn set_language(s: &mut Studio, i: usize) {
+    s.prefs.language = LANGUAGES[i];
+    s.persist();
+    s.controller.send(C::Language(s.prefs.language));
+    s.sync_language();
+}
+
 /// Aplica un cambio de las teclas y se lo pasa a la grabación en curso.
 fn change_keys(s: &mut Studio, change: impl FnOnce(&mut Preferences)) {
     change(&mut s.prefs);
@@ -60,7 +70,12 @@ fn change_keys(s: &mut Studio, change: impl FnOnce(&mut Preferences)) {
 /// Las posiciones del teclado, colocadas como en la pantalla.
 fn keys_spots(th: &Theme, spot: usize, cx: &mut Context<Studio>) -> Div {
     let row = |from: usize, cx: &mut Context<Studio>| {
-        let spots = SPOTS.iter().enumerate().skip(from).take(3);
+        let spots = SPOTS
+            .iter()
+            .map(|name| name.get())
+            .enumerate()
+            .skip(from)
+            .take(3);
         let cells = spots.map(|(i, name)| {
             let on = spot.min(SPOTS.len() - 1) == i;
             let text = th.text;
@@ -91,7 +106,7 @@ fn keys_spots(th: &Theme, spot: usize, cx: &mut Context<Studio>) -> Div {
                 .text_color(if on { th.text } else { th.secondary })
                 .cursor_pointer()
                 .when(!on, |d| d.hover(move |s| s.text_color(text)))
-                .child(*name)
+                .child(name)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     change_keys(this, |prefs| prefs.keys_look.spot = i);
                     cx.notify();
@@ -160,31 +175,31 @@ impl Studio {
         // El clip corto nunca dura más que el replay.
         let short_seconds = self.prefs.short_seconds.min(replay);
         let save_label: SharedString = if capturing == Some(Shortcut::Save) {
-            "Pulsa…".into()
+            tr!("Pulsa…", "Press…").into()
         } else {
             self.state.hotkey.label().into()
         };
         let short_label: SharedString = if capturing == Some(Shortcut::Short) {
-            "Pulsa…".into()
+            tr!("Pulsa…", "Press…").into()
         } else {
             short
                 .or(self.prefs.short_last)
-                .map_or("Sin tecla".into(), |b| b.label().into())
+                .map_or(tr!("Sin tecla", "No key").into(), |b| b.label().into())
         };
         let record = self.prefs.record_key;
         let record_label: SharedString = if capturing == Some(Shortcut::Record) {
-            "Pulsa…".into()
+            tr!("Pulsa…", "Press…").into()
         } else {
             record
                 .or(self.prefs.record_last)
-                .map_or("Sin tecla".into(), |b| b.label().into())
+                .map_or(tr!("Sin tecla", "No key").into(), |b| b.label().into())
         };
         let shot = self.prefs.shot_key;
         let shot_label: SharedString = if capturing == Some(Shortcut::Shot) {
-            "Pulsa…".into()
+            tr!("Pulsa…", "Press…").into()
         } else {
             shot.or(self.prefs.shot_last)
-                .map_or("Sin tecla".into(), |b| b.label().into())
+                .map_or(tr!("Sin tecla", "No key").into(), |b| b.label().into())
         };
         let index = |seconds: u64| {
             DURATIONS
@@ -254,17 +269,25 @@ impl Studio {
                 .child(div().text_size(px(12.)).text_color(th.muted).child(note))
         };
         let talk_label: SharedString = if capturing == Some(Shortcut::Talk) {
-            "Pulsa…".into()
+            tr!("Pulsa…", "Press…").into()
         } else {
             ptt.or(self.last_talk)
-                .map_or("Sin tecla".into(), |b| b.label().into())
+                .map_or(tr!("Sin tecla", "No key").into(), |b| b.label().into())
         };
         let hint: SharedString = if capturing.is_some() {
-            "Mantén las teclas o botones juntos y suelta para asignar. Esc cancela.".into()
+            tr!(
+                "Mantén las teclas o botones juntos y suelta para asignar. Esc cancela.",
+                "Hold the keys or buttons together and release to assign. Esc cancels."
+            )
+            .into()
         } else if !self.flash.is_empty() {
             self.flash.clone()
         } else {
-            "Haz clic en un atajo para cambiarlo.".into()
+            tr!(
+                "Haz clic en un atajo para cambiarlo.",
+                "Click a shortcut to change it."
+            )
+            .into()
         };
         let hint_color = if capturing.is_some() {
             th.accent_text
@@ -275,7 +298,7 @@ impl Studio {
         };
         card(th)
             .p(px(28.))
-            .child(self.section_title(th, "Atajos", Some("Funcionan con Cut en segundo plano o dentro del juego.")))
+            .child(self.section_title(th, tr!("Atajos", "Shortcuts"), Some(tr!("Funcionan con Cut en segundo plano o dentro del juego.", "They work with Cut in the background or while in game."))))
             .child(self.lit(th, "cap-save", div()
                     .pt(px(16.))
                     .pb(px(14.))
@@ -289,8 +312,8 @@ impl Studio {
                             .gap(px(16.))
                             .child(icon("save", 22., th.meter_hi))
                             .child(texts(
-                                "Guardar clip",
-                                format!("Guarda los últimos {} del replay.", duration(replay)),
+                                tr!("Guardar clip", "Save clip"),
+                                trf!("Guarda los últimos {} del replay.", "Saves the last {} of the replay.", duration(replay)),
                             ))
                             .child(
                                 div()
@@ -308,7 +331,7 @@ impl Studio {
                                     })),
                             ),
                     )
-                    .child(duration_row("Duración", long_segments)),
+                    .child(duration_row(tr!("Duración", "Length"), long_segments)),
             ))
             .child(self.lit(th, "cap-short", div()
                     .pt(px(16.))
@@ -322,9 +345,9 @@ impl Studio {
                             .gap(px(16.))
                             .child(icon("clock", 22., if short.is_some() { th.meter_hi } else { th.muted }))
                             .child(texts(
-                                "Guardar clip corto",
-                                format!(
-                                    "Guarda solo los últimos {}, para jugadas rápidas.",
+                                tr!("Guardar clip corto", "Save short clip"),
+                                trf!(
+                                    "Guarda solo los últimos {}, para jugadas rápidas.", "Saves only the last {}, for quick plays.",
                                     duration(short_seconds)
                                 ),
                             ))
@@ -353,7 +376,7 @@ impl Studio {
                             ),
                     )
                     .when(short.is_some(), |d| {
-                        d.child(duration_row("Duración corta", short_segments))
+                        d.child(duration_row(tr!("Duración corta", "Short length"), short_segments))
                     }),
             ))
             .child(self.lit(th, "cap-record", div()
@@ -365,8 +388,8 @@ impl Studio {
                     .border_color(th.line)
                     .child(icon("film", 22., if record.is_some() { th.meter_hi } else { th.muted }))
                     .child(texts(
-                        "Grabación manual",
-                        "Pulsa para empezar a grabar y otra vez para guardar.".into(),
+                        tr!("Grabación manual", "Manual recording"),
+                        tr!("Pulsa para empezar a grabar y otra vez para guardar.", "Press to start recording and again to save.").into(),
                     ))
                     .child(switch(th, "record-switch", record.is_some()).on_click(cx.listener(
                         |this, _, _, cx| {
@@ -401,8 +424,8 @@ impl Studio {
                     .border_color(th.line)
                     .child(icon("camera", 22., if shot.is_some() { th.meter_hi } else { th.muted }))
                     .child(texts(
-                        "Sacar pantallazo",
-                        "Guarda un PNG de lo que capturas. Su carpeta se cambia en Clips.".into(),
+                        tr!("Sacar pantallazo", "Take screenshot"),
+                        tr!("Guarda un PNG de lo que capturas. Su carpeta se cambia en Clips.", "Saves a PNG of what you're capturing. Change its folder in Clips.").into(),
                     ))
                     .child(switch(th, "shot-switch", shot.is_some()).on_click(cx.listener(
                         |this, _, _, cx| {
@@ -441,13 +464,13 @@ impl Studio {
                             .flex()
                             .flex_col()
                             .gap(px(4.))
-                            .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child("Pulsar para hablar"))
+                            .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(tr!("Pulsar para hablar", "Push to talk")))
                             .child(
                                 div()
                                     .text_size(px(12.))
                                     .line_height(relative(1.4))
                                     .text_color(th.muted)
-                                    .child("Tu voz entra al clip mientras mantienes las teclas o botones asignados. Combina teclado y mouse; Esc cancela la asignación."),
+                                    .child(tr!("Tu voz entra al clip mientras mantienes las teclas o botones asignados. Combina teclado y mouse; Esc cancela la asignación.", "Your voice is recorded while you hold the assigned keys or buttons. You can combine keyboard and mouse; Esc cancels the assignment.")),
                             ),
                     )
                     .child(switch(th, "talk-switch", ptt.is_some()).on_click(cx.listener(|this, _, _, cx| {
@@ -501,7 +524,7 @@ impl Studio {
             .iter()
             .find(|d| d.id == self.state.settings.device)
             .map(|d| d.label.clone())
-            .unwrap_or_else(|| "Predeterminado".into());
+            .unwrap_or_else(|| tr!("Predeterminado", "Default").into());
         let mic_gain = self.gain("mic");
         let (mono, noise) = (
             self.state.settings.mono,
@@ -600,8 +623,11 @@ impl Studio {
             .p(px(28.))
             .child(self.section_title(
                 th,
-                "Micrófono global",
-                Some("Para todas las capturas nuevas."),
+                tr!("Micrófono global", "Global microphone"),
+                Some(tr!(
+                    "Para todas las capturas nuevas.",
+                    "For all new captures."
+                )),
             ))
             .child(
                 self.lit(
@@ -617,7 +643,7 @@ impl Studio {
                             div()
                                 .text_size(px(13.))
                                 .text_color(th.secondary)
-                                .child("Dispositivo"),
+                                .child(tr!("Dispositivo", "Device")),
                         )
                         .child(devices),
                 ),
@@ -637,7 +663,7 @@ impl Studio {
                                     div()
                                         .text_size(px(13.))
                                         .text_color(th.secondary)
-                                        .child("Volumen de grabación"),
+                                        .child(tr!("Volumen de grabación", "Recording volume")),
                                 )
                                 .child(
                                     div()
@@ -653,7 +679,7 @@ impl Studio {
                                                 .text_color(th.muted)
                                                 .underline()
                                                 .hover(move |s| s.text_color(hover))
-                                                .child("Restablecer")
+                                                .child(tr!("Restablecer", "Reset"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.set_gain("mic", |g| g.volume = 100);
                                                     cx.notify();
@@ -689,18 +715,22 @@ impl Studio {
                     .gap(px(10.))
                     .mt(px(24.))
                     .child(
-                        toggle("mic-mono", "Mono", "Voz centrada", mono).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.set_audio(|s| s.mono = !s.mono);
-                                cx.notify();
-                            },
-                        )),
+                        toggle(
+                            "mic-mono",
+                            "Mono",
+                            tr!("Voz centrada", "Centered voice"),
+                            mono,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_audio(|s| s.mono = !s.mono);
+                            cx.notify();
+                        })),
                     )
                     .child(
                         toggle(
                             "mic-mute",
-                            "Silenciar",
-                            "No entra al clip",
+                            tr!("Silenciar", "Mute"),
+                            tr!("No entra al clip", "Left out of clips"),
                             !mic_gain.include,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -709,12 +739,16 @@ impl Studio {
                         })),
                     )
                     .child(
-                        toggle("mic-noise", "Supresión", "Reduce el ruido", noise).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.set_audio(|s| s.noise_suppression = !s.noise_suppression);
-                                cx.notify();
-                            }),
-                        ),
+                        toggle(
+                            "mic-noise",
+                            tr!("Supresión", "Suppression"),
+                            tr!("Reduce el ruido", "Reduces noise"),
+                            noise,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_audio(|s| s.noise_suppression = !s.noise_suppression);
+                            cx.notify();
+                        })),
                     ),
             )
             .child(self.microphone_preview(th, cx))
@@ -740,18 +774,18 @@ impl Studio {
                         div()
                             .flex_1()
                             .min_w(px(180.))
-                            .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child("Prueba de sonido"))
+                            .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(tr!("Prueba de sonido", "Sound test")))
                             .child(
                                 div()
                                     .mt(px(4.))
                                     .text_size(px(12.))
                                     .text_color(th.muted)
                                     .child(if testing && !ready {
-                                        "Abriendo el micrófono y la salida de sonido…"
+                                        tr!("Abriendo el micrófono y la salida de sonido…", "Opening the microphone and sound output…")
                                     } else if testing {
-                                        "Estás escuchando tu voz. Ajusta el volumen, mono y supresión en vivo."
+                                        tr!("Estás escuchando tu voz. Ajusta el volumen, mono y supresión en vivo.", "You're hearing your voice. Adjust volume, mono, and suppression live.")
                                     } else {
-                                        "Escucha tu voz con los ajustes actuales, incluso con la captura en pausa."
+                                        tr!("Escucha tu voz con los ajustes actuales, incluso con la captura en pausa.", "Hear your voice with the current settings, even while capture is paused.")
                                     }),
                             ),
                     )
@@ -761,11 +795,11 @@ impl Studio {
                             .px(px(14.))
                             .child(icon(if testing { "square" } else { "play" }, 15., th.text))
                             .child(if testing && !ready {
-                                "Cancelar prueba"
+                                tr!("Cancelar prueba", "Cancel test")
                             } else if testing {
-                                "Detener prueba"
+                                tr!("Detener prueba", "Stop test")
                             } else {
-                                "Escucharme"
+                                tr!("Escucharme", "Hear myself")
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.controller.send(C::MicPreview(!this.state.mic_preview));
@@ -804,8 +838,11 @@ impl Studio {
         );
         let mut rows: Vec<Row> = vec![(
             "seg-keys-where",
-            "Dónde se ven",
-            vec!["En todas partes", "Solo en Cut"],
+            tr!("Dónde se ven", "Where they show"),
+            vec![
+                tr!("En todas partes", "Everywhere"),
+                tr!("Solo en Cut", "Only in Cut"),
+            ],
             usize::from(apart),
             |this, i| change_keys(this, |prefs| prefs.keys_apart = i == 1),
         )];
@@ -813,15 +850,15 @@ impl Studio {
             rows.extend::<[Row; 2]>([
                 (
                     "seg-keys-shape",
-                    "Teclas",
-                    vec!["Todas", "Solo moverse"],
+                    tr!("Teclas", "Keys"),
+                    vec![tr!("Todas", "All"), tr!("Solo moverse", "Movement only")],
                     usize::from(look.compact),
                     |this, i| change_keys(this, |prefs| prefs.keys_look.compact = i == 1),
                 ),
                 (
                     "seg-keys-size",
-                    "Tamaño",
-                    UNITS.iter().map(|unit| unit.1).collect(),
+                    tr!("Tamaño", "Size"),
+                    UNITS.iter().map(|unit| unit.1.get()).collect(),
                     look.size.min(UNITS.len() - 1),
                     |this, i| change_keys(this, |prefs| prefs.keys_look.size = i),
                 ),
@@ -860,9 +897,9 @@ impl Studio {
                         .text_size(px(12.))
                         .text_color(th.muted)
                         .child(if apart {
-                            "Se ven en Cut y en lo que exportes, y en el Editor las puedes mover o quitar. En otros programas, el clip original no las muestra."
+                            tr!("Se ven en Cut y en lo que exportes, y en el Editor las puedes mover o quitar. En otros programas, el clip original no las muestra.", "They show in Cut and in what you export, and you can move or remove them in the Editor. In other programs, the original clip doesn't show them.")
                         } else {
-                            "Quedan en el video y se ven en cualquier programa. Después no se pueden quitar ni mover. Se aplica a lo que grabes desde ahora."
+                            tr!("Quedan en el video y se ven en cualquier programa. Después no se pueden quitar ni mover. Se aplica a lo que grabes desde ahora.", "They're part of the video and show in any program. You can't remove or move them later. Applies to what you record from now on.")
                         }),
                 );
             }
@@ -870,8 +907,14 @@ impl Studio {
         if apart {
             return list;
         }
-        list.child(line("Posición", keys_spots(th, look.spot, cx)))
-            .child(line("Vista previa", self.keys_preview(th, cx)))
+        list.child(line(
+            tr!("Posición", "Position"),
+            keys_spots(th, look.spot, cx),
+        ))
+        .child(line(
+            tr!("Vista previa", "Preview"),
+            self.keys_preview(th, cx),
+        ))
     }
 
     fn recording_card(&mut self, th: &Theme, cx: &mut Context<Self>) -> Div {
@@ -882,13 +925,13 @@ impl Studio {
             .px(px(28.))
             .pt(px(28.))
             .pb(px(10.))
-            .child(h2("Grabación").mb(px(8.)))
+            .child(h2(tr!("Grabación", "Recording")).mb(px(8.)))
             .child(
                 self.setting_row(
                     th,
                     "set-keys",
-                    "Mostrar teclado y mouse",
-                    "Tus clips muestran las teclas y los clics de la partida. Solo se registran con el juego delante; lo que escribas en su chat también se vería.",
+                    tr!("Mostrar teclado y mouse", "Show keyboard and mouse"),
+                    tr!("Tus clips muestran las teclas y los clics de la partida. Solo se registran con el juego delante; lo que escribas en su chat también se vería.", "Your clips show the keys and clicks from your game. They're only captured while the game is in front; anything you type in its chat would show too."),
                     self.prefs.keys,
                     false,
                 )
@@ -904,8 +947,8 @@ impl Studio {
                 self.setting_row(
                     th,
                     "set-cursor",
-                    "Capturar cursor",
-                    "Se aplica al siguiente clip.",
+                    tr!("Capturar cursor", "Capture cursor"),
+                    tr!("Se aplica al siguiente clip.", "Applies to your next clip."),
                     cursor,
                     false,
                 )
@@ -918,8 +961,8 @@ impl Studio {
                 self.setting_row(
                     th,
                     "set-sound",
-                    "Sonido al guardar",
-                    "Un tono breve confirma cada clip, sin nada en pantalla.",
+                    tr!("Sonido al guardar", "Sound when saving"),
+                    tr!("Un sonido breve distinto para clips, clips cortos y pantallazos, sin nada en pantalla.", "A different brief sound for clips, short clips, and screenshots, with nothing on screen."),
                     sound,
                     false,
                 )
@@ -933,8 +976,8 @@ impl Studio {
                 self.setting_row(
                     th,
                     "set-record-overlay",
-                    "Indicador de grabación",
-                    "Punto rojo y tiempo en una esquina del juego al grabar a mano. No sale en el video.",
+                    tr!("Indicador de grabación", "Recording indicator"),
+                    tr!("Punto rojo y tiempo en una esquina del juego al grabar a mano. No sale en el video.", "A red dot and timer in a corner of the game during manual recording. It isn't in the video."),
                     self.prefs.record_overlay,
                     false,
                 )
@@ -960,10 +1003,35 @@ impl Studio {
             0
         };
         let animated = !self.prefs.paused;
+        let language = LANGUAGES
+            .iter()
+            .position(|language| *language == self.prefs.language)
+            .unwrap_or(0);
+        let languages = self.segmented(
+            th,
+            "seg-language",
+            // Los idiomas van en su propio idioma, para encontrarlos sin entender el otro.
+            vec![
+                tr!("Sistema", "System").into(),
+                "Español".into(),
+                "English".into(),
+            ],
+            language,
+            false,
+            34.,
+            13.,
+            false,
+            set_language,
+            cx,
+        );
         let segmented = self.segmented(
             th,
             "seg-theme",
-            vec!["Oscuro".into(), "Claro".into(), "Sistema".into()],
+            vec![
+                tr!("Oscuro", "Dark").into(),
+                tr!("Claro", "Light").into(),
+                tr!("Sistema", "System").into(),
+            ],
             selected,
             false,
             34.,
@@ -981,8 +1049,8 @@ impl Studio {
                 self.setting_row(
                     th,
                     "set-startup",
-                    "Iniciar con Windows",
-                    "Abrir Cut al iniciar sesión.",
+                    tr!("Iniciar con Windows", "Start with Windows"),
+                    tr!("Abrir Cut al iniciar sesión.", "Open Cut when you sign in."),
                     startup,
                     false,
                 )
@@ -996,8 +1064,8 @@ impl Studio {
                 self.setting_row(
                     th,
                     "set-minimize",
-                    "Minimizar al cerrar",
-                    "Si está apagado, Cut sigue en la bandeja.",
+                    tr!("Minimizar al cerrar", "Minimize on close"),
+                    tr!("Si está apagado, Cut sigue en la bandeja.", "If it's off, Cut stays in the system tray."),
                     minimize,
                     false,
                 )
@@ -1011,8 +1079,8 @@ impl Studio {
                 self.setting_row(
                     th,
                     "set-hover-preview",
-                    "Vista previa al pasar el mouse",
-                    "En la Biblioteca, recorre el clip con el mouse sobre su miniatura. Mientras lo haces usa unos 200 MB más.",
+                    tr!("Vista previa al pasar el mouse", "Preview on hover"),
+                    tr!("En la Biblioteca, recorre el clip con el mouse sobre su miniatura. Mientras lo haces usa unos 200 MB más.", "In the Library, move the mouse over a thumbnail to skim the clip. Uses about 200 MB more while you do."),
                     self.prefs.hover_preview,
                     false,
                 )
@@ -1022,6 +1090,25 @@ impl Studio {
                     cx.notify();
                 })),
             )
+            .child(self.lit(
+                th,
+                "set-language",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(20.))
+                    .py(px(14.))
+                    .border_b_1()
+                    .border_color(th.line)
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tr!("Idioma", "Language")),
+                    )
+                    .child(div().w(px(300.)).flex_none().child(languages)),
+            ))
             .child(self.lit(
                 th,
                 "set-theme",
@@ -1037,7 +1124,7 @@ impl Studio {
                             .flex_1()
                             .text_size(px(14.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Tema"),
+                            .child(tr!("Tema", "Theme")),
                     )
                     .child(div().w(px(300.)).flex_none().child(segmented)),
             ))
@@ -1045,8 +1132,8 @@ impl Studio {
                 self.setting_row(
                     th,
                     "set-sharks",
-                    "Tiburones animados",
-                    "Nadan a 24 FPS y se detienen solos al minimizar Cut.",
+                    tr!("Tiburones animados", "Animated sharks"),
+                    tr!("Nadan a 24 FPS y se detienen solos al minimizar Cut.", "They swim at 24 FPS and stop when you minimize Cut."),
                     animated,
                     true,
                 )
@@ -1064,15 +1151,15 @@ impl Studio {
         let downloading = self.state.progress.is_some();
         let searching = self.state.check == Check::Searching;
         let label = if downloading {
-            "Descargando…"
+            tr!("Descargando…", "Downloading…")
         } else if searching && !has_update {
-            "Buscando…"
+            tr!("Buscando…", "Checking…")
         } else if self.state.update_ready {
-            "Instalar ahora"
+            tr!("Instalar ahora", "Install now")
         } else if has_update {
-            "Descargar actualización"
+            tr!("Descargar actualización", "Download update")
         } else {
-            "Buscar actualizaciones"
+            tr!("Buscar actualizaciones", "Check for updates")
         };
         let found = self.finder.found.clone();
         let link = |id: &'static str, name: &'static str, text: &'static str| {
@@ -1123,11 +1210,11 @@ impl Studio {
                                 .text_size(px(12.))
                                 .text_color(if failed { th.warn_text } else { th.secondary })
                                 .child(match self.state.check {
-                                    Check::Current => "Tienes la última versión.",
+                                    Check::Current => tr!("Tienes la última versión.", "You have the latest version."),
                                     Check::Failed => {
-                                        "No se pudo buscar. Revisa tu conexión y vuelve a intentarlo."
+                                        tr!("No se pudo buscar. Revisa tu conexión y vuelve a intentarlo.", "Couldn't check. Check your connection and try again.")
                                     }
-                                    _ => "Versión instalada",
+                                    _ => tr!("Versión instalada", "Installed version"),
                                 }),
                         )
                     })
@@ -1135,14 +1222,14 @@ impl Studio {
                         d.child(div().text_size(px(12.)).text_color(th.secondary).child(
                             match self.state.progress {
                                 Some(progress) => {
-                                    format!("Descargando {} · {progress} %", update.version)
+                                    trf!("Descargando {} · {progress} %", "Downloading {} · {progress}%", update.version)
                                 }
-                                None if self.state.update_ready => format!(
-                                    "Versión {} descargada. Se instalará cuando dejes de usar el equipo unos minutos.",
+                                None if self.state.update_ready => trf!(
+                                    "Versión {} descargada. Se instalará cuando dejes de usar el equipo unos minutos.", "Version {} downloaded. It will install when you've been away from your PC for a few minutes.",
                                     update.version
                                 ),
-                                None => format!(
-                                    "Versión {} disponible. Se instalará y Cut se abrirá de nuevo.",
+                                None => trf!(
+                                    "Versión {} disponible. Se instalará y Cut se abrirá de nuevo.", "Version {} available. It will install and Cut will reopen.",
                                     update.version
                                 ),
                             },
@@ -1175,7 +1262,7 @@ impl Studio {
             .items_center()
             .gap(px(8.))
             .child(
-                link("open-news", "spark", "Novedades")
+                link("open-news", "spark", tr!("Novedades", "What's new"))
                     .on_click(cx.listener(|this, _, _, cx| this.open_tour(cx))),
             )
             .child(
@@ -1183,19 +1270,23 @@ impl Studio {
                     .on_click(cx.listener(|this, _, _, cx| this.open_welcome(cx))),
             )
             .child(
-                link("about-logs", "list", "Registros")
+                link("about-logs", "list", tr!("Registros", "Logs"))
                     .on_click(cx.listener(|this, _, _, cx| this.open_records(cx))),
             )
             .child(
-                link("open-website", "globe", "Página web")
+                link("open-website", "globe", tr!("Página web", "Website"))
                     .on_click(|_, _, cx| cx.open_url(super::overlays::WEBSITE)),
             )
             .child(
-                link("open-repository", "github", "Repositorio")
-                    .on_click(|_, _, cx| cx.open_url(super::overlays::REPOSITORY)),
+                link(
+                    "open-repository",
+                    "github",
+                    tr!("Repositorio", "Repository"),
+                )
+                .on_click(|_, _, cx| cx.open_url(super::overlays::REPOSITORY)),
             )
             .child(
-                link("open-license", "license", "Licencia")
+                link("open-license", "license", tr!("Licencia", "License"))
                     .on_click(|_, _, cx| cx.open_url(super::overlays::LICENSE_PAGE)),
             );
         card(th)
@@ -1213,8 +1304,8 @@ impl Studio {
                         self.setting_row(
                             th,
                             "set-auto-update",
-                            "Actualización automática",
-                            "Descarga cada versión nueva y la instala cuando dejas de usar el equipo unos minutos.",
+                            tr!("Actualización automática", "Automatic updates"),
+                            tr!("Descarga cada versión nueva y la instala cuando dejas de usar el equipo unos minutos.", "Downloads each new version and installs it when you've been away from your PC for a few minutes."),
                             auto_update,
                             true,
                         )
@@ -1252,7 +1343,7 @@ impl Studio {
                 "settings-search",
                 &field,
                 self.finder.focused,
-                "Buscar un ajuste",
+                tr!("Buscar un ajuste", "Search settings"),
                 cx,
             )
             .w(px(300.));
@@ -1261,7 +1352,7 @@ impl Studio {
             .items_center()
             .justify_between()
             .gap(px(20.))
-            .child(h1(th, "Ajustes"))
+            .child(h1(th, tr!("Ajustes", "Settings")))
             .child(search)
             .into_any_element();
         // Solo se construye lo que se ve: la sección elegida o los resultados.
@@ -1272,7 +1363,10 @@ impl Studio {
         let tabs = self.segmented(
             th,
             "seg-settings",
-            SECTIONS.iter().map(|(_, name)| name.to_string()).collect(),
+            SECTIONS
+                .iter()
+                .map(|(_, name)| name.get().to_string())
+                .collect(),
             section as usize,
             false,
             34.,

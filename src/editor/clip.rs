@@ -13,6 +13,7 @@ use windows::{
 };
 
 use super::model::Recorded;
+use crate::lang::{Label, text};
 use crate::{
     codec::{Codec, Parameters},
     keys::Presses,
@@ -20,8 +21,8 @@ use crate::{
 };
 
 pub const ALL: u32 = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
-pub const MIX: &str = "Mezcla";
-pub const MIC: &str = "Micrófono";
+pub const MIX: Label = text("Mezcla", "Mix");
+pub const MIC: Label = text("Micrófono", "Microphone");
 
 /// Media Foundation, started once per process and left running until it ends.
 pub fn start() -> windows::core::Result<()> {
@@ -130,7 +131,10 @@ fn streams(reader: &IMFSourceReader) -> Result<Vec<Stream>> {
             let mut selected = Default::default();
             let mut stream = None;
             presentation.GetStreamDescriptorByIndex(index, &mut selected, &mut stream)?;
-            let stream = stream.ok_or("El MP4 tiene una pista que no se puede leer.")?;
+            let stream = stream.ok_or(tr!(
+                "El MP4 tiene una pista que no se puede leer.",
+                "The MP4 has a track that can't be read."
+            ))?;
             list.push(Stream {
                 index,
                 major: stream.GetMediaTypeHandler()?.GetMajorType()?,
@@ -181,7 +185,7 @@ impl Clip {
             _ => media_tracks(&reader, &streams(&reader)?)?,
         };
         if found.is_empty() {
-            return Err("Este archivo no tiene audio.".into());
+            return Err(tr!("Este archivo no tiene audio.", "This file has no audio.").into());
         }
         let duration = unsafe {
             reader
@@ -189,7 +193,11 @@ impl Clip {
         };
         let dur = u64::try_from(&duration)? as f64 / 1e7;
         if dur <= 0. {
-            return Err("No se pudo leer la duración del audio.".into());
+            return Err(tr!(
+                "No se pudo leer la duración del audio.",
+                "Couldn't read the audio length."
+            )
+            .into());
         }
         let title = path.file_stem().unwrap_or_default().to_string_lossy();
         let mut tracks = lanes(found);
@@ -243,9 +251,15 @@ impl Clip {
         let video = streams
             .iter()
             .find(|s| s.major == MFMediaType_Video)
-            .ok_or("Este archivo no tiene video.")?;
+            .ok_or(tr!(
+                "Este archivo no tiene video.",
+                "This file has no video."
+            ))?;
         let media = unsafe { reader.GetNativeMediaType(video.index, 0)? };
-        let (w, h) = visible_size(&media).ok_or("No se pudo leer el tamaño del video.")?;
+        let (w, h) = visible_size(&media).ok_or(tr!(
+            "No se pudo leer el tamaño del video.",
+            "Couldn't read the video size."
+        ))?;
         let rate = pair(&media, &MF_MT_FRAME_RATE)
             .filter(|(n, d)| *n > 0 && *d > 0)
             .map(|(n, d)| f64::from(n) / f64::from(d));
@@ -275,7 +289,11 @@ impl Clip {
             }
         };
         if !(dur.is_finite() && dur > 0.) {
-            return Err("No se pudo leer la duración del video.".into());
+            return Err(tr!(
+                "No se pudo leer la duración del video.",
+                "Couldn't read the video length."
+            )
+            .into());
         }
         let tracks = match &parsed {
             // Media Foundation lists the streams in another order, so the names only
@@ -339,8 +357,7 @@ impl Clip {
 
     /// Nombre de un recorte; el de otro recorte no repite el sufijo.
     pub fn trimmed_stem(&self) -> String {
-        let stem = self.stem();
-        format!("{}_recorte", stem.split("_recorte").next().unwrap_or(&stem))
+        crate::library::trimmed_stem(&self.stem())
     }
 
     /// Bytes of one video sample, length-prefixed as they are in the file.
@@ -397,22 +414,22 @@ fn media_tracks(reader: &IMFSourceReader, streams: &[Stream]) -> Result<Vec<Foun
 }
 
 fn lanes(found: Vec<Found>) -> Vec<AudioTrack> {
-    let separate = found.iter().any(|track| track.name != MIX);
+    let separate = found.iter().any(|track| !MIX.is(&track.name));
     let single = found.len() == 1;
     let mut list: Vec<_> = found
         .into_iter()
-        .filter(|track| single || !separate || track.name != MIX)
+        .filter(|track| single || !separate || !MIX.is(&track.name))
         .enumerate()
         .map(|(i, track)| {
             let name = track.name;
-            let generic = name.is_empty() || name == MIX || name.ends_with("Handler");
+            let generic = name.is_empty() || MIX.is(&name) || name.ends_with("Handler");
             let name = match (single, generic) {
-                (true, _) if generic => "Audio (mezcla)".to_string(),
-                (false, true) => format!("Pista {}", i + 1),
+                (true, _) if generic => tr!("Audio (mezcla)", "Audio (mix)").to_string(),
+                (false, true) => trf!("Pista {}", "Track {}", i + 1),
                 _ => name,
             };
             let lower = name.to_lowercase();
-            let kind = if name == MIC {
+            let kind = if MIC.is(&name) {
                 Kind::Mic
             } else if lower.contains("discord") {
                 Kind::Discord
@@ -636,7 +653,12 @@ fn aac(track: &::mp4::Mp4Track) -> Option<(u16, Source)> {
 fn samples(track: &::mp4::Mp4Track) -> Result<Vec<Sample>> {
     let table = &track.trak.mdia.minf.stbl;
     let timescale = track.timescale();
-    let broken = || "El índice del MP4 está dañado.";
+    let broken = || {
+        tr!(
+            "El índice del MP4 está dañado.",
+            "The MP4 index is damaged."
+        )
+    };
     let count = table.stsz.sample_count as usize;
     let size = |i: usize| -> Result<u32> {
         if table.stsz.sample_size > 0 {
@@ -730,15 +752,15 @@ mod tests {
     #[test]
     fn las_pistas_separadas_sustituyen_a_la_mezcla_y_el_microfono_va_al_final() {
         assert_eq!(
-            named(&[MIX, "Discord", MIC, "Spotify", "deadlock"]),
-            ["Discord", "Spotify", "deadlock", MIC]
+            named(&[MIX.get(), "Discord", MIC.get(), "Spotify", "deadlock"]),
+            ["Discord", "Spotify", "deadlock", MIC.get()]
         );
-        assert_eq!(named(&[MIX]), ["Audio (mezcla)"]);
+        assert_eq!(named(&[MIX.get()]), ["Audio (mezcla)"]);
         assert_eq!(named(&["SoundHandler"]), ["Audio (mezcla)"]);
         assert_eq!(named(&["", ""]), ["Pista 1", "Pista 2"]);
         assert!(named(&[]).is_empty());
         assert!(tracks(&["Discord"])[0].is_mix);
-        assert!(!tracks(&[MIX, "Discord"])[0].is_mix);
-        assert_eq!(named(&[MIX, MIX]), ["Pista 1", "Pista 2"]);
+        assert!(!tracks(&[MIX.get(), "Discord"])[0].is_mix);
+        assert_eq!(named(&[MIX.get(), MIX.get()]), ["Pista 1", "Pista 2"]);
     }
 }

@@ -1,20 +1,25 @@
 //! Textos y zooms del montaje, y los cambios que mueven todo a la vez: quitar un tramo
 //! o alargarlo arrastra su audio, sus textos, sus zooms y los marcadores.
 use super::model::{Doc, EPS, Edit, MAX_HOLD, MIN_FRAGMENT, Seg, Sel, Side, cut_at};
+use crate::lang::{Label, same, text};
 
-pub const COLORS: [(u32, &str); 6] = [
-    (0xFFFFFF, "Blanco"),
-    (0xFF5B14, "Naranja Cut"),
-    (0xFFD23F, "Amarillo"),
-    (0x3DD9C1, "Turquesa"),
-    (0xFF6FB5, "Rosa"),
-    (0x111110, "Negro"),
+pub const COLORS: [(u32, Label); 6] = [
+    (0xFFFFFF, text("Blanco", "White")),
+    (0xFF5B14, text("Naranja Cut", "Cut orange")),
+    (0xFFD23F, text("Amarillo", "Yellow")),
+    (0x3DD9C1, text("Turquesa", "Turquoise")),
+    (0xFF6FB5, text("Rosa", "Pink")),
+    (0x111110, text("Negro", "Black")),
 ];
 /// Alto de la letra como fracción del ancho de la imagen.
 pub const SIZES: [(f64, &str); 4] = [(0.034, "S"), (0.05, "M"), (0.072, "L"), (0.11, "XL")];
 /// Lo que tarda un texto en entrar y en salir.
 const MOVE: f64 = 0.3;
-pub const CLOSER: [(f64, &str); 3] = [(1.5, "1,5×"), (2., "2×"), (3., "3×")];
+pub const CLOSER: [(f64, Label); 3] = [
+    (1.5, text("1,5×", "1.5×")),
+    (2., same("2×")),
+    (3., same("3×")),
+];
 pub const MAX_TEXT: usize = 60;
 /// Lo que dura acercarse o alejarse con la entrada suave.
 const EASE: f64 = 0.4;
@@ -36,11 +41,11 @@ pub enum Motion {
     Pop,
 }
 
-pub const MOTIONS: [(Motion, &str); 4] = [
-    (Motion::None, "Ninguna"),
-    (Motion::Fade, "Aparecer"),
-    (Motion::Rise, "Subir"),
-    (Motion::Pop, "Saltar"),
+pub const MOTIONS: [(Motion, Label); 4] = [
+    (Motion::None, text("Ninguna", "None")),
+    (Motion::Fade, text("Aparecer", "Fade in")),
+    (Motion::Rise, text("Subir", "Rise")),
+    (Motion::Pop, text("Saltar", "Pop")),
 ];
 
 /// Un texto a mitad de su animación.
@@ -508,7 +513,7 @@ impl Doc {
                 Text {
                     at,
                     len,
-                    text: "TU TEXTO".into(),
+                    text: tr!("TU TEXTO", "YOUR TEXT").into(),
                     color: COLORS[0].0,
                     size: 1,
                     font: Font::Title,

@@ -33,7 +33,7 @@ impl Studio {
                     .collect()
             }
             Select::Mic => {
-                let mut list = vec![(String::new(), "Predeterminado".to_string())];
+                let mut list = vec![(String::new(), tr!("Predeterminado", "Default").to_string())];
                 list.extend(
                     self.state
                         .devices
@@ -149,7 +149,7 @@ impl Studio {
                     .py(px(9.))
                     .text_size(px(13.))
                     .text_color(th.muted)
-                    .child("No hay opciones disponibles."),
+                    .child(tr!("No hay opciones disponibles.", "No options available.")),
             );
         }
         for (i, (value, label)) in options.into_iter().enumerate() {

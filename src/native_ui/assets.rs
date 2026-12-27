@@ -22,6 +22,7 @@ icons!(
     "chart",
     "check",
     "chev",
+    "chevl",
     "chevr",
     "clock",
     "close_gap",

@@ -67,7 +67,7 @@ impl Studio {
                 .flatten()
                 .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
                 .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .filter(|name| name != crate::clip_folder::DESKTOP)
+                .filter(|name| !crate::clip_folder::DESKTOP.is(name))
                 .collect();
             games.sort_by_key(|name| name.to_lowercase());
             (clip_space::usage(&directory), games)
@@ -143,7 +143,12 @@ impl Studio {
                 .cursor_pointer()
                 .child(
                     mono_text(
-                        format!("{} libres de {} GB", size(free), self.prefs.limit_gb),
+                        trf!(
+                            "{} libres de {} GB",
+                            "{} free of {} GB",
+                            size(free),
+                            self.prefs.limit_gb
+                        ),
                         11.,
                         color,
                     )
@@ -198,14 +203,18 @@ impl Studio {
             .next()
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .unwrap_or_default();
-        let note = usage
-            .free
-            .map(|free| format!("Carpeta de clips en {drive} · {} libres", size(free)));
+        let note = usage.free.map(|free| {
+            trf!(
+                "Carpeta de clips en {drive} · {} libres",
+                "Clips folder on {drive} · {} free",
+                size(free)
+            )
+        });
         let warning = on.then(|| space_warning(&usage, limit)).flatten();
         let free_label = if on {
-            "Libre hasta el límite"
+            tr!("Libre hasta el límite", "Free before the limit")
         } else {
-            "Libre en el disco"
+            tr!("Libre en el disco", "Free on disk")
         };
         let entry = |label: &'static str, bytes: u64, color: Hsla| {
             div()
@@ -233,7 +242,7 @@ impl Studio {
                     .items_baseline()
                     .justify_between()
                     .gap(px(12.))
-                    .child(h2("Espacio en disco"))
+                    .child(h2(tr!("Espacio en disco", "Disk space")))
                     .when_some(note, |d, note| {
                         d.child(div().text_size(px(12.)).text_color(th.muted).child(note))
                     }),
@@ -242,8 +251,8 @@ impl Studio {
                 self.setting_row(
                     th,
                     "set-limit",
-                    "Limitar el espacio de los clips",
-                    "Al guardar un clip y pasar el límite, los más antiguos van a la papelera. Los favoritos no se tocan.",
+                    tr!("Limitar el espacio de los clips", "Limit clip storage"),
+                    tr!("Al guardar un clip y pasar el límite, los más antiguos van a la papelera. Los favoritos no se tocan.", "When you save a clip and go over the limit, the oldest ones go to the Recycle Bin. Favorites aren't touched."),
                     on,
                     false,
                 )
@@ -267,7 +276,7 @@ impl Studio {
                                 .flex_none()
                                 .text_size(px(13.))
                                 .text_color(th.secondary)
-                                .child("Límite"),
+                                .child(tr!("Límite", "Limit")),
                         )
                         .child(div().flex_1().min_w(px(0.)).child(limits)),
                 )
@@ -281,7 +290,7 @@ impl Studio {
                         div()
                             .text_size(px(13.))
                             .text_color(th.secondary)
-                            .child("Espacio usado"),
+                            .child(tr!("Espacio usado", "Space used")),
                     )
                     .child(
                         div()
@@ -296,9 +305,9 @@ impl Studio {
                                     .child(size(total)),
                             )
                             .child(div().text_size(px(13.)).text_color(th.muted).child(if on {
-                                format!("de {} GB", self.prefs.limit_gb)
+                                trf!("de {} GB", "of {} GB", self.prefs.limit_gb)
                             } else {
-                                "sin límite".to_string()
+                                tr!("sin límite", "no limit").to_string()
                             })),
                     ),
             ))
@@ -321,12 +330,12 @@ impl Studio {
                     .mt(px(20.))
                     .child(
                         pair()
-                            .child(entry("Favoritos · protegidos", usage.favorites, th.accent))
+                            .child(entry(tr!("Favoritos · protegidos", "Favorites · protected"), usage.favorites, th.accent))
                             .child(entry("Replays", usage.replays, th.chip_on)),
                     )
                     .child(
                         pair()
-                            .child(entry("Recortes", usage.cuts, th.muted))
+                            .child(entry(tr!("Recortes", "Trims"), usage.cuts, th.muted))
                             .child(entry(free_label, free, th.ink(0.12))),
                     ),
             )
@@ -360,7 +369,7 @@ impl Studio {
                     .text_size(px(12.))
                     .line_height(relative(1.5))
                     .text_color(th.muted)
-                    .child("El replay vive en la memoria RAM y no cuenta para el límite. Tampoco cuentan los videos de la carpeta que no son de Cut."),
+                    .child(tr!("El replay vive en la memoria RAM y no cuenta para el límite. Tampoco cuentan los videos de la carpeta que no son de Cut.", "The replay lives in RAM and doesn't count toward the limit. Neither do videos in the folder that aren't from Cut.")),
             )
     }
 
@@ -446,7 +455,7 @@ impl Studio {
                 .text_color(th.secondary)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
-                .child("Añadir juego…")
+                .child(tr!("Añadir juego…", "Add game…"))
                 .on_click(cx.listener(|this, _, _, cx| this.add_game(cx))),
         );
         div()
@@ -458,7 +467,7 @@ impl Studio {
                 div()
                     .text_size(px(13.))
                     .text_color(th.secondary)
-                    .child("Juegos reconocidos"),
+                    .child(tr!("Juegos reconocidos", "Recognized games")),
             )
             .child(chips)
             .child(
@@ -466,7 +475,7 @@ impl Studio {
                     .text_size(px(12.))
                     .line_height(relative(1.5))
                     .text_color(th.muted)
-                    .child("También cuentan los juegos de Steam, Epic, Riot, Xbox y otras tiendas, y los programas que ocupan toda la pantalla. Si capturas una ventana, se graba siempre."),
+                    .child(tr!("También cuentan los juegos de Steam, Epic, Riot, Xbox y otras tiendas, y los programas que ocupan toda la pantalla. Si capturas una ventana, se graba siempre.", "Games from Steam, Epic, Riot, Xbox, and other stores count too, as do full-screen programs. If you capture a window, it's always recorded.")),
             )
     }
 
@@ -478,7 +487,9 @@ impl Studio {
                 crate::editor::shell::choose_program(owner).map_err(|error| error.to_string())
             })
             .join()
-            .unwrap_or_else(|_| Err("El selector se interrumpió.".into()))
+            .unwrap_or_else(|_| {
+                Err(tr!("El selector se interrumpió.", "The picker was interrupted.").into())
+            })
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -499,9 +510,10 @@ impl Studio {
                         }
                     }
                     Ok(None) => {}
-                    Err(error) => this
-                        .controller
-                        .send(C::Error(format!("No se pudo añadir el juego. {error}"))),
+                    Err(error) => this.controller.send(C::Error(trf!(
+                        "No se pudo añadir el juego. {error}",
+                        "Couldn't add the game. {error}"
+                    ))),
                 }
                 cx.notify();
             });
@@ -514,8 +526,8 @@ impl Studio {
         self.setting_row(
             th,
             "set-pause-away",
-            "Pausar si no usas el PC",
-            "El replay se apaga tras 10 minutos sin teclado, mouse, sonido ni un juego abierto, y vuelve solo cuando regresas.",
+            tr!("Pausar si no usas el PC", "Pause when you're away"),
+            tr!("El replay se apaga tras 10 minutos sin teclado, mouse, sonido ni un juego abierto, y vuelve solo cuando regresas.", "The replay turns off after 10 minutes with no keyboard, mouse, sound, or open game, and comes back on its own when you return."),
             self.prefs.pause_away,
             false,
         )
@@ -537,8 +549,8 @@ impl Studio {
                 self.setting_row(
                     th,
                     "set-game-only",
-                    "Grabar solo con un juego abierto",
-                    "El replay se enciende al abrir un juego reconocido y se apaga dos minutos después de cerrarlo.",
+                    tr!("Grabar solo con un juego abierto", "Record only with a game open"),
+                    tr!("El replay se enciende al abrir un juego reconocido y se apaga dos minutos después de cerrarlo.", "The replay turns on when you open a recognized game and turns off two minutes after you close it."),
                     on,
                     true,
                 )
@@ -557,17 +569,19 @@ fn space_warning(usage: &Usage, limit: u64) -> Option<String> {
     let total = usage.total();
     let Some(oldest) = &usage.oldest else {
         return (total > limit).then(|| {
-            "Tus favoritos ya ocupan más que el límite. Como están protegidos, Cut no puede liberar espacio.".to_string()
+            tr!("Tus favoritos ya ocupan más que el límite. Como están protegidos, Cut no puede liberar espacio.", "Your favorites already take up more than the limit. Since they're protected, Cut can't free up space.").to_string()
         });
     };
     if total > limit {
-        Some(format!(
+        Some(trf!(
             "Te pasas por {}. Al guardar el próximo clip, los más antiguos irán a la papelera, empezando por {oldest}.",
+            "You're over by {}. When you save the next clip, the oldest ones will go to the Recycle Bin, starting with {oldest}.",
             size(total - limit)
         ))
     } else if limit - total < clip_space::WARN {
-        Some(format!(
+        Some(trf!(
             "Quedan {} antes del límite. El primero en ir a la papelera será {oldest}, el más antiguo que no es favorito.",
+            "{} left before the limit. The first to go to the Recycle Bin will be {oldest}, the oldest one that isn't a favorite.",
             size(limit - total)
         ))
     } else {

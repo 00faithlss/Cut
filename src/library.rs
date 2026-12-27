@@ -34,6 +34,7 @@ use windows::{
     core::{HSTRING, PCWSTR},
 };
 
+use crate::lang::{Label, text};
 use crate::{
     editor::{clip::Clip, job::is_mp4},
     photo::{self, is_photo},
@@ -172,6 +173,27 @@ impl Entry {
     }
 }
 
+/// Final del nombre de un recorte. Se reconoce en los dos idiomas, porque hay archivos de
+/// antes de cambiarlo.
+pub const CUT: Label = text("recorte", "trim");
+
+fn is_cut(part: &str) -> bool {
+    CUT.both()
+        .iter()
+        .any(|name| part.eq_ignore_ascii_case(name))
+}
+
+/// Nombre de un recorte; el de otro recorte no repite el final.
+pub fn trimmed_stem(stem: &str) -> String {
+    let parts: Vec<&str> = stem.split('_').collect();
+    let end = parts
+        .iter()
+        .skip(1)
+        .position(|part| CUT.is(part))
+        .map_or(parts.len(), |at| at + 1);
+    format!("{}_{}", parts[..end].join("_"), CUT.get())
+}
+
 /// Juego y tipo a partir del nombre que pone Cut: `Cut_Juego_30-11-2026_02.mp4`
 /// o `Cut_Juego_30-11-2026_recorte.mp4`.
 pub fn describe(stem: &str) -> (String, bool) {
@@ -191,7 +213,7 @@ pub fn describe(stem: &str) -> (String, bool) {
                     c.is_ascii_digit()
                 }
             });
-        if last.eq_ignore_ascii_case("recorte") {
+        if is_cut(last) {
             cut = true;
         } else if last.eq_ignore_ascii_case("manual") && parts.len() > 1 {
             // Grabación manual: el resto del nombre es el de siempre.
@@ -287,13 +309,16 @@ pub fn scanner(recent: bool, tx: Sender<Scan>) -> Sender<(Folders, bool)> {
         );
         let _com = crate::com::Mta::enter();
         let mut current = Folders::default();
+        let mut english = crate::lang::english();
         let mut watched: Vec<Watched> = Vec::new();
         let mut signature = None;
         let mut checked = Instant::now();
         let mut settling = false;
         let mut known = HashMap::<PathBuf, Arc<Entry>>::new();
         for (folders, force) in requests {
-            let moved = current != folders;
+            // Al cambiar el idioma se vuelven a leer: "Escritorio" pasa a ser "Desktop".
+            let translated = std::mem::replace(&mut english, crate::lang::english()) != english;
+            let moved = current != folders || translated;
             if moved || checked.elapsed() >= Duration::from_secs(30) {
                 if moved {
                     current = folders;
@@ -388,7 +413,7 @@ pub fn scanner(recent: bool, tx: Sender<Scan>) -> Sender<(Folders, bool)> {
                 };
                 let (named, cut) = describe(&name(path.file_stem()));
                 let cut = !photo && (cut || renamed_cut(&path));
-                let game = folder_game(root, &path).unwrap_or(named);
+                let game = crate::clip_folder::shown(folder_game(root, &path).unwrap_or(named));
                 let file = name(path.file_name());
                 list.push(Arc::new(Entry {
                     search: format!("{game} {file}").to_lowercase(),
@@ -534,10 +559,18 @@ fn recycle_with(paths: &[PathBuf], extra: u32) -> Result<()> {
     };
     let code = unsafe { SHFileOperationW(&mut operation) };
     if code != 0 {
-        return Err(format!("No se pudo enviar a la papelera (código {code}).").into());
+        return Err(trf!(
+            "No se pudo enviar a la papelera (código {code}).",
+            "Couldn't move to the Recycle Bin (code {code})."
+        )
+        .into());
     }
     if operation.fAnyOperationsAborted.as_bool() {
-        return Err("Se canceló el envío a la papelera.".into());
+        return Err(tr!(
+            "Se canceló el envío a la papelera.",
+            "Moving to the Recycle Bin was canceled."
+        )
+        .into());
     }
     Ok(())
 }
@@ -593,7 +626,7 @@ pub fn reveal(paths: &[PathBuf]) -> Result<()> {
 pub fn size(bytes: u64) -> String {
     let mb = bytes as f64 / 1e6;
     if mb >= 1000. {
-        format!("{:.1} GB", mb / 1000.).replace('.', ",")
+        crate::lang::decimal(format!("{:.1} GB", mb / 1000.))
     } else if mb >= 1. {
         format!("{} MB", mb.round() as u64)
     } else {
@@ -624,31 +657,31 @@ pub fn clock_long(seconds: u64) -> String {
 /// "00:47,2".
 pub fn clock_tenths(seconds: f64) -> String {
     let d = (seconds.max(0.) * 10. + 1e-6).floor() as u64;
-    format!("{:02}:{:02},{}", d / 600, (d / 10) % 60, d % 10)
+    crate::lang::decimal(format!("{:02}:{:02}.{}", d / 600, (d / 10) % 60, d % 10))
 }
 
-const WEEKDAYS: [&str; 7] = [
-    "domingo",
-    "lunes",
-    "martes",
-    "miércoles",
-    "jueves",
-    "viernes",
-    "sábado",
+const WEEKDAYS: [Label; 7] = [
+    text("domingo", "Sunday"),
+    text("lunes", "Monday"),
+    text("martes", "Tuesday"),
+    text("miércoles", "Wednesday"),
+    text("jueves", "Thursday"),
+    text("viernes", "Friday"),
+    text("sábado", "Saturday"),
 ];
-const MONTHS: [&str; 12] = [
-    "enero",
-    "febrero",
-    "marzo",
-    "abril",
-    "mayo",
-    "junio",
-    "julio",
-    "agosto",
-    "septiembre",
-    "octubre",
-    "noviembre",
-    "diciembre",
+const MONTHS: [Label; 12] = [
+    text("enero", "January"),
+    text("febrero", "February"),
+    text("marzo", "March"),
+    text("abril", "April"),
+    text("mayo", "May"),
+    text("junio", "June"),
+    text("julio", "July"),
+    text("agosto", "August"),
+    text("septiembre", "September"),
+    text("octubre", "October"),
+    text("noviembre", "November"),
+    text("diciembre", "December"),
 ];
 
 pub fn capital(text: &str) -> String {
@@ -661,12 +694,13 @@ pub fn capital(text: &str) -> String {
 
 /// Título y subtítulo del grupo de un día: ("Hoy", "lunes 30 de noviembre").
 pub fn day_title(day: Local, today: Local) -> (String, String) {
-    let weekday = WEEKDAYS[usize::from(day.weekday) % 7];
-    let month = MONTHS[usize::from(day.month.clamp(1, 12)) - 1];
-    let date = format!("{} de {month}", day.day);
+    let weekday = WEEKDAYS[usize::from(day.weekday) % 7].get();
+    let month = MONTHS[usize::from(day.month.clamp(1, 12)) - 1].get();
+    let date = trf!("{} de {month}", "{month} {}", day.day);
+    let full = || trf!("{weekday} {date}", "{weekday}, {date}");
     match today.ordinal() - day.ordinal() {
-        0 => ("Hoy".into(), format!("{weekday} {date}")),
-        1 => ("Ayer".into(), format!("{weekday} {date}")),
+        0 => (tr!("Hoy", "Today").into(), full()),
+        1 => (tr!("Ayer", "Yesterday").into(), full()),
         2..=6 => (capital(weekday), date),
         _ if day.year == today.year => (capital(&date), capital(weekday)),
         _ => (capital(&date), day.year.to_string()),
@@ -688,7 +722,7 @@ mod tests {
         let day = Local::parse("2026-12-24 15:38").unwrap();
         assert_eq!((day.year, day.month, day.day), (2026, 12, 24));
         assert_eq!((day.hour, day.minute), (15, 38));
-        assert_eq!(WEEKDAYS[usize::from(day.weekday)], "jueves");
+        assert_eq!(WEEKDAYS[usize::from(day.weekday)].get(), "jueves");
         let today = Local::parse("2026-12-25").unwrap();
         assert_eq!(when_label(day, today), "Ayer · 15:38");
         assert!(Local::parse("ayer").is_none());
@@ -714,6 +748,19 @@ mod tests {
             describe("Cut_FiveM_06-12-2026_manual_02"),
             ("FiveM".into(), false)
         );
+    }
+
+    #[test]
+    fn un_recorte_se_reconoce_en_los_dos_idiomas_y_no_repite_el_final() {
+        assert_eq!(
+            describe("Cut_VALORANT_29-11-2026_trim_02"),
+            ("VALORANT".into(), true)
+        );
+        for stem in ["a_1", "a_1_recorte", "a_1_recorte_02", "a_1_trim"] {
+            assert_eq!(trimmed_stem(stem), "a_1_recorte");
+        }
+        assert_eq!(trimmed_stem("trim"), "trim_recorte");
+        assert_eq!(trimmed_stem("Cut_trimania"), "Cut_trimania_recorte");
     }
 
     #[test]

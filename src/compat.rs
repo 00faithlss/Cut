@@ -45,25 +45,28 @@ impl Capabilities {
             }
         });
         version.as_ref().copied().map_err(|status| {
-            std::io::Error::other(format!(
-                "No se pudo consultar la versión de Windows ({status:#x})."
+            std::io::Error::other(trf!(
+                "No se pudo consultar la versión de Windows ({status:#x}).",
+                "Couldn't check the Windows version ({status:#x})."
             ))
         })
     }
 
     pub fn check_window_capture(self, _include_cursor: bool) -> Result<(), &'static str> {
         if self.build < 18362 {
-            return Err(
+            return Err(tr!(
                 "Capturar una ventana requiere Windows 10 1903 o posterior. En esta versión elige la pantalla completa.",
-            );
+                "Capturing a window requires Windows 10 1903 or later. On this version, choose full screen."
+            ));
         }
         // IsBorderRequired se añadió en 20348, no en Windows 10 2004.
         // Nunca iniciar WGC con el borde amarillo como alternativa silenciosa.
         // https://learn.microsoft.com/uwp/api/windows.graphics.capture.graphicscapturesession.isborderrequired
         if self.build < 20348 {
-            return Err(
+            return Err(tr!(
                 "Capturar una ventana sin borde requiere Windows con compilación 20348 o posterior (Windows 11). En Windows 10/LTSC elige la pantalla completa, que usa DXGI sin borde amarillo.",
-            );
+                "Capturing a window without a border requires Windows build 20348 or later (Windows 11). On Windows 10/LTSC, choose full screen, which uses DXGI without a yellow border."
+            ));
         }
         Ok(())
     }

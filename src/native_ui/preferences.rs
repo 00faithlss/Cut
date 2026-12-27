@@ -9,6 +9,8 @@ pub struct Preferences {
     pub light: bool,
     /// Follow the Windows app theme instead of `light`.
     pub system: bool,
+    /// Idioma de la interfaz; de fábrica, el de Windows.
+    pub language: crate::lang::Language,
     /// Sharks paused (the "Tiburones animados" switch is the inverse).
     pub paused: bool,
     pub seen_version: String,
@@ -65,6 +67,7 @@ impl Default for Preferences {
         Self {
             light: false,
             system: false,
+            language: Default::default(),
             paused: false,
             seen_version: String::new(),
             tutorial: false,
@@ -233,5 +236,16 @@ mod tests {
         prefs.seen_version = "0.3.0".into();
         assert!(!prefs.needs_news(true, "0.3.0"));
         assert!(!Preferences::default().needs_news(false, "0.3.0"));
+    }
+
+    /// El instalador deja solo el idioma cuando no es el de Windows.
+    #[test]
+    fn el_idioma_del_instalador_conserva_los_demas_ajustes_de_fabrica() {
+        let prefs: Preferences = serde_json::from_str(r#"{"language":"english"}"#).unwrap();
+        assert_eq!(prefs.language, crate::lang::Language::English);
+        assert!(prefs.sound && prefs.seen_version.is_empty());
+        assert!(!prefs.needs_news(false, "2.0.0"));
+        let prefs: Preferences = serde_json::from_str(r#"{"language":"spanish"}"#).unwrap();
+        assert_eq!(prefs.language, crate::lang::Language::Spanish);
     }
 }

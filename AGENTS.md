@@ -8,6 +8,10 @@ Si ya hay una versión en desarrollo superior a la publicada, agrupar en ella lo
 
 Usar `scripts/set-version.ps1 -Version X.Y.Z` para actualizar Cargo.toml y Cargo.lock. Abrir una sección nueva en el changelog y mostrar en la app solo los cambios desde la última publicación. Comprobar que el nombre y los metadatos del instalador coincidan con la nueva versión.
 
+## Escribir textos de la app
+
+Todo texto que ve el usuario va en español e inglés, en el mismo lugar donde se usa: `tr!("es", "en")` para un texto fijo, `trf!` si lleva valores y `lang::text` en constantes. Los números con decimales pasan por `lang::decimal`. Los registros se escriben solo en español.
+
 ## Redactar las novedades
 
 Cada actualización mantiene el estilo de Novedades: título breve y una frase clara por cambio, en español y orientada al usuario. Destacar funciones y correcciones relevantes; omitir arquitectura, dependencias, resultados de tests y detalles internos. Evitar promesas absolutas.
@@ -17,8 +21,8 @@ Ordenar las novedades de cada versión de mayor a menor impacto para el usuario.
 El mismo changelog que se publica en GitHub se aplica en la app. Cada cambio en las notas actualiza a la vez estos tres lugares, sin dejar ninguno para después:
 
 - La primera sección de CHANGELOG.md, que es la que usan las notas de GitHub, sin listas automáticas de commits.
-- La lista de Novedades, `ITEMS` en src/native_ui/overlays.rs, con los mismos títulos y textos.
-- La presentación que se abre al actualizar, `STEPS` en src/native_ui/tour.rs. Puede agrupar varios cambios en un paso, pero debe cubrir todos los de la versión.
+- La lista de Novedades, `ITEMS` en src/native_ui/overlays.rs, con los mismos títulos y textos, más su versión en inglés.
+- La presentación que se abre al actualizar, `STEPS` en src/native_ui/tour.rs. Puede agrupar varios cambios en un paso, pero debe cubrir todos los de la versión. También va en los dos idiomas.
 
 Mantener el historial de versiones anteriores.
 

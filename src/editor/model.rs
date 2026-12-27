@@ -5,6 +5,7 @@
 
 use super::overlay::{Overlay, Show};
 use crate::codec::Codec;
+use crate::lang::{Label, same, text};
 
 pub const MIN_FRAGMENT: f64 = 0.5;
 const SPLIT_MARGIN: f64 = 0.2;
@@ -14,16 +15,21 @@ pub(super) const EPS: f64 = 0.01;
 const HISTORY: usize = 50;
 pub const ZOOMS: [f64; 6] = [1., 2., 4., 8., 16., 32.];
 /// Velocidades de un fragmento: cuánto del clip pasa por cada segundo del video.
-pub const SPEEDS: [(f64, &str); 7] = [
-    (0.25, "0,25×"),
-    (0.5, "0,5×"),
-    (0.75, "0,75×"),
-    (1., "1×"),
-    (1.5, "1,5×"),
-    (2., "2×"),
-    (4., "4×"),
+pub const SPEEDS: [(f64, Label); 7] = [
+    (0.25, text("0,25×", "0.25×")),
+    (0.5, text("0,5×", "0.5×")),
+    (0.75, text("0,75×", "0.75×")),
+    (1., same("1×")),
+    (1.5, text("1,5×", "1.5×")),
+    (2., same("2×")),
+    (4., same("4×")),
 ];
-pub const FADES: [(f64, &str); 4] = [(0., "Sin efecto"), (0.5, "0,5 s"), (1., "1 s"), (2., "2 s")];
+pub const FADES: [(f64, Label); 4] = [
+    (0., text("Sin efecto", "No effect")),
+    (0.5, text("0,5 s", "0.5 s")),
+    (1., same("1 s")),
+    (2., same("2 s")),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Seg {
@@ -57,11 +63,11 @@ impl Tone {
     }
 }
 
-pub const TONES: [(Tone, &str); 4] = [
-    (tone(0, 0, 0), "Original"),
-    (tone(5, 15, 35), "Vivo"),
-    (tone(-5, 25, -25), "Cine"),
-    (tone(0, 15, -100), "B/N"),
+pub const TONES: [(Tone, Label); 4] = [
+    (tone(0, 0, 0), same("Original")),
+    (tone(5, 15, 35), text("Vivo", "Vivid")),
+    (tone(-5, 25, -25), text("Cine", "Cinema")),
+    (tone(0, 15, -100), text("B/N", "B&W")),
 ];
 
 const fn tone(light: i32, contrast: i32, color: i32) -> Tone {
@@ -573,7 +579,11 @@ impl Doc {
         let a = self.edit.video[0].at;
         let b = self.edit.span().1;
         for (n, one, many) in [
-            (self.edit.texts.len(), "texto", "textos"),
+            (
+                self.edit.texts.len(),
+                tr!("texto", "text"),
+                tr!("textos", "texts"),
+            ),
             (self.edit.zooms.len(), "zoom", "zooms"),
         ] {
             if n > 0 {
@@ -583,48 +593,62 @@ impl Doc {
         let changed = self.edit.video.iter().filter(|seg| seg.speed != 1.).count();
         match changed {
             0 => {}
-            1 => out.push("Velocidad cambiada en 1 fragmento".into()),
-            n => out.push(format!("Velocidad cambiada en {n} fragmentos")),
+            1 => out.push(
+                tr!(
+                    "Velocidad cambiada en 1 fragmento",
+                    "Speed changed in 1 segment"
+                )
+                .into(),
+            ),
+            n => out.push(trf!(
+                "Velocidad cambiada en {n} fragmentos",
+                "Speed changed in {n} segments"
+            )),
         }
         if !self.edit.tone.neutral() {
-            out.push("Color ajustado".into());
+            out.push(tr!("Color ajustado", "Color adjusted").into());
         }
         if self.edit.keys != Overlay::default() {
             out.push(if self.edit.keys.show == Show::On {
-                "Teclado y mouse ajustados".into()
+                tr!("Teclado y mouse ajustados", "Keyboard and mouse adjusted").into()
             } else {
-                "Teclado y mouse ocultos".into()
+                tr!("Teclado y mouse ocultos", "Keyboard and mouse hidden").into()
             });
         }
         if fragments > 1 {
-            out.push(format!(
+            out.push(trf!(
                 "Video cortado en {fragments} fragmentos{}",
+                "Video cut into {fragments} segments{}",
                 match holes {
                     0 => String::new(),
-                    1 => " (1 hueco)".into(),
-                    n => format!(" ({n} huecos)"),
+                    1 => tr!(" (1 hueco)", " (1 gap)").into(),
+                    n => trf!(" ({n} huecos)", " ({n} gaps)"),
                 }
             ));
         } else if a > EPS || self.edit.video[0].end < self.dur - EPS {
-            out.push(format!("Video recortado a {}", short(b - a)));
+            out.push(trf!(
+                "Video recortado a {}",
+                "Video trimmed to {}",
+                short(b - a)
+            ));
         }
         for (i, track) in self.edit.tracks.iter().enumerate() {
             let name = self.lane_name(Lane::Audio(i));
             let mut bits = Vec::new();
             if track.origin.is_some() && self.clean.tracks.get(i) != Some(track) {
-                bits.push("audio importado".into());
+                bits.push(tr!("audio importado", "imported audio").into());
             }
             if !track.on {
-                bits.push("silenciada".to_string());
+                bits.push(tr!("silenciada", "muted").to_string());
             } else {
                 if track.vol != 100 {
-                    bits.push(format!("volumen {}%", track.vol));
+                    bits.push(trf!("volumen {}%", "volume {}%", track.vol));
                 }
                 if track.segs.len() > 1 {
-                    bits.push(format!("{} fragmentos", track.segs.len()));
+                    bits.push(trf!("{} fragmentos", "{} segments", track.segs.len()));
                 }
                 if track.fade_in > 0. || track.fade_out > 0. {
-                    bits.push("volumen suave".into());
+                    bits.push(tr!("volumen suave", "smooth volume").into());
                 }
             }
             if !bits.is_empty() {
@@ -1116,17 +1140,11 @@ pub struct RatioInfo {
     pub key: &'static str,
     pub w: u32,
     pub h: u32,
-    pub name: &'static str,
-    pub usage: &'static str,
+    pub name: Label,
+    pub usage: Label,
 }
 
-const fn ratio(
-    key: &'static str,
-    w: u32,
-    h: u32,
-    name: &'static str,
-    usage: &'static str,
-) -> RatioInfo {
+const fn ratio(key: &'static str, w: u32, h: u32, name: Label, usage: Label) -> RatioInfo {
     RatioInfo {
         key,
         w,
@@ -1142,15 +1160,63 @@ pub const RATIOS: [RatioInfo; 7] = [
         "16:9",
         16,
         9,
-        "Panorámico",
-        "Original de Cut. YouTube, Discord, Twitch.",
+        text("Panorámico", "Widescreen"),
+        text(
+            "Original de Cut. YouTube, Discord, Twitch.",
+            "Cut's original. YouTube, Discord, Twitch.",
+        ),
     ),
-    ratio("9:16", 9, 16, "Vertical", "TikTok, Reels y YouTube Shorts."),
-    ratio("1:1", 1, 1, "Cuadrado", "Publicaciones de Instagram y X."),
-    ratio("4:5", 4, 5, "Feed", "Instagram y Facebook en el celular."),
-    ratio("4:3", 4, 3, "Clásico", "Monitores antiguos y juegos retro."),
-    ratio("2:3", 2, 3, "Vertical alto", "Pinterest."),
-    ratio("21:9", 21, 9, "Cine", "Ultrawide, aspecto de película."),
+    ratio(
+        "9:16",
+        9,
+        16,
+        same("Vertical"),
+        text(
+            "TikTok, Reels y YouTube Shorts.",
+            "TikTok, Reels, and YouTube Shorts.",
+        ),
+    ),
+    ratio(
+        "1:1",
+        1,
+        1,
+        text("Cuadrado", "Square"),
+        text("Publicaciones de Instagram y X.", "Instagram and X posts."),
+    ),
+    ratio(
+        "4:5",
+        4,
+        5,
+        same("Feed"),
+        text(
+            "Instagram y Facebook en el celular.",
+            "Instagram and Facebook on mobile.",
+        ),
+    ),
+    ratio(
+        "4:3",
+        4,
+        3,
+        text("Clásico", "Classic"),
+        text(
+            "Monitores antiguos y juegos retro.",
+            "Old monitors and retro games.",
+        ),
+    ),
+    ratio(
+        "2:3",
+        2,
+        3,
+        text("Vertical alto", "Tall vertical"),
+        same("Pinterest."),
+    ),
+    ratio(
+        "21:9",
+        21,
+        9,
+        text("Cine", "Cinema"),
+        text("Ultrawide, aspecto de película.", "Ultrawide, movie look."),
+    ),
 ];
 pub const CROP_ZOOMS: [f64; 4] = [1., 1.25, 1.5, 2.];
 
@@ -1414,14 +1480,14 @@ pub fn short(t: f64) -> String {
     }
 }
 
-/// A number without trailing zeros and with a decimal comma.
+/// A number without trailing zeros and with the decimal separator of the language.
 pub fn decimal(v: f64) -> String {
-    format!("{v}").replace('.', ",")
+    crate::lang::decimal(format!("{v}"))
 }
 
 pub fn size_text(mb: f64) -> String {
     if mb >= 1000. {
-        format!("≈ {:.1} GB", mb / 1000.).replace('.', ",")
+        crate::lang::decimal(format!("≈ {:.1} GB", mb / 1000.))
     } else {
         format!("≈ {} MB", mb.round() as u64)
     }

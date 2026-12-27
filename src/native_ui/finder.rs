@@ -8,6 +8,7 @@ use super::{
     widgets::{card, icon},
 };
 use crate::controller::Command as C;
+use crate::lang::{Label, same, text};
 use gpui::{prelude::*, *};
 use std::{rc::Rc, sync::LazyLock, time::Duration};
 
@@ -24,15 +25,15 @@ pub(super) enum Section {
     About,
 }
 
-pub(super) const SECTIONS: [(Section, &str); 8] = [
-    (Section::Shortcuts, "Atajos"),
-    (Section::Recording, "Grabación"),
-    (Section::Mic, "Micrófono"),
-    (Section::Space, "Espacio"),
-    (Section::General, "General"),
-    (Section::Usage, "Telemetría"),
-    (Section::Records, "Registros"),
-    (Section::About, "Acerca de"),
+pub(super) const SECTIONS: [(Section, Label); 8] = [
+    (Section::Shortcuts, text("Atajos", "Shortcuts")),
+    (Section::Recording, text("Grabación", "Recording")),
+    (Section::Mic, text("Micrófono", "Microphone")),
+    (Section::Space, text("Espacio", "Storage")),
+    (Section::General, same("General")),
+    (Section::Usage, text("Telemetría", "Usage")),
+    (Section::Records, text("Registros", "Logs")),
+    (Section::About, text("Acerca de", "About")),
 ];
 
 /// Dónde está una opción: en una sección de Ajustes o en la pestaña Clips.
@@ -43,10 +44,10 @@ enum Place {
 }
 
 impl Place {
-    fn name(self) -> &'static str {
+    fn name(self) -> Label {
         match self {
             Place::In(section) => SECTIONS[section as usize].1,
-            Place::Clips => "Pestaña Clips",
+            Place::Clips => text("Pestaña Clips", "Clips tab"),
         }
     }
 }
@@ -55,245 +56,384 @@ use Place::{Clips, In};
 use Section::{About, General, Mic, Recording, Records, Shortcuts, Space, Usage};
 
 /// Cada opción: su identificador, dónde está, su nombre y otras formas de buscarla.
-const OPTIONS: [(&str, Place, &str, &str); 44] = [
+const OPTIONS: [(&str, Place, Label, Label); 45] = [
     (
         "cap-save",
         In(Shortcuts),
-        "Guardar clip",
-        "atajo tecla f9 replay duracion segundos minutos",
+        text("Guardar clip", "Save clip"),
+        text(
+            "atajo tecla f9 replay duracion segundos minutos",
+            "shortcut hotkey key f9 replay length duration seconds minutes",
+        ),
     ),
     (
         "cap-short",
         In(Shortcuts),
-        "Guardar clip corto",
-        "atajo tecla f10 duracion segundos",
+        text("Guardar clip corto", "Save short clip"),
+        text(
+            "atajo tecla f10 duracion segundos",
+            "shortcut hotkey key f10 length duration seconds",
+        ),
     ),
     (
         "cap-record",
         In(Shortcuts),
-        "Grabación manual",
-        "atajo tecla f8 grabar empezar parar",
+        text("Grabación manual", "Manual recording"),
+        text(
+            "atajo tecla f8 grabar empezar parar",
+            "shortcut hotkey key f8 record start stop",
+        ),
     ),
     (
         "cap-shot",
         In(Shortcuts),
-        "Sacar pantallazo",
-        "atajo tecla f7 captura imagen foto png screenshot",
+        text("Sacar pantallazo", "Take screenshot"),
+        text(
+            "atajo tecla f7 captura imagen foto png screenshot",
+            "shortcut hotkey key f7 capture image photo png picture",
+        ),
     ),
     (
         "cap-talk",
         In(Shortcuts),
-        "Pulsar para hablar",
-        "atajo tecla voz microfono ptt push to talk",
+        text("Pulsar para hablar", "Push to talk"),
+        text(
+            "atajo tecla voz microfono ptt push to talk",
+            "shortcut hotkey key voice microphone mic ptt",
+        ),
     ),
     (
         "set-game-only",
         In(Recording),
-        "Grabar solo con un juego abierto",
-        "replay automatico juegos reconocidos anadir juego",
+        text(
+            "Grabar solo con un juego abierto",
+            "Record only with a game open",
+        ),
+        text(
+            "replay automatico juegos reconocidos anadir juego",
+            "replay automatic recognized games add game",
+        ),
     ),
     (
         "set-pause-away",
         In(Recording),
-        "Pausar si no usas el PC",
-        "replay descansar inactivo ausente espera consumo apagar solo",
+        text("Pausar si no usas el PC", "Pause when you're away"),
+        text(
+            "replay descansar inactivo ausente espera consumo apagar solo",
+            "replay rest idle inactive standby usage turn off automatically",
+        ),
     ),
     (
         "set-cursor",
         In(Recording),
-        "Capturar cursor",
-        "puntero mouse raton flecha",
+        text("Capturar cursor", "Capture cursor"),
+        text("puntero mouse raton flecha", "pointer mouse arrow"),
     ),
     (
         "set-keys",
         In(Recording),
-        "Mostrar teclado y mouse",
-        "overlay teclas clics raton pulsaciones tamano posicion lugar esquina arriba abajo izquierda derecha vista previa quitar",
+        text("Mostrar teclado y mouse", "Show keyboard and mouse"),
+        text(
+            "overlay teclas clics raton pulsaciones tamano posicion lugar esquina arriba abajo izquierda derecha vista previa quitar",
+            "overlay keys clicks keystrokes input size position place corner top bottom left right preview remove",
+        ),
     ),
     (
         "set-sound",
         In(Recording),
-        "Sonido al guardar",
-        "tono aviso notificacion alerta",
+        text("Sonido al guardar", "Sound when saving"),
+        text(
+            "tono aviso notificacion alerta clip corto pantallazo captura",
+            "tone notification alert chime short clip screenshot",
+        ),
     ),
     (
         "set-record-overlay",
         In(Recording),
-        "Indicador de grabación",
-        "punto rojo tiempo overlay esquina",
+        text("Indicador de grabación", "Recording indicator"),
+        text(
+            "punto rojo tiempo overlay esquina",
+            "red dot timer overlay corner",
+        ),
     ),
     (
         "mic-device",
         In(Mic),
-        "Dispositivo",
-        "entrada audio microfono auriculares",
+        text("Dispositivo", "Device"),
+        text(
+            "entrada audio microfono auriculares",
+            "input audio microphone headset",
+        ),
     ),
     (
         "mic-volume",
         In(Mic),
-        "Volumen de grabación",
-        "voz ganancia nivel microfono",
+        text("Volumen de grabación", "Recording volume"),
+        text(
+            "voz ganancia nivel microfono",
+            "voice gain level microphone",
+        ),
     ),
-    ("mic-mono", In(Mic), "Mono", "voz centrada estereo audio"),
+    (
+        "mic-mono",
+        In(Mic),
+        same("Mono"),
+        text("voz centrada estereo audio", "centered voice stereo audio"),
+    ),
     (
         "mic-mute",
         In(Mic),
-        "Silenciar",
-        "mutear apagar voz microfono",
+        text("Silenciar", "Mute"),
+        text(
+            "mutear apagar voz microfono",
+            "turn off silence voice microphone",
+        ),
     ),
     (
         "mic-noise",
         In(Mic),
-        "Supresión",
-        "reducir ruido fondo voz microfono",
+        text("Supresión", "Suppression"),
+        text(
+            "reducir ruido fondo voz microfono",
+            "reduce background noise voice microphone",
+        ),
     ),
     (
         "mic-preview",
         In(Mic),
-        "Prueba de sonido",
-        "escucharme probar voz microfono",
+        text("Prueba de sonido", "Sound test"),
+        text(
+            "escucharme probar voz microfono",
+            "hear myself listen voice microphone mic",
+        ),
     ),
     (
         "set-limit",
         In(Space),
-        "Limitar el espacio de los clips",
-        "limite almacenamiento disco gb papelera borrar antiguos",
+        text("Limitar el espacio de los clips", "Limit clip storage"),
+        text(
+            "limite almacenamiento disco gb papelera borrar antiguos",
+            "space disk gb recycle bin delete old",
+        ),
     ),
     (
         "space-used",
         In(Space),
-        "Espacio usado",
-        "almacenamiento disco libre peso tamano",
+        text("Espacio usado", "Space used"),
+        text(
+            "almacenamiento disco libre peso tamano",
+            "storage disk free size",
+        ),
     ),
     (
         "set-startup",
         In(General),
-        "Iniciar con Windows",
-        "arranque automatico inicio encender",
+        text("Iniciar con Windows", "Start with Windows"),
+        text(
+            "arranque automatico inicio encender",
+            "startup boot automatic launch",
+        ),
     ),
     (
         "set-minimize",
         In(General),
-        "Minimizar al cerrar",
-        "bandeja segundo plano ventana x salir",
+        text("Minimizar al cerrar", "Minimize on close"),
+        text(
+            "bandeja segundo plano ventana x salir",
+            "tray background window x exit quit",
+        ),
     ),
     (
         "set-hover-preview",
         In(General),
-        "Vista previa al pasar el mouse",
-        "biblioteca miniatura raton",
+        text("Vista previa al pasar el mouse", "Preview on hover"),
+        text("biblioteca miniatura raton", "library thumbnail mouse skim"),
+    ),
+    (
+        "set-language",
+        In(General),
+        text("Idioma", "Language"),
+        text(
+            "espanol ingles english spanish traducir language",
+            "english spanish espanol ingles translate idioma",
+        ),
     ),
     (
         "set-theme",
         In(General),
-        "Tema",
-        "apariencia oscuro claro sistema color modo",
+        text("Tema", "Theme"),
+        text(
+            "apariencia oscuro claro sistema color modo",
+            "appearance dark light system color mode",
+        ),
     ),
     (
         "set-sharks",
         In(General),
-        "Tiburones animados",
-        "apariencia fondo animacion rendimiento",
+        text("Tiburones animados", "Animated sharks"),
+        text(
+            "apariencia fondo animacion rendimiento",
+            "appearance background animation performance",
+        ),
     ),
     (
         "set-telemetry",
         In(Usage),
-        "Medir el consumo",
-        "uso recursos rendimiento estadisticas cpu gpu ram",
+        text("Medir el consumo", "Measure usage"),
+        text(
+            "uso recursos rendimiento estadisticas cpu gpu ram",
+            "resources performance statistics telemetry cpu gpu ram",
+        ),
     ),
     (
         "usage-tiles",
         In(Usage),
-        "Promedio y pico",
-        "uso consumo procesador grafica memoria maximo cpu gpu ram",
+        text("Promedio y pico", "Average and peak"),
+        text(
+            "uso consumo procesador grafica memoria maximo cpu gpu ram",
+            "usage processor graphics memory maximum cpu gpu ram",
+        ),
     ),
     (
         "usage-programs",
         In(Usage),
-        "Con qué consume más",
-        "uso consumo juego programa app aplicacion",
+        text("Con qué consume más", "What uses the most"),
+        text(
+            "uso consumo juego programa app aplicacion",
+            "usage game program app application",
+        ),
     ),
     (
         "records-list",
         In(Records),
-        "Registros de Cut",
-        "logs error fallo aviso diagnostico historial sucesos",
+        text("Registros de Cut", "Cut logs"),
+        text(
+            "logs error fallo aviso diagnostico historial sucesos",
+            "error failure warning diagnostics history events",
+        ),
     ),
     (
         "open-logs",
         In(Records),
-        "Abrir la carpeta de registros",
-        "logs archivos diagnostico",
+        text("Abrir la carpeta de registros", "Open logs folder"),
+        text("logs archivos diagnostico", "files diagnostics"),
     ),
     (
         "check-updates",
         In(About),
-        "Buscar actualizaciones",
-        "version nueva descargar instalar update",
+        text("Buscar actualizaciones", "Check for updates"),
+        text(
+            "version nueva descargar instalar update",
+            "new version download install upgrade",
+        ),
     ),
     (
         "set-auto-update",
         In(About),
-        "Actualización automática",
-        "version nueva descargar instalar update",
+        text("Actualización automática", "Automatic updates"),
+        text(
+            "version nueva descargar instalar update",
+            "new version download install upgrade",
+        ),
     ),
     (
         "open-news",
         In(About),
-        "Novedades",
-        "cambios version presentacion",
+        text("Novedades", "What's new"),
+        text(
+            "cambios version presentacion",
+            "changes changelog version release notes",
+        ),
     ),
     (
         "open-tutorial",
         In(About),
-        "Tutorial",
-        "ayuda recorrido guia primeros pasos bienvenida aprender",
+        same("Tutorial"),
+        text(
+            "ayuda recorrido guia primeros pasos bienvenida aprender",
+            "help tour guide getting started welcome learn",
+        ),
     ),
-    ("open-website", In(About), "Página web", "sitio ayuda"),
+    (
+        "open-website",
+        In(About),
+        text("Página web", "Website"),
+        text("sitio ayuda", "site help"),
+    ),
     (
         "open-repository",
         In(About),
-        "Repositorio",
-        "github codigo fuente",
+        text("Repositorio", "Repository"),
+        text("github codigo fuente", "github source code"),
     ),
-    ("open-license", In(About), "Licencia", "gpl legal"),
+    (
+        "open-license",
+        In(About),
+        text("Licencia", "License"),
+        same("gpl legal"),
+    ),
     (
         "seg-res",
         Clips,
-        "Resolución",
-        "calidad video 720p 1080p 1440p 4k",
+        text("Resolución", "Resolution"),
+        text(
+            "calidad video 720p 1080p 1440p 4k",
+            "quality video 720p 1080p 1440p 4k",
+        ),
     ),
     (
         "seg-fps",
         Clips,
-        "Fotogramas",
-        "calidad video fps fluidez 60 120",
+        text("Fotogramas", "Frame rate"),
+        text(
+            "calidad video fps fluidez 60 120",
+            "quality video fps smoothness 60 120",
+        ),
     ),
-    ("seg-codec", Clips, "Códec", "calidad video h264 hevc av1"),
-    ("seg-br", Clips, "Bitrate", "calidad video peso tamano mbps"),
+    (
+        "seg-codec",
+        Clips,
+        text("Códec", "Codec"),
+        text("calidad video h264 hevc av1", "quality video h264 hevc av1"),
+    ),
+    (
+        "seg-br",
+        Clips,
+        same("Bitrate"),
+        text(
+            "calidad video peso tamano mbps",
+            "quality video file size mbps",
+        ),
+    ),
     (
         "seg-audio",
         Clips,
-        "Pistas de audio",
-        "mezcla separadas sonido",
+        text("Pistas de audio", "Audio tracks"),
+        text("mezcla separadas sonido", "mix separate sound"),
     ),
     (
         "folder-clips",
         Clips,
-        "Carpeta de clips",
-        "ubicacion ruta guardar directorio",
+        text("Carpeta de clips", "Clips folder"),
+        text(
+            "ubicacion ruta guardar directorio",
+            "location path save directory",
+        ),
     ),
     (
         "folder-photos",
         Clips,
-        "Carpeta de pantallazos",
-        "ubicacion ruta guardar directorio imagenes",
+        text("Carpeta de pantallazos", "Screenshots folder"),
+        text(
+            "ubicacion ruta guardar directorio imagenes",
+            "location path save directory images",
+        ),
     ),
     (
         "game-folders",
         Clips,
-        "Organizar por juego",
-        "carpetas subcarpetas ordenar",
+        text("Organizar por juego", "Organize by game"),
+        text("carpetas subcarpetas ordenar", "folders subfolders sort"),
     ),
 ];
 
@@ -313,16 +453,22 @@ pub(super) fn plain(text: &str) -> String {
         .collect()
 }
 
-/// Los nombres y las demás palabras, ya sin tildes. Se preparan con la primera búsqueda.
-static INDEX: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
-    OPTIONS
-        .iter()
-        .map(|(_, place, label, words)| {
-            let label = plain(label);
-            let all = format!("{label} {words} {}", plain(place.name()));
-            (label, all)
-        })
-        .collect()
+type Index = Vec<(String, String)>;
+
+/// Los nombres y las demás palabras, ya sin tildes, en español y en inglés. Se preparan
+/// con la primera búsqueda.
+static INDEX: LazyLock<[Index; 2]> = LazyLock::new(|| {
+    [0, 1].map(|language| {
+        OPTIONS
+            .iter()
+            .map(|(_, place, label, words)| {
+                let [label, words, place] =
+                    [*label, *words, place.name()].map(|name| plain(name.both()[language]));
+                let all = format!("{label} {words} {place}");
+                (label, all)
+            })
+            .collect()
+    })
 });
 
 /// Las opciones que tienen el comienzo de todas las palabras buscadas: primero las que lo
@@ -333,15 +479,16 @@ fn matches(query: &str) -> Vec<usize> {
     if words.is_empty() {
         return Vec::new();
     }
+    let index = &INDEX[usize::from(crate::lang::english())];
     let has = |text: &str| {
         words
             .iter()
             .all(|word| text.split_whitespace().any(|other| other.starts_with(word)))
     };
-    let mut found: Vec<usize> = (0..OPTIONS.len()).filter(|i| has(&INDEX[*i].1)).collect();
+    let mut found: Vec<usize> = (0..OPTIONS.len()).filter(|i| has(&index[*i].1)).collect();
     found.sort_by_key(|i| {
-        let place = || has(&plain(OPTIONS[*i].1.name()));
-        if has(&INDEX[*i].0) {
+        let place = || has(&plain(OPTIONS[*i].1.name().get()));
+        if has(&index[*i].0) {
             0
         } else if place() {
             1
@@ -659,7 +806,10 @@ impl Studio {
                         .p(px(16.))
                         .text_size(px(13.))
                         .text_color(th.muted)
-                        .child(format!("Ningún ajuste coincide con «{query}».")),
+                        .child(trf!(
+                            "Ningún ajuste coincide con «{query}».",
+                            "No settings match “{query}”."
+                        )),
                 ),
             );
         }
@@ -686,13 +836,13 @@ impl Studio {
                             .min_w(px(0.))
                             .text_size(px(14.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(label),
+                            .child(label.get()),
                     )
                     .child(
                         div()
                             .text_size(px(12.))
                             .text_color(th.muted)
-                            .child(place.name()),
+                            .child(place.name().get()),
                     )
                     .child(icon("chevr", 13., th.muted))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -709,7 +859,10 @@ mod tests {
     use super::{OPTIONS, SECTIONS, matches, plain};
 
     fn names(query: &str) -> Vec<&'static str> {
-        matches(query).into_iter().map(|i| OPTIONS[i].2).collect()
+        matches(query)
+            .into_iter()
+            .map(|i| OPTIONS[i].2.get())
+            .collect()
     }
 
     #[test]
@@ -741,8 +894,12 @@ mod tests {
         }
         for (at, (id, _, label, words)) in OPTIONS.iter().enumerate() {
             assert!(pages.contains(&format!("\"{id}\"")), "{id}");
-            assert!(pages.contains(&format!("\"{label}\"")), "{label}");
-            assert_eq!(plain(words), *words);
+            for name in label.both() {
+                assert!(pages.contains(&format!("\"{name}\"")), "{name}");
+            }
+            for words in words.both() {
+                assert_eq!(plain(words), words);
+            }
             assert!(OPTIONS[..at].iter().all(|other| other.0 != *id), "{id}");
         }
     }

@@ -6,52 +6,58 @@ use super::{
     theme::{self, Theme, hex, hexa},
     widgets::{cta, ghost, icon, kbd, mark},
 };
+use crate::lang::{Label, text};
 use gpui::{prelude::*, *};
 use std::time::Duration;
 
 /// Página de Cut, su sección de novedades y el repositorio.
-pub(super) const WEBSITE: &str = "https://cutreplay.pages.dev";
-const NEWS_PAGE: &str = "https://cutreplay.pages.dev/#novedades";
+pub(super) const WEBSITE: &str = "https://cutreplay.cl";
+const NEWS_PAGE: &str = "https://cutreplay.cl/#novedades";
 pub(super) const REPOSITORY: &str = "https://github.com/00faithlss/Cut";
-pub(super) const LICENSE_PAGE: &str = "https://cutreplay.pages.dev/licencia/";
+pub(super) const LICENSE_PAGE: &str = "https://cutreplay.cl/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
-pub(super) const REPORT_PAGE: &str = "https://cutreplay.pages.dev/reportar/";
+pub(super) const REPORT_PAGE: &str = "https://cutreplay.cl/reportar/";
 
-const ITEMS: [(&str, &str, &str); 7] = [
+const ITEMS: [(&str, Label, Label); 5] = [
+    (
+        "globe",
+        text("Cut en inglés", "Cut in English"),
+        text(
+            "Ahora puedes usar Cut en español o en inglés. Cut elige uno según el idioma de Windows, y lo cambias cuando quieras en Ajustes › General.",
+            "You can now use Cut in English or Spanish. Cut picks one based on your Windows language, and you can change it anytime in Settings › General.",
+        ),
+    ),
+    (
+        "chevr",
+        text("De un clip a otro", "From one clip to the next"),
+        text(
+            "Con un clip o un pantallazo abierto, pasa al anterior o al siguiente con las flechas del teclado o los botones de los lados. Para retroceder o avanzar 5 segundos en el video, usa Mayús y las flechas.",
+            "With a clip or screenshot open, go to the previous or next one with the arrow keys or the buttons on the sides. To jump back or forward 5 seconds in the video, use Shift and the arrows.",
+        ),
+    ),
     (
         "sound",
-        "Sonido y video a la par",
-        "Corregimos un fallo que podía cortar el sonido del Editor y dejarlo atrasado respecto de la imagen, sobre todo al avanzar por la línea de tiempo.",
+        text("Un sonido para cada cosa", "A sound for each type of save"),
+        text(
+            "Los clips, los clips cortos y los pantallazos ahora suenan distinto, para que sepas qué guardaste sin salir del juego. Puedes apagar los sonidos en Ajustes › Grabación.",
+            "Clips, short clips, and screenshots now sound different, so you know what you saved without leaving the game. You can turn the sounds off in Settings › Recording.",
+        ),
     ),
     (
-        "discord",
-        "Copiar un tramo para Discord",
-        "En Recorte rápido, elige una parte del clip y cópiala lista para pegar en Discord, sin guardar un clip nuevo en la Biblioteca.",
+        "pointer",
+        text("Sin clics en el fondo", "No clicks in the background"),
+        text(
+            "Corregimos un error de la Biblioteca que dejaba usar los botones de atrás, como Ordenar, mientras veías un clip o un pantallazo.",
+            "We fixed a Library bug that let you use the buttons behind, like Sort, while viewing a clip or screenshot.",
+        ),
     ),
     (
-        "moon",
-        "Cut descansa si no estás",
-        "El replay se apaga tras 10 minutos sin teclado, mouse, sonido ni un juego abierto, y vuelve solo cuando regresas. Puedes desactivarlo en Ajustes › Grabación.",
-    ),
-    (
-        "dots",
-        "Un lateral más simple",
-        "El botón Más reúne las actualizaciones, la web, el repositorio y los reportes. Las pestañas y los menús cambian con más suavidad.",
-    ),
-    (
-        "chart",
-        "Cuánto consume Cut",
-        "En Ajustes › Telemetría, mira el promedio y el pico de procesador, gráfica y memoria, y con qué juego o programa Cut consume más. Las mediciones se quedan en tu PC.",
-    ),
-    (
-        "list",
-        "Registros a la vista",
-        "En Ajustes › Registros, revisa qué hizo Cut cada día, filtra los avisos y errores, y busca o copia lo que necesites. Ahora anotan más detalles y se entienden mejor.",
-    ),
-    (
-        "keyboard",
-        "Teclado en pantalla más ligero",
-        "Con «En todas partes», mostrar las teclas en el video le quita menos tiempo a la captura mientras juegas.",
+        "external",
+        text("Cut tiene nueva dirección", "Cut has a new address"),
+        text(
+            "La página ahora es cutreplay.cl, y los enlaces de la app te llevan ahí.",
+            "The website is now cutreplay.cl, and the links in the app take you there.",
+        ),
     ),
 ];
 
@@ -84,9 +90,13 @@ impl Studio {
         let generation = self.news_gen;
         let version = env!("CARGO_PKG_VERSION");
         let subtitle = if self.news_from.is_empty() || self.news_from == version {
-            "Esto es lo nuevo en esta versión.".to_string()
+            tr!(
+                "Esto es lo nuevo en esta versión.",
+                "Here's what's new in this version."
+            )
+            .to_string()
         } else {
-            format!("Actualizado desde {}.", self.news_from)
+            trf!("Actualizado desde {}.", "Updated from {}.", self.news_from)
         };
         let progress = move |d: f32| {
             let k = super::widgets::ease_out(d);
@@ -126,14 +136,14 @@ impl Studio {
                                 div()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
+                                    .child(title.get()),
                             )
                             .child(
                                 div()
                                     .text_size(px(13.))
                                     .line_height(relative(1.55))
                                     .text_color(th.secondary)
-                                    .child(body),
+                                    .child(body.get()),
                             ),
                     ),
             );
@@ -231,7 +241,7 @@ impl Studio {
                             .text_size(px(14.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .cursor_pointer()
-                            .child("Entendido")
+                            .child(tr!("Entendido", "Got it"))
                             .on_click(cx.listener(|this, _, _, cx| this.close_news(cx))),
                     )
                     .child({
@@ -247,7 +257,7 @@ impl Studio {
                             .text_color(th.secondary)
                             .cursor_pointer()
                             .hover(move |s| s.text_color(hover))
-                            .child("Historial de cambios")
+                            .child(tr!("Historial de cambios", "Changelog"))
                             .child(icon("chevr", 13., th.secondary))
                             .on_click(|_, _, cx| cx.open_url(NEWS_PAGE))
                     }),
@@ -263,6 +273,8 @@ impl Studio {
 
         let scrim = div()
             .id("news-scrim")
+            // La página de atrás tampoco se mueve con la rueda.
+            .occlude()
             .absolute()
             .top_0()
             .left_0()
@@ -291,34 +303,42 @@ impl Studio {
     ) -> Option<Stateful<Div>> {
         let (c, shown) = self.fades.conflict.step(self.conflict, &mut self.beat)?;
         let key = c.key.label();
-        let title = format!("{key} ya está en uso");
-        let body = format!(
+        let title = trf!("{key} ya está en uso", "{key} is already in use");
+        let body = trf!(
             "La usa «{}». Cada tecla solo puede tener un atajo.",
+            "It's used by “{}”. Each key can only have one shortcut.",
             c.owner.name()
         );
         // Con los nombres completos no caben los dos botones en una fila.
         let swap = self.swap_plan(c).map(|_| {
-            format!(
+            trf!(
                 "Intercambiar con «{}»",
+                "Swap with “{}”",
                 match c.owner {
-                    Shortcut::Save => "Guardar",
-                    Shortcut::Short => "Clip corto",
-                    Shortcut::Record => "Grabar",
-                    Shortcut::Shot => "Pantallazo",
-                    Shortcut::Talk => "Hablar",
+                    Shortcut::Save => tr!("Guardar", "Save"),
+                    Shortcut::Short => tr!("Clip corto", "Short clip"),
+                    Shortcut::Record => tr!("Grabar", "Record"),
+                    Shortcut::Shot => tr!("Pantallazo", "Screenshot"),
+                    Shortcut::Talk => tr!("Hablar", "Talk"),
                 }
             )
         });
         let rows = Shortcut::ALL.map(|shortcut| {
             let (note, used) = if shortcut == c.target {
-                (Some(("La quieres aquí", th.accent_text)), Some(c.key))
+                (
+                    Some((tr!("La quieres aquí", "You want it here"), th.accent_text)),
+                    Some(c.key),
+                )
             } else if shortcut == c.owner {
-                (Some(("Ya la tiene", th.secondary)), Some(c.key))
+                (
+                    Some((tr!("Ya la tiene", "Has it now"), th.secondary)),
+                    Some(c.key),
+                )
             } else {
                 (None, self.key_of(shortcut))
             };
             let involved = note.is_some();
-            let label = used.map_or("Sin tecla".to_string(), |b| b.label());
+            let label = used.map_or(tr!("Sin tecla", "No key").to_string(), |b| b.label());
             div()
                 .flex()
                 .items_center()
@@ -391,7 +411,11 @@ impl Studio {
                             .child(icon("x", 15., th.secondary))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.conflict = None;
-                                this.flash = "Los atajos no cambiaron.".into();
+                                this.flash = tr!(
+                                    "Los atajos no cambiaron.",
+                                    "Your shortcuts didn't change."
+                                )
+                                .into();
                                 cx.notify();
                             })),
                     ),
@@ -449,7 +473,7 @@ impl Studio {
                             .h(px(46.))
                             .rounded(px(14.))
                             .text_size(px(13.))
-                            .child("Elegir otra tecla")
+                            .child(tr!("Elegir otra tecla", "Choose another key"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.conflict = None;
                                 this.begin_edit(c.target);
@@ -463,7 +487,10 @@ impl Studio {
                     .text_size(px(12.))
                     .text_color(th.muted)
                     .text_center()
-                    .child("Esc cancela y deja los atajos como estaban."),
+                    .child(tr!(
+                        "Esc cancela y deja los atajos como estaban.",
+                        "Esc cancels and leaves your shortcuts as they were."
+                    )),
             )
             .mt(px(16. * (1. - shown)));
         Some(

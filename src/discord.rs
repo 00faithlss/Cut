@@ -99,9 +99,15 @@ pub fn prepare(
     }
     if total > MAX_SECONDS {
         return Err(if whole {
-            "Dura demasiado para 20 MB. Recórtalo primero con Recorte rápido."
+            tr!(
+                "Dura demasiado para 20 MB. Recórtalo primero con Recorte rápido.",
+                "It's too long for 20 MB. Trim it first with Quick trim."
+            )
         } else {
-            "El tramo dura demasiado para 20 MB. Elige uno más corto."
+            tr!(
+                "El tramo dura demasiado para 20 MB. Elige uno más corto.",
+                "The selection is too long for 20 MB. Choose a shorter one."
+            )
         }
         .into());
     }

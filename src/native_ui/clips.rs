@@ -53,11 +53,20 @@ fn set_codec(s: &mut Studio, i: usize) {
 
 fn codec_text(codec: Codec) -> &'static str {
     match codec {
-        Codec::H264 => "El más compatible: se reproduce en todas partes.",
+        Codec::H264 => tr!(
+            "El más compatible: se reproduce en todas partes.",
+            "The most compatible: plays everywhere."
+        ),
         Codec::Hevc => {
-            "Mismo detalle con cerca de 40 % menos de espacio. Lo graban casi todas las GPU de los últimos años."
+            tr!(
+                "Mismo detalle con cerca de 40 % menos de espacio. Lo graban casi todas las GPU de los últimos años.",
+                "Same detail in about 40% less space. Almost every GPU from recent years can record it."
+            )
         }
-        Codec::Av1 => "El más eficiente: cerca de la mitad del espacio de H.264.",
+        Codec::Av1 => tr!(
+            "El más eficiente: cerca de la mitad del espacio de H.264.",
+            "The most efficient: about half the space of H.264."
+        ),
     }
 }
 
@@ -65,9 +74,10 @@ fn codec_text(codec: Codec) -> &'static str {
 fn codec_warning(codec: Codec) -> Option<&'static str> {
     match codec {
         Codec::H264 => None,
-        _ => Some(
+        _ => Some(tr!(
             "Discord, WhatsApp y otros programas pueden no abrir estos clips. Copiar para Discord los convierte a H.264.",
-        ),
+            "Discord, WhatsApp, and other programs may not open these clips. Copy for Discord converts them to H.264."
+        )),
     }
 }
 
@@ -76,14 +86,22 @@ fn codec_missing(codec: Codec, able: Support) -> String {
     if !able.records {
         let needs = match codec {
             Codec::Av1 => {
-                " Necesita una NVIDIA RTX 40, una AMD RX 7000, una Intel Arc o algo más nuevo."
+                tr!(
+                    " Necesita una NVIDIA RTX 40, una AMD RX 7000, una Intel Arc o algo más nuevo.",
+                    " It needs an NVIDIA RTX 40, an AMD RX 7000, an Intel Arc, or something newer."
+                )
             }
             _ => "",
         };
-        format!("Tu GPU no puede grabar en {}.{needs}", codec.name())
+        trf!(
+            "Tu GPU no puede grabar en {}.{needs}",
+            "Your GPU can't record in {}.{needs}",
+            codec.name()
+        )
     } else {
-        format!(
+        trf!(
             "Tu GPU graba en {0}, pero Windows no puede reproducirlo. Instala la extensión de video {0} de Microsoft Store y vuelve a abrir Cut.",
+            "Your GPU can record in {0}, but Windows can't play it. Install the {0} video extension from the Microsoft Store and reopen Cut.",
             codec.name()
         )
     }
@@ -194,7 +212,7 @@ impl Studio {
         let disk = p.on_disk();
         let heavy = mb >= 2000. && !disk;
         let est = if mb >= 1000. {
-            format!("≈ {:.1} GB", mb / 1000.).replace('.', ",")
+            crate::lang::decimal(format!("≈ {:.1} GB", mb / 1000.))
         } else {
             format!("≈ {} MB", mb.round() as u64)
         };
@@ -214,11 +232,11 @@ impl Studio {
                     .justify_between()
                     .gap(px(12.))
                     .mb(px(20.))
-                    .child(h2("Fuente de captura"))
+                    .child(h2(tr!("Fuente de captura", "Capture source")))
                     .child(
                         ghost(th, "clips-refresh")
                             .child(icon("refresh", 15., th.text))
-                            .child("Actualizar fuentes")
+                            .child(tr!("Actualizar fuentes", "Refresh sources"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.refresh_sources();
                                 cx.notify();
@@ -235,11 +253,11 @@ impl Studio {
                             "src-window",
                             (
                                 "window",
-                                "Ventana del juego",
+                                tr!("Ventana del juego", "Game window"),
                                 if window_unavailable {
-                                    "No disponible en esta versión de Windows. Usa la pantalla completa."
+                                    tr!("No disponible en esta versión de Windows. Usa la pantalla completa.", "Not available on this version of Windows. Use full screen.")
                                 } else {
-                                    "Solo esa ventana. Si se cierra, Cut espera a que vuelva."
+                                    tr!("Solo esa ventana. Si se cierra, Cut espera a que vuelva.", "Only that window. If it closes, Cut waits for it to come back.")
                                 },
                             ),
                             !monitor,
@@ -253,8 +271,8 @@ impl Studio {
                         "src-monitor",
                         (
                             "monitor",
-                            "Pantalla completa",
-                            "Todo el monitor, incluidas las demás ventanas.",
+                            tr!("Pantalla completa", "Full screen"),
+                            tr!("Todo el monitor, incluidas las demás ventanas.", "The whole monitor, including other windows."),
                         ),
                         monitor,
                         cx,
@@ -275,7 +293,7 @@ impl Studio {
                         div()
                             .text_size(px(13.))
                             .text_color(th.secondary)
-                            .child(if monitor { "Pantalla" } else { "Ventana" }),
+                            .child(if monitor { tr!("Pantalla", "Display") } else { tr!("Ventana", "Window") }),
                     )
                     .child(self.select_button(
                         th,
@@ -335,7 +353,7 @@ impl Studio {
         let found = self.finder.found.clone();
         let video = card(th)
             .p(px(28.))
-            .child(h2("Video y audio").mb(px(24.)))
+            .child(h2(tr!("Video y audio", "Video and audio")).mb(px(24.)))
             .child(
                 div()
                     .flex()
@@ -343,7 +361,7 @@ impl Studio {
                     .gap(px(20.))
                     .child(super::finder::lit(found.as_ref(), th, "seg-res", group(
                         self,
-                        "Resolución",
+                        tr!("Resolución", "Resolution"),
                         "seg-res",
                         res_labels,
                         index_of(&RES, p.height as u64),
@@ -353,7 +371,7 @@ impl Studio {
                     )))
                     .child(super::finder::lit(found.as_ref(), th, "seg-fps", group(
                         self,
-                        "Fotogramas",
+                        tr!("Fotogramas", "Frame rate"),
                         "seg-fps",
                         fps_labels,
                         index_of(&FPS, p.fps as u64),
@@ -364,7 +382,7 @@ impl Studio {
                     .when_some(
                         self.state.fresh_fps.filter(|_| self.state.active && self.pending_profile.is_none()),
                         |d, fps| d.child(hint(
-                            format!("Cut recibe {fps} imágenes nuevas por segundo. Con poco movimiento puede recibir menos."),
+                            trf!("Cut recibe {fps} imágenes nuevas por segundo. Con poco movimiento puede recibir menos.", "Cut is receiving {fps} new frames per second. It may receive fewer when there's little movement."),
                             th.muted,
                         )),
                     )
@@ -378,15 +396,15 @@ impl Studio {
                                     .text_size(px(12.))
                                     .line_height(relative(1.5))
                                     .text_color(th.muted)
-                                    .child(format!(
-                                        "Tu pantalla funciona a {hz} Hz: por encima de eso el clip repite imágenes."
+                                    .child(trf!(
+                                        "Tu pantalla funciona a {hz} Hz: por encima de eso el clip repite imágenes.", "Your display runs at {hz} Hz: above that, the clip repeats images."
                                     )),
                             )
                         },
                     )
                     .child(super::finder::lit(found.as_ref(), th, "seg-codec", group(
                         self,
-                        "Códec",
+                        tr!("Códec", "Codec"),
                         "seg-codec",
                         codec_labels,
                         p.codec as usize,
@@ -411,9 +429,9 @@ impl Studio {
                     )))
                     .child(super::finder::lit(found.as_ref(), th, "seg-audio", group(
                         self,
-                        "Pistas de audio",
+                        tr!("Pistas de audio", "Audio tracks"),
                         "seg-audio",
-                        vec!["Una pista (mezcla)".into(), "Varias pistas".into()],
+                        vec![tr!("Una pista (mezcla)", "One track (mix)").into(), tr!("Varias pistas", "Multiple tracks").into()],
                         if mix { 0 } else { 1 },
                         false,
                         set_audio_mode,
@@ -426,9 +444,9 @@ impl Studio {
                             .line_height(relative(1.5))
                             .text_color(th.muted)
                             .child(if mix {
-                                "Todas las fuentes incluidas en una sola pista AAC."
+                                tr!("Todas las fuentes incluidas en una sola pista AAC.", "All included sources on a single AAC track.")
                             } else {
-                                "La mezcla, más una pista por aplicación y otra para el micrófono."
+                                tr!("La mezcla, más una pista por aplicación y otra para el micrófono.", "The mix, plus one track per app and another for the microphone.")
                             }),
                     ),
             );
@@ -515,12 +533,12 @@ impl Studio {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(h2("Duración del replay"))
+                    .child(h2(tr!("Duración del replay", "Replay length")))
                     .child(
                         div()
                             .text_size(px(12.))
                             .text_color(th.muted)
-                            .child(format!("Lo que guarda {}", self.state.hotkey.label())),
+                            .child(trf!("Lo que guarda {}", "What {} saves", self.state.hotkey.label())),
                     ),
             )
             .child(
@@ -551,11 +569,11 @@ impl Studio {
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .child(div().text_size(px(13.)).text_color(th.secondary).child("Guardar el historial en"))
+                    .child(div().text_size(px(13.)).text_color(th.secondary).child(tr!("Guardar el historial en", "Keep the history in")))
                     .child(self.segmented(
                         th,
                         "seg-storage",
-                        vec!["Automático".into(), "Memoria".into(), "Disco".into()],
+                        vec![tr!("Automático", "Automatic").into(), tr!("Memoria", "Memory").into(), tr!("Disco", "Disk").into()],
                         match p.storage {
                             Storage::Auto => 0,
                             Storage::Memory => 1,
@@ -575,10 +593,10 @@ impl Studio {
                             .text_color(th.muted)
                             .whitespace_normal()
                             .child(match (p.storage, disk) {
-                                (Storage::Auto, false) => "Ahora en memoria: lo más rápido. Pasa al disco solo si el historial supera los 500 MB.".to_string(),
-                                (Storage::Auto, true) => "Ahora en el disco: este historial pasa de 500 MB, así Cut casi no usa RAM.".to_string(),
-                                (Storage::Memory, _) => "Lo más rápido, sin escribir en el disco. Usa tanta RAM como mide el historial.".to_string(),
-                                (Storage::Disk, _) => "Cut casi no usa RAM: el historial va a archivos temporales que se borran solos. Escribe en el disco mientras graba.".to_string(),
+                                (Storage::Auto, false) => tr!("Ahora en memoria: lo más rápido. Pasa al disco solo si el historial supera los 500 MB.", "Now in memory: the fastest option. It only moves to disk if the history goes over 500 MB.").to_string(),
+                                (Storage::Auto, true) => tr!("Ahora en el disco: este historial pasa de 500 MB, así Cut casi no usa RAM.", "Now on disk: this history is over 500 MB, so Cut uses almost no RAM.").to_string(),
+                                (Storage::Memory, _) => tr!("Lo más rápido, sin escribir en el disco. Usa tanta RAM como mide el historial.", "The fastest option, without writing to disk. Uses as much RAM as the size of the history.").to_string(),
+                                (Storage::Disk, _) => tr!("Cut casi no usa RAM: el historial va a archivos temporales que se borran solos. Escribe en el disco mientras graba.", "Cut uses almost no RAM: the history goes to temporary files that delete themselves. Writes to disk while recording.").to_string(),
                             }),
                     ),
             )
@@ -592,9 +610,9 @@ impl Studio {
                             .justify_between()
                             .gap(px(10.))
                             .child(div().text_size(px(13.)).text_color(th.secondary).child(if disk {
-                                "Disco del replay estimado"
+                                tr!("Disco del replay estimado", "Estimated replay disk use")
                             } else {
-                                "RAM del replay estimada"
+                                tr!("RAM del replay estimada", "Estimated replay RAM")
                             }))
                             .child(
                                 div()
@@ -612,7 +630,7 @@ impl Studio {
                             .justify_between()
                             .mt(px(8.))
                             .child(mono_text(
-                                format!("{}p · {} FPS · {mbps:.0} Mb/s · sin audio", p.height, p.fps),
+                                trf!("{}p · {} FPS · {mbps:.0} Mb/s · sin audio", "{}p · {} FPS · {mbps:.0} Mb/s · no audio", p.height, p.fps),
                                 11.,
                                 th.muted,
                             ))
@@ -630,7 +648,7 @@ impl Studio {
                                 .line_height(relative(1.5))
                                 .text_color(th.warn_text)
                                 .child(div().flex_none().pt(px(1.)).child(icon("alert", 15., th.warn_text)))
-                                .child(div().flex_1().min_w(px(0.)).whitespace_normal().child("Replay largo: necesita RAM disponible. Cut libera los fotogramas que salen del historial; guardar comparte el buffer.")),
+                                .child(div().flex_1().min_w(px(0.)).whitespace_normal().child(tr!("Replay largo: necesita RAM disponible. Cut libera los fotogramas que salen del historial; guardar comparte el buffer.", "Long replay: needs available RAM. Cut frees frames as they leave the history; saving shares the buffer."))),
                         )
                     }),
             )
@@ -656,13 +674,13 @@ impl Studio {
                                 div()
                                     .text_size(px(13.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("Salida 16:9 · {} px", out_res(p.height as u64))),
+                                    .child(trf!("Salida 16:9 · {} px", "16:9 output · {} px", out_res(p.height as u64))),
                             )
                             .child(
                                 div()
                                     .text_size(px(12.))
                                     .text_color(th.muted)
-                                    .child("Las fuentes 4:3 se estiran hasta llenar el cuadro."),
+                                    .child(tr!("Las fuentes 4:3 se estiran hasta llenar el cuadro.", "4:3 sources are stretched to fill the frame.")),
                             ),
                     ),
             )
@@ -672,11 +690,11 @@ impl Studio {
                 self.setting_row(
                     th,
                     "game-folders",
-                    "Organizar por juego",
+                    tr!("Organizar por juego", "Organize by game"),
                     if self.prefs.game_folders {
-                        "Cut crea una subcarpeta por juego y otra para el escritorio."
+                        tr!("Cut crea una subcarpeta por juego y otra para el escritorio.", "Cut creates a subfolder for each game and another for the desktop.")
                     } else {
-                        "Clips y pantallazos se guardan sin crear subcarpetas."
+                        tr!("Clips y pantallazos se guardan sin crear subcarpetas.", "Clips and screenshots are saved without creating subfolders.")
                     },
                     self.prefs.game_folders,
                     true,
@@ -689,8 +707,8 @@ impl Studio {
                     this.prefs.game_folders = !this.prefs.game_folders;
                     if let Err(error) = this.prefs.save(this.library) {
                         this.prefs.game_folders = !this.prefs.game_folders;
-                        this.controller.send(C::Error(format!(
-                            "No se pudo guardar la opción de carpetas: {error}"
+                        this.controller.send(C::Error(trf!(
+                            "No se pudo guardar la opción de carpetas: {error}", "Couldn't save the folder option: {error}"
                         )));
                     }
                     cx.notify();
@@ -753,14 +771,14 @@ impl Studio {
             )
             .child(
                 ghost(th, ("folder-open", folder as usize))
-                    .child("Abrir")
+                    .child(tr!("Abrir", "Open"))
                     .on_click(cx.listener(move |this, _, _, _| {
                         this.controller.send(C::Directory(folder));
                     })),
             )
             .child(
                 ghost(th, ("folder-change", folder as usize))
-                    .child("Cambiar…")
+                    .child(tr!("Cambiar…", "Change…"))
                     .on_click(cx.listener(move |this, _, _, _| {
                         this.controller.send(C::ChooseDirectory(folder, 0));
                     })),

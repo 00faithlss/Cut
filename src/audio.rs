@@ -26,6 +26,7 @@ use windows::Win32::{
     },
 };
 
+use crate::lang::{Label, text};
 use crate::replay::Result;
 use crate::{microphone::Microphone, mix::Mix};
 
@@ -35,7 +36,10 @@ mod process_loopback;
 const RATE: u32 = 48_000;
 const SYSTEM_AUDIO_ID: &str = "system";
 pub const OUTPUT_AUDIO_PREFIX: &str = "output:";
-const SYSTEM_AUDIO_NOTICE: &str = "No se pudo iniciar el audio por aplicación. Audio del sistema graba todas las aplicaciones de la salida predeterminada en una pista, separada del micrófono.";
+const SYSTEM_AUDIO_NOTICE: Label = text(
+    "No se pudo iniciar el audio por aplicación. Audio del sistema graba todas las aplicaciones de la salida predeterminada en una pista, separada del micrófono.",
+    "Couldn't start per-app audio. System audio records every app on the default output on one track, separate from the microphone.",
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AudioMode {
@@ -333,7 +337,7 @@ fn capture_sources(
         AudioMode::Applications => applications,
         AudioMode::System => std::iter::once(Source {
             id: SYSTEM_AUDIO_ID.into(),
-            label: "Audio del sistema".into(),
+            label: tr!("Audio del sistema", "System audio").into(),
         })
         .chain(outputs)
         .map(|source| Application {
@@ -1039,7 +1043,7 @@ pub fn run(
     let mut discover_at = Instant::now();
     let mut previous = Arc::new(Settings::default());
     let mut mix = Mix::combined()?;
-    let mut mixed = mix.new_history("Mezcla");
+    let mut mixed = mix.new_history(tr!("Mezcla", "Mix"));
     let mut mixed_sources: HashSet<String> = HashSet::new();
     let mut blocked_sources = HashMap::<String, HashSet<u32>>::new();
     let mut output_device = None;
@@ -1093,7 +1097,7 @@ pub fn run(
                         }
                     }
                     for id in plan.blocked.keys() {
-                        current.insert(id.clone(), "No se graba este árbol de procesos porque contiene una aplicación excluida. Windows captura el árbol completo. Activa la aplicación excluida para volver a grabar este árbol.".into());
+                        current.insert(id.clone(), tr!("No se graba este árbol de procesos porque contiene una aplicación excluida. Windows captura el árbol completo. Activa la aplicación excluida para volver a grabar este árbol.", "This process tree isn't recorded because it contains an excluded app. Windows captures the whole tree. Turn on the excluded app to record this tree again.").into());
                     }
                     blocked_sources = plan.blocked;
                     plan.sources
@@ -1116,7 +1120,7 @@ pub fn run(
                 sources.push(Application {
                     source: Source {
                         id: "mic".into(),
-                        label: "Micrófono".into(),
+                        label: tr!("Micrófono", "Microphone").into(),
                     },
                     pids: vec![0],
                 });
@@ -1176,8 +1180,11 @@ pub fn run(
                 if reconcile {
                     notices.lock().unwrap().insert(
                         id.clone(),
-                        "La salida predeterminada está seleccionada como pista independiente."
-                            .into(),
+                        tr!(
+                            "La salida predeterminada está seleccionada como pista independiente.",
+                            "The default output is selected as a separate track."
+                        )
+                        .into(),
                     );
                 }
                 continue;
@@ -1186,10 +1193,12 @@ pub fn run(
                 if reconcile {
                     if is_system {
                         let message = if preferences.tracks.contains_key(SYSTEM_AUDIO_ID) {
-                            SYSTEM_AUDIO_NOTICE.to_owned()
+                            SYSTEM_AUDIO_NOTICE.get().to_owned()
                         } else {
-                            format!(
-                                "{SYSTEM_AUDIO_NOTICE} Para conservar tus exclusiones previas, está desactivado. Activa Audio del sistema si quieres grabar todas las aplicaciones."
+                            trf!(
+                                "{} Para conservar tus exclusiones previas, está desactivado. Activa Audio del sistema si quieres grabar todas las aplicaciones.",
+                                "{} It's off to keep your previous exclusions. Turn on System audio if you want to record every app.",
+                                SYSTEM_AUDIO_NOTICE.get()
                             )
                         };
                         notices.lock().unwrap().insert(id.clone(), message);
@@ -1223,7 +1232,7 @@ pub fn run(
                             process_loopback::ActivationStatus::Pending => continue,
                             process_loopback::ActivationStatus::Delayed => {
                                 last_error = Some(
-                                    "Windows todavía está preparando la captura de esta aplicación."
+                                    tr!("Windows todavía está preparando la captura de esta aplicación.", "Windows is still preparing this app's capture.")
                                         .into(),
                                 );
                                 continue;
@@ -1281,7 +1290,7 @@ pub fn run(
                 let mut current = notices.lock().unwrap();
                 if groups.get(id).is_some_and(|group| !group.inputs.is_empty()) {
                     if is_system {
-                        current.insert(id.clone(), SYSTEM_AUDIO_NOTICE.into());
+                        current.insert(id.clone(), SYSTEM_AUDIO_NOTICE.get().into());
                     } else if !blocked_sources.contains_key(id) {
                         current.remove(id);
                     }
@@ -1350,7 +1359,7 @@ pub fn run(
                 .lock()
                 .unwrap()
                 .entry("mix".into())
-                .or_insert_with(|| mix.new_history("Mezcla"))
+                .or_insert_with(|| mix.new_history(tr!("Mezcla", "Mix")))
                 .packets
                 .append(&mut mixed.packets);
         }

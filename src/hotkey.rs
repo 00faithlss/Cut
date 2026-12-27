@@ -330,7 +330,12 @@ impl Binding {
 
     pub fn label(self) -> String {
         let mut parts = Vec::new();
-        for (flag, name) in [(1, "Ctrl"), (2, "Alt"), (4, "Mayús"), (8, "Windows")] {
+        for (flag, name) in [
+            (1, "Ctrl"),
+            (2, "Alt"),
+            (4, tr!("Mayús", "Shift")),
+            (8, "Windows"),
+        ] {
             if self.modifiers & flag != 0 {
                 parts.push(name.to_string());
             }
@@ -346,13 +351,13 @@ impl Binding {
 
     fn key_label(key: u8) -> String {
         match key {
-            0x01 => "Ratón izquierdo".into(),
-            0x02 => "Ratón derecho".into(),
-            0x04 => "Ratón central".into(),
-            0x05 => "Ratón lateral 1".into(),
-            0x06 => "Ratón lateral 2".into(),
-            0x5b => "Windows izq.".into(),
-            0x5c => "Windows der.".into(),
+            0x01 => tr!("Ratón izquierdo", "Left click").into(),
+            0x02 => tr!("Ratón derecho", "Right click").into(),
+            0x04 => tr!("Ratón central", "Middle click").into(),
+            0x05 => tr!("Ratón lateral 1", "Mouse 4").into(),
+            0x06 => tr!("Ratón lateral 2", "Mouse 5").into(),
+            0x5b => tr!("Windows izq.", "Left Windows").into(),
+            0x5c => tr!("Windows der.", "Right Windows").into(),
             0x60..=0x69 => format!("Num {}", key - 0x60),
             0x70..=0x87 => format!("F{}", key - 0x6f),
             NUMPAD_ENTER => "Num Enter".into(),
@@ -362,35 +367,35 @@ impl Binding {
             0x6e => "Num .".into(),
             0x6f => "Num /".into(),
             0x1b => "Esc".into(),
-            0x08 => "Retroceso".into(),
+            0x08 => tr!("Retroceso", "Backspace").into(),
             0x09 => "Tab".into(),
             0x0d => "Enter".into(),
-            0x13 => "Pausa".into(),
-            0x14 => "Bloq Mayús".into(),
-            0x20 => "Espacio".into(),
-            0x21 => "Re Pág".into(),
-            0x22 => "Av Pág".into(),
-            0x23 => "Fin".into(),
-            0x24 => "Inicio".into(),
+            0x13 => tr!("Pausa", "Pause").into(),
+            0x14 => tr!("Bloq Mayús", "Caps Lock").into(),
+            0x20 => tr!("Espacio", "Space").into(),
+            0x21 => tr!("Re Pág", "Page Up").into(),
+            0x22 => tr!("Av Pág", "Page Down").into(),
+            0x23 => tr!("Fin", "End").into(),
+            0x24 => tr!("Inicio", "Home").into(),
             0x25 => "←".into(),
             0x26 => "↑".into(),
             0x27 => "→".into(),
             0x28 => "↓".into(),
-            0x2c => "Impr Pant".into(),
+            0x2c => tr!("Impr Pant", "Print Screen").into(),
             0x2d => "Insert".into(),
-            0x2e => "Supr".into(),
-            0x5d => "Menú".into(),
-            0x90 => "Bloq Num".into(),
-            0x91 => "Bloq Despl".into(),
-            0xa0 => "Mayús izq.".into(),
-            0xa1 => "Mayús der.".into(),
-            0xa2 => "Ctrl izq.".into(),
-            0xa3 => "Ctrl der.".into(),
+            0x2e => tr!("Supr", "Del").into(),
+            0x5d => tr!("Menú", "Menu").into(),
+            0x90 => tr!("Bloq Num", "Num Lock").into(),
+            0x91 => tr!("Bloq Despl", "Scroll Lock").into(),
+            0xa0 => tr!("Mayús izq.", "Left Shift").into(),
+            0xa1 => tr!("Mayús der.", "Right Shift").into(),
+            0xa2 => tr!("Ctrl izq.", "Left Ctrl").into(),
+            0xa3 => tr!("Ctrl der.", "Right Ctrl").into(),
             0xa4 => "Alt".into(),
             0xa5 => "Alt Gr".into(),
             b'0'..=b'9' | b'A'..=b'Z' => char::from(key).to_string(),
             // Punctuation keys depend on the layout (Ñ, ´, +, -…): ask Windows.
-            _ => layout_char(key).unwrap_or_else(|| format!("Tecla {}", key)),
+            _ => layout_char(key).unwrap_or_else(|| trf!("Tecla {}", "Key {}", key)),
         }
     }
     pub fn is_escape(self) -> bool {
@@ -473,7 +478,10 @@ impl Binding {
         if !self.valid() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "Elige una tecla, un botón del mouse o una combinación válida.",
+                tr!(
+                    "Elige una tecla, un botón del mouse o una combinación válida.",
+                    "Choose a valid key, mouse button, or combination."
+                ),
             ));
         }
         let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(Self::REGISTRY_KEY)?;

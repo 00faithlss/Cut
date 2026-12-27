@@ -226,18 +226,27 @@ pub fn name_error(stem: &str) -> Option<&'static str> {
             && (upper.starts_with("COM") || upper.starts_with("LPT"))
             && upper.ends_with(|c: char| c.is_ascii_digit()));
     if stem.trim().is_empty() {
-        Some("Escribe un nombre.")
+        Some(tr!("Escribe un nombre.", "Enter a name."))
     } else if stem
         .chars()
         .any(|c| c.is_control() || r#"\/:*?"<>|"#.contains(c))
     {
-        Some(r#"No puede llevar \ / : * ? " < > |"#)
+        Some(tr!(
+            r#"No puede llevar \ / : * ? " < > |"#,
+            r#"It can't contain \ / : * ? " < > |"#
+        ))
     } else if stem.chars().count() > 120 {
-        Some("Máximo 120 caracteres.")
+        Some(tr!("Máximo 120 caracteres.", "120 characters maximum."))
     } else if device {
-        Some("Windows reserva ese nombre.")
+        Some(tr!(
+            "Windows reserva ese nombre.",
+            "Windows reserves that name."
+        ))
     } else if stem.to_lowercase().ends_with(".partial") {
-        Some("Ese final lo usa Cut mientras guarda un clip.")
+        Some(tr!(
+            "Ese final lo usa Cut mientras guarda un clip.",
+            "Cut uses that ending while saving a clip."
+        ))
     } else {
         None
     }

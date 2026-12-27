@@ -248,7 +248,10 @@ impl Studio {
         let filter = self.segmented(
             th,
             "seg-records",
-            Show::ALL.iter().map(|(_, name)| name.to_string()).collect(),
+            Show::ALL
+                .iter()
+                .map(|(_, name)| name.get().to_string())
+                .collect(),
             index,
             false,
             34.,
@@ -276,7 +279,7 @@ impl Studio {
             "records-search",
             &field,
             self.records.focused,
-            "Buscar en los registros",
+            tr!("Buscar en los registros", "Search logs"),
             cx,
         );
         let copied = self.records.is_copied(Copied::All);
@@ -292,9 +295,10 @@ impl Studio {
                     .items_baseline()
                     .justify_between()
                     .gap(px(12.))
-                    .child(h2("Registros de Cut"))
-                    .child(div().text_size(px(12.)).text_color(th.muted).child(format!(
+                    .child(h2(tr!("Registros de Cut", "Cut logs")))
+                    .child(div().text_size(px(12.)).text_color(th.muted).child(trf!(
                         "Se guardan {} días, solo en tu PC",
+                        "Kept for {} days, only on your PC",
                         logs::KEEP_DAYS
                     ))),
             )
@@ -309,7 +313,11 @@ impl Studio {
                     .child(
                         ghost(th, "records-copy")
                             .child(icon(if copied { "check" } else { "copy" }, 14., th.text))
-                            .child(if copied { "Copiado" } else { "Copiar" })
+                            .child(if copied {
+                                tr!("Copiado", "Copied")
+                            } else {
+                                tr!("Copiar", "Copy")
+                            })
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.copy_records(Copied::All, cx)),
                             ),
@@ -320,7 +328,7 @@ impl Studio {
                             "open-logs",
                             ghost(th, "open-logs")
                                 .child(icon("folder", 14., th.text))
-                                .child("Abrir la carpeta de registros"),
+                                .child(tr!("Abrir la carpeta de registros", "Open logs folder")),
                         )
                         .on_click(cx.listener(|this, _, _, _| this.controller.send(C::Logs))),
                     ),
@@ -372,7 +380,7 @@ impl Studio {
                                 icon("chev", 14., th.text)
                                     .with_transformation(Transformation::rotate(percentage(0.5))),
                             )
-                            .child("Ir al más reciente")
+                            .child(tr!("Ir al más reciente", "Go to the latest"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.records.list.scroll_to(ListOffset::default());
                                 cx.notify();
@@ -445,11 +453,20 @@ impl Studio {
         let Some(day) = r.day.clone().filter(|_| !r.shown.is_empty()) else {
             let searching = !r.field.read(cx).text().is_empty();
             let text = match (&r.day, r.show) {
-                (None, _) => "Leyendo los registros…",
-                _ if searching => "Nada coincide con lo que buscas.",
-                (_, Show::Errors) => "Sin errores este día.",
-                (_, Show::Problems) => "Sin avisos ni errores este día.",
-                _ => "No hay registros de este día.",
+                (None, _) => tr!("Leyendo los registros…", "Reading the logs…"),
+                _ if searching => tr!(
+                    "Nada coincide con lo que buscas.",
+                    "Nothing matches your search."
+                ),
+                (_, Show::Errors) => tr!("Sin errores este día.", "No errors this day."),
+                (_, Show::Problems) => tr!(
+                    "Sin avisos ni errores este día.",
+                    "No warnings or errors this day."
+                ),
+                _ => tr!(
+                    "No hay registros de este día.",
+                    "There are no logs for this day."
+                ),
             };
             return frame
                 .p(px(22.))
@@ -489,9 +506,9 @@ impl Studio {
 /// Una fila: la hora, si es un problema, la parte de Cut y lo que pasó.
 fn line(th: &Theme, ix: usize, record: &Record, copied: bool) -> Stateful<Div> {
     let (label, color) = match record.level {
-        Level::Detail => ("dato", th.muted),
+        Level::Detail => (tr!("dato", "detail"), th.muted),
         Level::Info => ("", th.muted),
-        Level::Warn => ("aviso", th.warn_text),
+        Level::Warn => (tr!("aviso", "warning"), th.warn_text),
         Level::Error => ("error", th.on_accent),
     };
     let error = record.level == Level::Error;

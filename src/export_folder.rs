@@ -49,8 +49,8 @@ impl Folder {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Clips => CLIPS_TITLE,
-            Self::Photos => "Carpeta de pantallazos",
+            Self::Clips => tr!("Carpeta de clips", "Clips folder"),
+            Self::Photos => tr!("Carpeta de pantallazos", "Screenshots folder"),
         }
     }
 
@@ -102,8 +102,6 @@ pub fn open(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub const CLIPS_TITLE: &str = "Carpeta de clips";
-
 pub fn choose(owner: isize, current: &Path, title: &str) -> io::Result<Option<PathBuf>> {
     // El selector carga extensiones de Explorer. Al salir el auxiliar libera esa memoria.
     let output = Command::new(std::env::current_exe()?)
@@ -115,8 +113,9 @@ pub fn choose(owner: isize, current: &Path, title: &str) -> io::Result<Option<Pa
         .creation_flags(CREATE_NO_WINDOW.0)
         .output()?;
     if !output.status.success() {
-        return Err(io::Error::other(format!(
+        return Err(io::Error::other(trf!(
             "Falló el selector de Windows ({}) {}",
+            "The Windows picker failed ({}) {}",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         )));

@@ -20,6 +20,7 @@ use super::{
     model::Edit,
     text::{Picture, Writer, solid},
 };
+use crate::lang::{Label, same, text};
 use crate::{
     keys::{self, Presses, bit},
     replay::Result,
@@ -62,16 +63,20 @@ impl Default for Overlay {
 
 /// Lado de una tecla, en partes del lado corto de la imagen: en un video vertical se ve
 /// igual de grande.
-pub const UNITS: [(f64, &str); 3] = [(0.034, "Chico"), (0.044, "Mediano"), (0.056, "Grande")];
+pub const UNITS: [(f64, Label); 3] = [
+    (0.034, text("Chico", "Small")),
+    (0.044, text("Mediano", "Medium")),
+    (0.056, text("Grande", "Large")),
+];
 
 /// Tres columnas arriba y tres abajo.
-pub const SPOTS: [&str; 6] = [
-    "Arriba a la izquierda",
-    "Arriba al centro",
-    "Arriba a la derecha",
-    "Abajo a la izquierda",
-    "Abajo al centro",
-    "Abajo a la derecha",
+pub const SPOTS: [Label; 6] = [
+    text("Arriba a la izquierda", "Top left"),
+    text("Arriba al centro", "Top center"),
+    text("Arriba a la derecha", "Top right"),
+    text("Abajo a la izquierda", "Bottom left"),
+    text("Abajo al centro", "Bottom center"),
+    text("Abajo a la derecha", "Bottom right"),
 ];
 
 /// El teclado con unas teclas pulsadas, listo para dibujar.
@@ -207,29 +212,33 @@ const SPACE: f32 = 0.1;
 /// la derecha que la de arriba, porque Tab, Caps y Shift son cada vez más largas.
 fn cells(compact: bool) -> Vec<Cell> {
     // La tecla de la izquierda con su ancho, las letras y, al final, la barra espaciadora.
-    type Row = (&'static [(u8, &'static str, f32)], &'static [u8]);
-    let rows: &[Row] = if compact {
-        &[
-            (&[(0x09, "Tab", 1.5)], b"QWER"),
-            (&[(0x10, "Shift", 1.75)], b"ASDF"),
-            (&[(0x11, "Ctrl", 1.5), (0x20, "Espacio", 4.25)], b""),
-        ]
-    } else {
-        &[
-            (&[(0x1b, "Esc", 1.)], b"12345"),
-            (&[(0x09, "Tab", 1.5)], b"QWERT"),
-            (&[(0x14, "Caps", 1.75)], b"ASDFG"),
-            (&[(0x10, "Shift", 2.25)], b"ZXCVB"),
-            (
-                &[
-                    (0x11, "Ctrl", 1.75),
-                    (0x12, "Alt", 1.5),
-                    (0x20, "Espacio", 4.),
-                ],
-                b"",
-            ),
-        ]
-    };
+    type Row = (&'static [(u8, Label, f32)], &'static [u8]);
+    const COMPACT: &[Row] = &[
+        (&[(0x09, same("Tab"), 1.5)], b"QWER"),
+        (&[(0x10, same("Shift"), 1.75)], b"ASDF"),
+        (
+            &[
+                (0x11, same("Ctrl"), 1.5),
+                (0x20, text("Espacio", "Space"), 4.25),
+            ],
+            b"",
+        ),
+    ];
+    const FULL: &[Row] = &[
+        (&[(0x1b, same("Esc"), 1.)], b"12345"),
+        (&[(0x09, same("Tab"), 1.5)], b"QWERT"),
+        (&[(0x14, same("Caps"), 1.75)], b"ASDFG"),
+        (&[(0x10, same("Shift"), 2.25)], b"ZXCVB"),
+        (
+            &[
+                (0x11, same("Ctrl"), 1.75),
+                (0x12, same("Alt"), 1.5),
+                (0x20, text("Espacio", "Space"), 4.),
+            ],
+            b"",
+        ),
+    ];
+    let rows = if compact { COMPACT } else { FULL };
     let mut out = Vec::new();
     for (y, (named, letters)) in rows.iter().enumerate() {
         let mut from = 0.;
@@ -238,7 +247,7 @@ fn cells(compact: bool) -> Vec<Cell> {
             .map(|letter| (*letter, char::from(*letter).to_string(), 1.));
         let named = named
             .iter()
-            .map(|(key, name, wide)| (*key, name.to_string(), *wide));
+            .map(|(key, name, wide)| (*key, name.get().to_string(), *wide));
         for (key, name, wide) in named.chain(letters) {
             // Una tecla de dos lados ocupa también la separación que habría entre dos.
             out.push(Cell {
@@ -448,7 +457,9 @@ impl Writer {
                 mice: Vec::new(),
             });
         }
-        let layers = layers.as_mut().ok_or("No hay teclado.")?;
+        let layers = layers
+            .as_mut()
+            .ok_or(tr!("No hay teclado.", "There's no keyboard."))?;
         let mouse = board.pressed & MOUSE;
         if mouse != 0 && !layers.mice.iter().any(|(known, _)| *known == mouse) {
             layers.mice.push((mouse, draw(mouse, &[])?));
@@ -688,7 +699,7 @@ mod tests {
     #[test]
     fn cada_posicion_queda_donde_dice_su_nombre() {
         let (canvas, drawn) = ((1920, 1080), (400, 200));
-        for (spot, name) in SPOTS.iter().enumerate() {
+        for (spot, name) in SPOTS.iter().map(|name| name.get()).enumerate() {
             let overlay = Overlay {
                 spot,
                 ..Overlay::default()

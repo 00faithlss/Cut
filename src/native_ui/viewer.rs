@@ -53,6 +53,24 @@ pub(super) enum ViewerEvent {
     Saved(PathBuf, bool),
     /// Copiar el tramo elegido para Discord, sin guardarlo.
     Discord(PathBuf, Box<Edit>),
+    /// Pasar al clip anterior o, con `true`, al siguiente.
+    Step(bool),
+}
+
+/// Si en la Biblioteca hay algo antes y después de lo que se está viendo.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Near {
+    pub back: bool,
+    pub ahead: bool,
+}
+
+/// Lo que un visor le deja al siguiente al cambiar de clip, para que el cambio no parpadee.
+#[derive(Clone, Default)]
+pub(super) struct Handoff {
+    pub full: bool,
+    pub stage: Bounds<Pixels>,
+    /// La miniatura, mientras llega la imagen de verdad.
+    pub poster: Option<Arc<RenderImage>>,
 }
 
 impl EventEmitter<ViewerEvent> for Viewer {}
@@ -79,6 +97,10 @@ const PLAYHEAD_REACH: f32 = 6.;
 pub(super) struct Viewer {
     entry: Arc<Entry>,
     source: Arc<Clip>,
+    near: Near,
+    /// Se llegó desde otro clip: el diálogo ya estaba en pantalla y no vuelve a entrar.
+    stepped: bool,
+    poster: Option<Arc<RenderImage>>,
     /// El mismo clip con sus paquetes de audio, que la Biblioteca no guarda.
     clip: Option<Arc<Clip>>,
     light: bool,
@@ -163,6 +185,51 @@ pub(super) fn measure(area: &Area) -> impl IntoElement {
         .size_full()
 }
 
+/// Espacio a cada lado del diálogo, donde van las flechas.
+pub(super) const STEP_SIDE: f32 = 68.;
+
+/// Ancho útil del diálogo. Se calcula en vez de medirse: al pasar a un clip de otra forma,
+/// la medida anterior haría saltar el tamaño durante un cuadro.
+pub(super) fn inner_width(dialog: Pixels, view: Pixels, side: Pixels) -> f32 {
+    f32::from(dialog.min(view - side * 2.) - px(44.)) - 2.
+}
+
+/// Flecha para pasar al clip de al lado; apagada si no hay otro. Va pegada al borde de la
+/// ventana y no al diálogo, que cambia de ancho con cada video: así se puede pulsar
+/// varias veces seguidas sin caer en otro botón.
+pub(super) fn step_button(
+    th: &Theme,
+    id: &'static str,
+    name: &'static str,
+    on: bool,
+) -> Stateful<Div> {
+    ghost(th, id)
+        // En pantalla completa queda sobre el video, que también recibe clics.
+        .occlude()
+        .w(px(40.))
+        .h(px(40.))
+        .px(px(0.))
+        .justify_center()
+        .rounded(px(14.))
+        .bg(th.menu)
+        .when(!on, |d| d.opacity(0.35).cursor_default())
+        .child(icon(name, 18., th.text))
+}
+
+/// Pone una flecha en su costado, a media altura de la ventana.
+pub(super) fn step_side(ahead: bool, button: Stateful<Div>) -> Div {
+    div()
+        .absolute()
+        .top(px(46.))
+        .bottom_0()
+        .w(px(STEP_SIDE))
+        .map(|d| if ahead { d.right_0() } else { d.left_0() })
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(button)
+}
+
 pub(super) fn keycap(th: &Theme, key: &'static str) -> Div {
     div()
         .font_family(theme::mono())
@@ -238,8 +305,55 @@ impl Viewer {
             last: Instant::now(),
             left_at: 0.,
             today: Local::now(),
+            near: Near::default(),
+            stepped: false,
+            poster: None,
             entry,
             source,
+        }
+    }
+
+    pub(super) fn path(&self) -> &PathBuf {
+        &self.entry.path
+    }
+
+    pub(super) fn set_near(&mut self, near: Near, cx: &mut Context<Self>) {
+        if self.near != near {
+            self.near = near;
+            cx.notify();
+        }
+    }
+
+    /// Lo que recibe el visor que reemplaza a este.
+    pub(super) fn handoff(&self) -> Handoff {
+        Handoff {
+            full: self.full,
+            stage: self.stage.get(),
+            poster: None,
+        }
+    }
+
+    /// Sigue donde estaba el visor anterior, sin volver a entrar.
+    pub(super) fn take_over(&mut self, from: Handoff) {
+        self.stepped = true;
+        self.full = from.full;
+        self.stage.set(from.stage);
+        self.poster = from.poster;
+    }
+
+    /// Cambiar de clip a mitad de un recorte lo perdería.
+    fn can_step(&self) -> bool {
+        !self.trimming && self.saving.is_none() && !self.picking.load(Ordering::Acquire)
+    }
+
+    fn step(&mut self, ahead: bool, cx: &mut Context<Self>) {
+        let there = if ahead {
+            self.near.ahead
+        } else {
+            self.near.back
+        };
+        if there && self.can_step() {
+            cx.emit(ViewerEvent::Step(ahead));
         }
     }
 
@@ -362,15 +476,19 @@ impl Viewer {
     fn receive(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::Shown(shot, Ok(image)) => {
-                if let Some(image) = picture(image)
-                    && let Some((_, old)) = self.shown.replace((shot, image))
-                {
-                    self.trash.push(old);
+                if let Some(image) = picture(image) {
+                    self.poster = None;
+                    if let Some((_, old)) = self.shown.replace((shot, image)) {
+                        self.trash.push(old);
+                    }
                 }
             }
             Event::Shown(_, Err(error)) => {
                 self.playing = false;
-                self.error = Some(format!("No se pudo reproducir el video. {error}"));
+                self.error = Some(trf!(
+                    "No se pudo reproducir el video. {error}",
+                    "Couldn't play the video. {error}"
+                ));
             }
             Event::Thumb(shot, image) => {
                 let i = ((shot.time / self.dur()) * STRIP as f64 - 0.5).round();
@@ -390,7 +508,12 @@ impl Viewer {
                         self.sound.play(None);
                         cx.emit(ViewerEvent::Saved(done.path, self.muted.contains(&true)));
                     }
-                    Err(error) => self.error = Some(format!("No se pudo guardar. {error}")),
+                    Err(error) => {
+                        self.error = Some(trf!(
+                            "No se pudo guardar. {error}",
+                            "Couldn't save. {error}"
+                        ))
+                    }
                 }
             }
             Event::Directory(directory) => {
@@ -602,11 +725,16 @@ impl Viewer {
         self.error = None;
         self.playing = false;
         std::thread::spawn(move || {
-            let event = match crate::export_folder::choose(owner, &current, "Guardar recorte en") {
+            let event = match crate::export_folder::choose(
+                owner,
+                &current,
+                tr!("Guardar recorte en", "Save trim to"),
+            ) {
                 Ok(Some(path)) => Some(Event::Directory(path)),
                 Ok(None) => None,
-                Err(error) => Some(Event::Error(format!(
-                    "No se pudo abrir el selector de carpetas. {error}"
+                Err(error) => Some(Event::Error(trf!(
+                    "No se pudo abrir el selector de carpetas. {error}",
+                    "Couldn't open the folder picker. {error}"
                 ))),
             };
             picking.store(false, Ordering::Release);
@@ -639,8 +767,9 @@ impl Viewer {
             return;
         }
         if discord::too_long(&self.source, self.b - self.a) {
-            self.error = Some(format!(
+            self.error = Some(trf!(
                 "Para que quepa en 20 MB, el tramo puede durar hasta {}.",
+                "To fit in 20 MB, the selection can be up to {} long.",
                 library::clock(discord::MAX_SECONDS)
             ));
             cx.notify();
@@ -798,13 +927,20 @@ impl Viewer {
             }
             "i" if self.trimming => self.mark_a(cx),
             "o" if self.trimming => self.mark_b(cx),
-            "left" => {
+            // En el recorte las flechas recorren el video; fuera de él, hace falta Mayús.
+            "left" if self.trimming || mods.shift => {
                 self.t = (self.t - 5.).max(0.);
                 cx.notify();
             }
-            "right" => {
+            "right" if self.trimming || mods.shift => {
                 self.t = (self.t + 5.).min(self.dur());
                 cx.notify();
+            }
+            // Con la tecla sostenida se abriría un video tras otro.
+            key @ ("left" | "right") => {
+                if !event.is_held {
+                    self.step(key == "right", cx);
+                }
             }
             _ => return,
         }
@@ -839,25 +975,36 @@ impl Viewer {
                 let (ic, name, sub) = if mix || track.is_mix {
                     (
                         "wave",
-                        "Mezcla".to_string(),
-                        "Juego, Discord y micrófono juntos",
+                        tr!("Mezcla", "Mix").to_string(),
+                        tr!(
+                            "Juego, Discord y micrófono juntos",
+                            "Game, Discord, and microphone together"
+                        ),
                     )
                 } else {
                     match track.kind {
                         TrackKind::Game => {
                             let name = track_name(track, &self.entry.game);
                             let (icon, sub) = if crate::clip_folder::is_launcher(&name) {
-                                ("sound", "Audio del launcher")
+                                ("sound", tr!("Audio del launcher", "Launcher audio"))
                             } else if crate::clip_folder::is_desktop_app(&name) {
-                                ("sound", "Audio de la aplicación")
+                                ("sound", tr!("Audio de la aplicación", "App audio"))
                             } else {
-                                ("game", "Audio del juego")
+                                ("game", tr!("Audio del juego", "Game audio"))
                             };
                             (icon, name, sub)
                         }
-                        TrackKind::Discord => ("discord", "Discord".into(), "Chat de voz"),
-                        TrackKind::Spotify => ("spotify", "Spotify".into(), "Música"),
-                        TrackKind::Mic => ("mic", "Micrófono".into(), "Tu voz"),
+                        TrackKind::Discord => (
+                            "discord",
+                            "Discord".into(),
+                            tr!("Chat de voz", "Voice chat"),
+                        ),
+                        TrackKind::Spotify => ("spotify", "Spotify".into(), tr!("Música", "Music")),
+                        TrackKind::Mic => (
+                            "mic",
+                            tr!("Micrófono", "Microphone").into(),
+                            tr!("Tu voz", "Your voice"),
+                        ),
                     }
                 };
                 let label = div()
@@ -972,11 +1119,16 @@ impl Viewer {
         let live = self.muted.iter().filter(|m| !**m).count();
         let mix = tracks.len() == 1 && tracks[0].is_mix;
         let tracks_label = if tracks.is_empty() {
-            "Sin audio".to_string()
+            tr!("Sin audio", "No audio").to_string()
         } else if mix {
-            if live > 0 { "Mezcla" } else { "Silenciado" }.to_string()
+            if live > 0 {
+                tr!("Mezcla", "Mix")
+            } else {
+                tr!("Silenciado", "Muted")
+            }
+            .to_string()
         } else {
-            format!("{live} de {} pistas", tracks.len())
+            trf!("{live} de {} pistas", "{live} of {} tracks", tracks.len())
         };
         let tracks_open = self.tracks_open && !self.trimming;
         let mut tracks_button = div().relative().flex_none().child(
@@ -1018,7 +1170,7 @@ impl Viewer {
                         .border_color(th.ghost_border)
                         .shadow_lg()
                         .child(
-                            widgets::mono_text("PISTAS DE AUDIO", 11., th.muted)
+                            widgets::mono_text(tr!("PISTAS DE AUDIO", "AUDIO TRACKS"), 11., th.muted)
                                 .font_weight(FontWeight::MEDIUM)
                                 .px(px(4.))
                                 .pb(px(8.)),
@@ -1035,7 +1187,7 @@ impl Viewer {
                                     .text_size(px(12.))
                                     .line_height(relative(1.5))
                                     .text_color(th.muted)
-                                    .child("Este clip se grabó en una sola pista. Para silenciar el juego, Discord o el micrófono por separado, graba con Varias pistas en Clips."),
+                                    .child(tr!("Este clip se grabó en una sola pista. Para silenciar el juego, Discord o el micrófono por separado, graba con Varias pistas en Clips.", "This clip was recorded on a single track. To mute the game, Discord, or your microphone separately, record with Multiple tracks in Clips.")),
                             )
                         })
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -1115,7 +1267,7 @@ impl Viewer {
                             th.secondary
                         },
                     ))
-                    .child("Recorte rápido")
+                    .child(tr!("Recorte rápido", "Quick trim"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_trim(cx))),
             )
             .child(
@@ -1260,20 +1412,29 @@ impl Viewer {
                 TrackKind::Game => track_name(t, &self.entry.game),
                 TrackKind::Discord => "Discord".into(),
                 TrackKind::Spotify => "Spotify".into(),
-                TrackKind::Mic => "Micrófono".into(),
+                TrackKind::Mic => tr!("Micrófono", "Microphone").into(),
             })
             .collect();
         let all_muted = !self.muted.is_empty() && names.len() == self.muted.len();
         let hint = if let Some(error) = &self.error {
             error.clone()
         } else if names.is_empty() {
-            "Se guarda como un clip nuevo junto al original.".to_string()
+            tr!(
+                "Se guarda como un clip nuevo junto al original.",
+                "Saves as a new clip next to the original."
+            )
+            .to_string()
         } else if all_muted {
-            "Se guarda como un clip nuevo junto al original, sin audio.".to_string()
+            tr!(
+                "Se guarda como un clip nuevo junto al original, sin audio.",
+                "Saves as a new clip next to the original, without audio."
+            )
+            .to_string()
         } else {
-            format!(
+            trf!(
                 "Se guarda como un clip nuevo junto al original, sin {}.",
-                names.join(" ni ")
+                "Saves as a new clip next to the original, without {}.",
+                names.join(tr!(" ni ", " or "))
             )
         };
         let tracks = self.track_rows(th, true, cx);
@@ -1307,7 +1468,7 @@ impl Viewer {
                                     .justify_between()
                                     .gap(px(12.))
                                     .child(
-                                        widgets::mono_text("RECORTE RÁPIDO", 11., th.muted)
+                                        widgets::mono_text(tr!("RECORTE RÁPIDO", "QUICK TRIM"), 11., th.muted)
                                             .font_weight(FontWeight::MEDIUM),
                                     )
                                     .child(
@@ -1317,7 +1478,7 @@ impl Viewer {
                                             .font_family(theme::mono())
                                             .text_size(px(12.))
                                             .text_color(th.secondary)
-                                            .child("Duración")
+                                            .child(tr!("Duración", "Length"))
                                             .child(
                                                 div()
                                                     .text_color(th.accent_text)
@@ -1336,7 +1497,7 @@ impl Viewer {
                                     .child(
                                         mark(
                                             "viewer-in",
-                                            "Inicio",
+                                            tr!("Inicio", "Start"),
                                             library::clock_tenths(self.a),
                                             "I",
                                         )
@@ -1345,7 +1506,7 @@ impl Viewer {
                                     .child(
                                         mark(
                                             "viewer-out",
-                                            "Fin",
+                                            tr!("Fin", "End"),
                                             library::clock_tenths(self.b),
                                             "O",
                                         )
@@ -1355,7 +1516,7 @@ impl Viewer {
                                         div()
                                             .text_size(px(12.))
                                             .text_color(th.muted)
-                                            .child("I y O marcan en el cabezal"),
+                                            .child(tr!("I y O marcan en el cabezal", "I and O mark at the playhead")),
                                     ),
                             ),
                     )
@@ -1367,7 +1528,7 @@ impl Viewer {
                             .flex_col()
                             .gap(px(4.))
                             .child(
-                                widgets::mono_text("PISTAS DE AUDIO", 11., th.muted)
+                                widgets::mono_text(tr!("PISTAS DE AUDIO", "AUDIO TRACKS"), 11., th.muted)
                                     .font_weight(FontWeight::MEDIUM)
                                     .pb(px(6.)),
                             )
@@ -1376,7 +1537,7 @@ impl Viewer {
                                     div()
                                         .text_size(px(12.))
                                         .text_color(th.muted)
-                                        .child("Este clip no tiene audio."),
+                                        .child(tr!("Este clip no tiene audio.", "This clip has no audio.")),
                                 )
                             })
                             .children(tracks)
@@ -1388,7 +1549,7 @@ impl Viewer {
                                         .line_height(relative(1.5))
                                         .text_color(th.muted)
                                         .child(
-                                            "Grabado en una sola pista: se silencia todo o nada.",
+                                            tr!("Grabado en una sola pista: se silencia todo o nada.", "Recorded on a single track: mute everything or nothing."),
                                         ),
                                 )
                             }),
@@ -1421,7 +1582,7 @@ impl Viewer {
                             .px(px(16.))
                             .rounded(px(13.))
                             .text_size(px(13.))
-                            .child("Cancelar")
+                            .child(tr!("Cancelar", "Cancel"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(cancel) = this.cancel.take() {
                                     cancel.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1440,7 +1601,7 @@ impl Viewer {
                             .text_size(px(13.))
                             .when(saving.is_some(), |d| d.opacity(0.5))
                             .child(icon("folder", 16., th.secondary))
-                            .child("Guardar en…")
+                            .child(tr!("Guardar en…", "Save to…"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.save_elsewhere(window);
                                 cx.notify();
@@ -1455,7 +1616,7 @@ impl Viewer {
                             .text_size(px(13.))
                             .when(saving.is_some(), |d| d.opacity(0.5))
                             .child(icon("discord", 16., th.secondary))
-                            .child("Copiar para Discord")
+                            .child(tr!("Copiar para Discord", "Copy for Discord"))
                             .on_click(cx.listener(|this, _, _, cx| this.copy_for_discord(cx))),
                     )
                     .child(
@@ -1468,8 +1629,8 @@ impl Viewer {
                             .when(saving.is_some(), |d| d.opacity(0.7))
                             .child(icon("save", 16., th.on_accent))
                             .child(match saving {
-                                Some(p) => format!("Guardando… {} %", (p * 100.).round() as u32),
-                                None => "Guardar recorte".to_string(),
+                                Some(p) => trf!("Guardando… {} %", "Saving… {}%", (p * 100.).round() as u32),
+                                None => tr!("Guardar recorte", "Save trim").to_string(),
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.save();
@@ -1497,9 +1658,25 @@ impl Render for Viewer {
         // En el recorte el video cede alto para que el panel quepa entero.
         let trim_h = (f32::from(view.height) - f32::from(px(46. + 40. + 42. + 54. + 40. + 330.)))
             .clamp(f32::from(px(120.)), f32::from(px(288.)));
+        // El diálogo crece con la ventana hasta donde el video entra entero.
+        let dialog_w = if trim {
+            px(1060.)
+        } else {
+            let room = f32::from(view.height) - f32::from(px(46. + 40. + 42. + 36. + 44. + 60.));
+            px(940.).max(gpui::px(room * aspect).min(view.width * 0.86) + px(46.))
+        };
+        let near = self.near;
+        let can_step = self.can_step();
+        let steps = (near.back || near.ahead) && !trim;
+        let side = px(if steps { STEP_SIDE } else { 20. });
         // Tamaño del video dentro del espacio que le toca.
         let stage = self.stage.get().size;
-        let sw = f32::from(stage.width).max(1.);
+        let sw = if full {
+            f32::from(stage.width)
+        } else {
+            inner_width(dialog_w, view.width, side)
+        }
+        .max(1.);
         let (vw, vh) = if full {
             let sh = f32::from(stage.height).max(1.);
             let w = sw.min(sh * aspect);
@@ -1520,14 +1697,11 @@ impl Render for Viewer {
             let w = sw.min(room * aspect);
             (w, w / aspect)
         };
-        // El diálogo crece con la ventana hasta donde el video entra entero.
-        let dialog_w = if trim {
-            px(1060.)
-        } else {
-            let room = f32::from(view.height) - f32::from(px(46. + 40. + 42. + 36. + 44. + 60.));
-            px(940.).max(gpui::px(room * aspect).min(view.width * 0.86) + px(46.))
-        };
-        let image = self.shown.as_ref().map(|(_, i)| i.clone());
+        let image = self
+            .shown
+            .as_ref()
+            .map(|(_, i)| i.clone())
+            .or_else(|| self.poster.clone());
         let silent = !self.muted.is_empty() && self.muted.iter().all(|m| *m);
         let video_area = self.video.clone();
         let video = div()
@@ -1604,7 +1778,7 @@ impl Render for Viewer {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(hex(0xF2F2EF))
                         .child(icon("mute", 13., hex(0xF2F2EF)))
-                        .child("Sin audio"),
+                        .child(tr!("Sin audio", "No audio")),
                 )
             })
             .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx)));
@@ -1648,9 +1822,9 @@ impl Render for Viewer {
             r.fps,
             library::size(entry.bytes),
             match self.source.tracks.len() {
-                0 => "sin audio".to_string(),
-                1 => "audio en una pista".to_string(),
-                n => format!("audio en {n} pistas"),
+                0 => tr!("sin audio", "no audio").to_string(),
+                1 => tr!("audio en una pista", "audio on one track").to_string(),
+                n => trf!("audio en {n} pistas", "audio on {n} tracks"),
             }
         );
         let header = div()
@@ -1695,7 +1869,7 @@ impl Render for Viewer {
                     .gap(px(10.))
                     .rounded(px(12.))
                     .child(icon("scissors", 15., th.secondary))
-                    .child("Abrir en el editor")
+                    .child(tr!("Abrir en el editor", "Open in editor"))
                     .child(keycap(&th, "E"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sound.play(None);
@@ -1715,6 +1889,7 @@ impl Render for Viewer {
             );
         let controls = self.controls(&th, cx);
         let panel = trim.then(|| self.trim_panel(&th, cx));
+        let stepped = self.stepped;
         let dialog = div()
             .id("viewer")
             .track_focus(&self.focus)
@@ -1752,6 +1927,8 @@ impl Render for Viewer {
             .children(panel);
         div()
             .id("viewer-scrim")
+            // Lo que queda detrás no recibe clics, ruedas ni el paso del mouse.
+            .occlude()
             .size_full()
             // La barra de título de Cut queda encima; el reproductor empieza debajo.
             .pt(px(46.))
@@ -1762,25 +1939,33 @@ impl Render for Viewer {
             .font_family(theme::sans())
             .text_size(px(16.))
             .bg(if full { hex(0x050505) } else { th.modal_scrim })
-            .when(!full, |d| d.px(px(20.)).pb(px(20.)).pt(px(46. + 20.)))
+            .when(!full, |d| d.px(side).pb(px(20.)).pt(px(46. + 20.)))
             // Fuera del diálogo: el arrastre sigue aunque el puntero salga de él.
             .on_mouse_move(cx.listener(Self::drag_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::drag_end))
             .child(dialog.with_animation(
                 "viewer-in",
                 Animation::new(Duration::from_millis(450)),
-                |el, d| {
-                    let k = widgets::ease_out(d);
+                move |el, d| {
+                    let k = if stepped { 1. } else { widgets::ease_out(d) };
                     el.opacity(k).mt(px(16. * (1. - k)))
                 },
             ))
+            .when(steps, |d| {
+                let back = step_button(&th, "viewer-back", "chevl", near.back && can_step)
+                    .on_click(cx.listener(|this, _, _, cx| this.step(false, cx)));
+                let ahead = step_button(&th, "viewer-ahead", "chevr", near.ahead && can_step)
+                    .on_click(cx.listener(|this, _, _, cx| this.step(true, cx)));
+                d.child(step_side(false, back))
+                    .child(step_side(true, ahead))
+            })
     }
 }
 
 /// Nombre de una pista de juego: el del programa grabado, o el juego del clip.
 fn track_name(track: &crate::editor::clip::AudioTrack, game: &str) -> String {
     let name = track.name.trim();
-    if name.is_empty() || name.eq_ignore_ascii_case("juego") {
+    if name.is_empty() || name.eq_ignore_ascii_case("juego") || name.eq_ignore_ascii_case("game") {
         game.to_string()
     } else {
         name.to_string()

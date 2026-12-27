@@ -48,7 +48,7 @@ pub fn safe_game_name(title: &str) -> String {
         .collect();
     let clean = clean.trim_matches([' ', '.', '_']);
     if clean.is_empty() {
-        "Juego".to_owned()
+        tr!("Juego", "Game").to_owned()
     } else {
         clean.to_owned()
     }
@@ -130,7 +130,10 @@ pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
         if error.code() == ERROR_ALREADY_EXISTS.to_hresult() {
             io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                "Ya hay un archivo con ese nombre en la carpeta.",
+                tr!(
+                    "Ya hay un archivo con ese nombre en la carpeta.",
+                    "There's already a file with that name in the folder."
+                ),
             )
         } else {
             io::Error::other(error)

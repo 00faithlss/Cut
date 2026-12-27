@@ -9,6 +9,7 @@ use ::mp4::{
     AacConfig, AvcConfig, Bytes, ChannelConfig, Mp4Config, Mp4Sample, Mp4Writer, TrackConfig,
 };
 
+use crate::editor::clip::MIX;
 use crate::{
     audio::History,
     codec::{Codec, Parameters},
@@ -137,7 +138,7 @@ impl Mux {
         bytes: Vec<u8>,
     ) -> Result<()> {
         if bytes.is_empty() {
-            return Err("Paquete de video sin datos.".into());
+            return Err(tr!("Paquete de video sin datos.", "Video packet with no data.").into());
         }
         self.writer.write_sample(
             1,
@@ -342,15 +343,18 @@ pub fn write(
     let origin = frames
         .first()
         .filter(|frame| frame.is_keyframe)
-        .ok_or("Falta un fotograma clave.")?
+        .ok_or(tr!("Falta un fotograma clave.", "A keyframe is missing."))?
         .timestamp;
-    let end = frames.last().ok_or("Falta video.")?.timestamp
+    let end = frames
+        .last()
+        .ok_or(tr!("Falta video.", "Video is missing."))?
+        .timestamp
         + Duration::from_nanos(1_000_000_000 / u64::from(video.fps));
     let silence;
     let tracks: Vec<_> = match audio {
         Audio::Mixed(mix) => {
             silence = History {
-                name: "Mezcla".into(),
+                name: MIX.get().into(),
                 channels: 2,
                 packets: Default::default(),
                 wave: Default::default(),
@@ -368,8 +372,8 @@ pub fn write(
                 })
                 .collect();
             tracks.sort_by(|a, b| {
-                (a.name != "Mezcla")
-                    .cmp(&(b.name != "Mezcla"))
+                (!MIX.is(&a.name))
+                    .cmp(&!MIX.is(&b.name))
                     .then_with(|| a.name.cmp(&b.name))
             });
             tracks
@@ -663,7 +667,10 @@ fn atom(kind: &[u8; 4], data: &[u8]) -> io::Result<Vec<u8>> {
 fn invalid_atoms() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "El índice MP4 de Media Foundation tiene una estructura inesperada.",
+        tr!(
+            "El índice MP4 de Media Foundation tiene una estructura inesperada.",
+            "The Media Foundation MP4 index has an unexpected structure."
+        ),
     )
 }
 
