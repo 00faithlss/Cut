@@ -38,6 +38,12 @@ pub fn ease_out(t: f32) -> f32 {
     1. - (1. - t).powi(5)
 }
 
+/// Vuelve a dibujar con una medida recién tomada. Mientras se dibuja, `refresh` no
+/// hace nada: hay que pedirlo para el cuadro siguiente.
+pub fn redraw_measured(window: &Window) {
+    window.on_next_frame(|window, _| window.refresh());
+}
+
 pub fn icon(name: &str, size_px: f32, color: Hsla) -> Svg {
     svg()
         .path(format!("icons/{name}.svg"))

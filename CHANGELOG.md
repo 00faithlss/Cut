@@ -6,6 +6,7 @@
 - **De un clip a otro.** Con un clip o un pantallazo abierto, pasa al anterior o al siguiente con las flechas del teclado o los botones de los lados. Para retroceder o avanzar 5 segundos en el video, usa Mayús y las flechas.
 - **Un sonido para cada cosa.** Los clips, los clips cortos y los pantallazos ahora suenan distinto, para que sepas qué guardaste sin salir del juego. Puedes apagar los sonidos en Ajustes › Grabación.
 - **Sin clics en el fondo.** Corregimos un error de la Biblioteca que dejaba usar los botones de atrás, como Ordenar, mientras veías un clip o un pantallazo.
+- **Avisos más claros.** Si un clip está dañado o ya no está en su carpeta, la Biblioteca te lo dice en vez de mostrarlo en negro. Los avisos de abajo se quitan solos después de unos segundos.
 - **Cut tiene nueva dirección.** La página ahora es cutreplay.cl, y los enlaces de la app te llevan ahí.
 
 ## 1.0.1

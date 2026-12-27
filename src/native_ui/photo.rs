@@ -750,7 +750,7 @@ impl Render for PhotoViewer {
                     move |bounds, window, _| {
                         if stage_area.get().size != bounds.size {
                             stage_area.set(bounds);
-                            window.refresh();
+                            widgets::redraw_measured(window);
                         }
                     },
                     |_, _, _, _| {},

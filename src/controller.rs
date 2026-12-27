@@ -365,6 +365,9 @@ pub struct State {
     /// El juego que mantiene encendido el replay.
     pub game: Option<String>,
     pub notice: String,
+    /// Cuántos avisos van: el mismo texto dos veces son dos avisos.
+    #[serde(default)]
+    pub noticed: u64,
     pub directory: PathBuf,
     /// Dónde se guardan los pantallazos.
     pub photos: PathBuf,
@@ -398,6 +401,10 @@ impl State {
             .map(|source| (source.id.clone(), source.label.clone()))
             .chain([("mic".into(), tr!("Micrófono", "Microphone").into())])
             .collect()
+    }
+    fn say(&mut self, message: impl Into<String>) {
+        self.notice = message.into();
+        self.noticed = self.noticed.wrapping_add(1);
     }
 }
 
@@ -543,6 +550,7 @@ impl Controller {
             recorded: String::new(),
             game: None,
             notice: tr!("Preparando captura…", "Preparing capture…").into(),
+            noticed: 0,
             directory: folder_path(Folder::Clips),
             photos: folder_path(Folder::Photos),
             hotkey: crate::hotkey::Binding::load(),
@@ -587,7 +595,7 @@ impl Controller {
         }
     }
     pub(crate) fn notice(&self, message: impl Into<String>) {
-        self.change(|s| s.notice = message.into());
+        self.change(|s| s.say(message));
     }
     /// Un aviso para la ventana que también queda en el registro.
     fn warn(&self, message: impl Into<String>) {
@@ -812,7 +820,7 @@ impl Controller {
                         self.change(|s| {
                             s.profile = profile.clone();
                             if !paused {
-                                s.notice = tr!("Preparando replay…", "Preparing replay…").into();
+                                s.say(tr!("Preparando replay…", "Preparing replay…"));
                             }
                         });
                         if let Ok(bytes) = serde_json::to_vec_pretty(&StoredCapture {
@@ -1112,8 +1120,11 @@ impl Controller {
                                 crate::hotkey::refresh_mouse_hook();
                                 self.change(|s| {
                                     s.hotkey = value;
-                                    s.notice =
-                                        trf!("Guardar clip → {}", "Save clip → {}", value.label());
+                                    s.say(trf!(
+                                        "Guardar clip → {}",
+                                        "Save clip → {}",
+                                        value.label()
+                                    ));
                                 });
                             }
                             Err(e) => self.warn(trf!(
@@ -1165,7 +1176,7 @@ impl Controller {
                         self.change(|s| {
                             s.hotkey = save;
                             s.settings = next;
-                            s.notice = trf!(
+                            s.say(trf!(
                                 "Atajos guardados: guardar {} · hablar {}",
                                 "Shortcuts saved: save {} · talk {}",
                                 save.label(),
@@ -1173,7 +1184,7 @@ impl Controller {
                                     || tr!("desactivado", "off").into(),
                                     |key| key.label()
                                 )
-                            );
+                            ));
                         });
                     }
                     Command::MicPreview(enabled) => {
@@ -1538,11 +1549,10 @@ impl Controller {
                                     s.check = Check::Current;
                                     if s.update.is_some() {
                                         s.check = Check::Idle;
-                                        s.notice = tr!(
+                                        s.say(tr!(
                                             "Hay una actualización disponible.",
                                             "There's an update available."
-                                        )
-                                        .into();
+                                        ));
                                     }
                                 });
                                 if let Some(release) = found
@@ -1896,7 +1906,7 @@ impl Controller {
                         s.tape = tape;
                         s.notices = notices;
                         if let Some(error) = error {
-                            s.notice = error;
+                            s.say(error);
                         }
                     });
                 }

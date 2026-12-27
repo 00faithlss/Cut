@@ -38,7 +38,7 @@ struct Step {
     art: fn(&Theme) -> Div,
 }
 
-const STEPS: [Step; 5] = [
+const STEPS: [Step; 6] = [
     Step {
         name: text("Idioma", "Language"),
         title: text("Cut en inglés", "Cut in English"),
@@ -153,6 +153,35 @@ const STEPS: [Step; 5] = [
                         "sliders",
                         text("El fondo", "The background"),
                         text("Espera a que lo cierres", "Waits until you close it"),
+                        false,
+                    ),
+                ],
+            )
+        },
+    },
+    Step {
+        name: text("Avisos", "Notices"),
+        title: text("Avisos más claros", "Clearer notices"),
+        body: text(
+            "Si un clip está dañado o ya no está en su carpeta, la Biblioteca te lo dice en vez de mostrarlo en negro. Los avisos de abajo se quitan solos después de unos segundos.",
+            "If a clip is damaged or no longer in its folder, the Library tells you instead of showing it black. The notices at the bottom go away on their own after a few seconds.",
+        ),
+        action: text("Ir a la Biblioteca", "Go to Library"),
+        go: Go::To(Tab::Library),
+        art: |th| {
+            rows(
+                th,
+                &[
+                    (
+                        "alert",
+                        text("Un clip dañado", "A damaged clip"),
+                        text("Te dice qué pasó", "Tells you what happened"),
+                        true,
+                    ),
+                    (
+                        "clock",
+                        text("Un aviso", "A notice"),
+                        text("Se quita solo", "Goes away on its own"),
                         false,
                     ),
                 ],

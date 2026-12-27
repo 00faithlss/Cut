@@ -17,6 +17,7 @@ use crate::{
         overlay::{Overlay, Show},
         player::{Play, Screen, Shot, Sound, Thumbs},
     },
+    lang::{Label, text},
     library::{self, Entry, Local},
 };
 use gpui::{prelude::*, *};
@@ -39,6 +40,15 @@ static LAST_FOLDER: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// Cuadros de la tira del recorte.
 const STRIP: usize = 8;
 const STRIP_SIZE: (u32, u32) = (192, 108);
+
+const MISSING: Label = text(
+    "El archivo ya no está en su carpeta.",
+    "The file is no longer in its folder.",
+);
+const DAMAGED: Label = text(
+    "Puede estar dañado o incompleto.",
+    "It may be damaged or incomplete.",
+);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -137,6 +147,8 @@ pub(super) struct Viewer {
     /// El selector de «Guardar en…» está abierto.
     picking: Arc<AtomicBool>,
     error: Option<String>,
+    /// Por qué no se ve el video, para decirlo en su lugar.
+    failed: Option<Label>,
     scale: f32,
     last: Instant,
     /// Dónde quedó la reproducción en el último refresco.
@@ -301,6 +313,7 @@ impl Viewer {
             cancel: None,
             picking: Arc::default(),
             error: None,
+            failed: None,
             scale: window.scale_factor(),
             last: Instant::now(),
             left_at: 0.,
@@ -478,13 +491,23 @@ impl Viewer {
             Event::Shown(shot, Ok(image)) => {
                 if let Some(image) = picture(image) {
                     self.poster = None;
+                    self.failed = None;
                     if let Some((_, old)) = self.shown.replace((shot, image)) {
                         self.trash.push(old);
                     }
                 }
             }
             Event::Shown(_, Err(error)) => {
+                // Cada salto en la línea de tiempo vuelve a pedir la imagen: anotarlo una vez.
+                if self.failed.is_none() {
+                    crate::log_warn!("Reproductor: {error}");
+                }
                 self.playing = false;
+                self.failed = Some(if self.source.path.exists() {
+                    DAMAGED
+                } else {
+                    MISSING
+                });
                 self.error = Some(trf!(
                     "No se pudo reproducir el video. {error}",
                     "Couldn't play the video. {error}"
@@ -627,7 +650,20 @@ impl Viewer {
         }
     }
 
+    /// Vuelve a pedir el clip que no se pudo ver: el archivo puede haber regresado.
+    fn retry(&mut self) {
+        self.failed = None;
+        self.error = None;
+        self.asked = None;
+        if self.clip.is_none() {
+            job::open(self.source.path.clone(), self.tx.clone());
+        }
+    }
+
     fn toggle_play(&mut self, cx: &mut Context<Self>) {
+        if self.failed.is_some() {
+            self.retry();
+        }
         if !self.playing {
             if self.trimming && (self.t < self.a || self.t >= self.b - 0.05) {
                 self.t = self.a;
@@ -1734,7 +1770,40 @@ impl Render for Viewer {
                 .left_0()
                 .size_full(),
             )
-            .when(!self.playing, |d| {
+            .when_some(self.failed, |d, why| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.))
+                        .px(px(24.))
+                        .text_center()
+                        .bg(hex(0x050505))
+                        .child(
+                            div()
+                                .text_size(px(15.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(hex(0xF2F2EF))
+                                .child(tr!(
+                                    "No se pudo reproducir este clip",
+                                    "Couldn't play this clip"
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(hexa(0xF2F2EF, 0.66))
+                                .child(why.get()),
+                        ),
+                )
+            })
+            .when(!self.playing && self.failed.is_none(), |d| {
                 d.child(
                     div()
                         .absolute()
@@ -1794,7 +1863,7 @@ impl Render for Viewer {
                     move |bounds, window, _| {
                         if stage_area.get().size != bounds.size {
                             stage_area.set(bounds);
-                            window.refresh();
+                            widgets::redraw_measured(window);
                         }
                     },
                     |_, _, _, _| {},
