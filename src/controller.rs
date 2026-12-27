@@ -368,6 +368,9 @@ pub struct State {
     /// Cuántos avisos van: el mismo texto dos veces son dos avisos.
     #[serde(default)]
     pub noticed: u64,
+    /// El aviso dice por qué la captura no graba: se queda hasta que vuelva.
+    #[serde(default)]
+    pub failing: bool,
     pub directory: PathBuf,
     /// Dónde se guardan los pantallazos.
     pub photos: PathBuf,
@@ -405,6 +408,7 @@ impl State {
     fn say(&mut self, message: impl Into<String>) {
         self.notice = message.into();
         self.noticed = self.noticed.wrapping_add(1);
+        self.failing = false;
     }
 }
 
@@ -476,6 +480,8 @@ pub enum Command {
     Logs,
     /// Un aviso para la ventana, sin anotarlo en el registro.
     Notice(String),
+    /// Una ventana ya mostró el aviso con ese número: no hace falta repetirlo.
+    NoticeSeen(u64),
     /// Encender, apagar o borrar la medición del consumo.
     Telemetry(crate::telemetry::Order),
 }
@@ -551,6 +557,7 @@ impl Controller {
             game: None,
             notice: tr!("Preparando captura…", "Preparing capture…").into(),
             noticed: 0,
+            failing: false,
             directory: folder_path(Folder::Clips),
             photos: folder_path(Folder::Photos),
             hotkey: crate::hotkey::Binding::load(),
@@ -907,7 +914,10 @@ impl Controller {
                                 }
                                 Err(e) => {
                                     crate::log_error!("No se pudo iniciar el replay: {e}");
-                                    self.notice(e.to_string());
+                                    self.change(|s| {
+                                        s.say(e.to_string());
+                                        s.failing = true;
+                                    });
                                 }
                             }
                         }
@@ -928,7 +938,10 @@ impl Controller {
                                 replay.pause();
                             }
                             crate::log_info!("Se pausó la captura.");
-                            self.change(|s| s.paused = true);
+                            self.change(|s| {
+                                s.paused = true;
+                                s.notice.clear();
+                            });
                         } else {
                             crate::log_info!("Se reanudó la captura.");
                             self.change(|s| s.paused = false);
@@ -1438,6 +1451,11 @@ impl Controller {
                         self.notice(error);
                     }
                     Command::Notice(message) => self.notice(message),
+                    Command::NoticeSeen(number) => self.change(|s| {
+                        if s.noticed == number {
+                            s.notice.clear();
+                        }
+                    }),
                     Command::Logs => {
                         if let Err(e) = crate::export_folder::open(&crate::logs::directory()) {
                             self.warn(trf!(
@@ -1875,6 +1893,7 @@ impl Controller {
             if visible {
                 let (buffer_bytes, fresh_fps) = replay.as_ref().map_or((0, None), Replay::metrics);
                 let (seconds, error) = replay.as_ref().map_or((0, None), Replay::status);
+                let error = error.filter(|_| !paused);
                 let waves = replay
                     .as_ref()
                     .filter(|_| active)
@@ -1905,8 +1924,11 @@ impl Controller {
                         s.waves = waves;
                         s.tape = tape;
                         s.notices = notices;
-                        if let Some(error) = error {
+                        if let Some(error) = error
+                            && error != s.notice
+                        {
                             s.say(error);
+                            s.failing = true;
                         }
                     });
                 }

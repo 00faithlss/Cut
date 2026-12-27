@@ -491,7 +491,7 @@ impl Viewer {
             Event::Shown(shot, Ok(image)) => {
                 if let Some(image) = picture(image) {
                     self.poster = None;
-                    self.failed = None;
+                    self.recover();
                     if let Some((_, old)) = self.shown.replace((shot, image)) {
                         self.trash.push(old);
                     }
@@ -650,11 +650,13 @@ impl Viewer {
         }
     }
 
-    /// Vuelve a pedir el clip que no se pudo ver: el archivo puede haber regresado.
-    fn retry(&mut self) {
-        self.failed = None;
+    /// Después de un fallo, vuelve a pedir lo que falta: el archivo puede haber regresado.
+    fn recover(&mut self) {
+        if self.failed.take().is_none() {
+            return;
+        }
         self.error = None;
-        self.asked = None;
+        self.strip_asked = false;
         if self.clip.is_none() {
             job::open(self.source.path.clone(), self.tx.clone());
         }
@@ -662,7 +664,8 @@ impl Viewer {
 
     fn toggle_play(&mut self, cx: &mut Context<Self>) {
         if self.failed.is_some() {
-            self.retry();
+            self.recover();
+            self.asked = None;
         }
         if !self.playing {
             if self.trimming && (self.t < self.a || self.t >= self.b - 0.05) {
