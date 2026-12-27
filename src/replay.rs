@@ -289,7 +289,13 @@ impl Replay {
                         .unwrap()
                         .error
                         .clone()
-                        .unwrap_or_else(|| "El codificador no pudo iniciar a tiempo.".into())
+                        .unwrap_or_else(|| {
+                            tr!(
+                                "El codificador no pudo iniciar a tiempo.",
+                                "The encoder couldn't start in time."
+                            )
+                            .into()
+                        })
                         .into());
                 }
             };
@@ -395,12 +401,22 @@ impl Replay {
         let (width, height) = self.profile.dimensions()?;
         let data = self.data.lock().unwrap();
         if let Some(error) = &data.error {
-            return Err(format!("La captura se interrumpió. {error}").into());
+            return Err(trf!(
+                "La captura se interrumpió. {error}",
+                "Capture was interrupted. {error}"
+            )
+            .into());
         }
         if data.frames().take(2).count() < 2 || !data.parameters.ready() {
-            return Err("Todavía no hay suficientes fotogramas para guardar un clip.".into());
+            return Err(tr!(
+                "Todavía no hay suficientes fotogramas para guardar un clip.",
+                "There aren't enough frames yet to save a clip."
+            )
+            .into());
         }
-        let (_, latest) = data.timestamps().ok_or("El replay está vacío.")?;
+        let (_, latest) = data
+            .timestamps()
+            .ok_or(tr!("El replay está vacío.", "The replay is empty."))?;
         check_freshness(latest, self.clock.now()?)?;
         let parameters = data.parameters.clone();
         let samples: Vec<_> = data.last_frames(last).cloned().collect();
@@ -645,9 +661,12 @@ fn record(
                 Ok(())
             })?;
         let result = record_frames(request, stop, tx, clock, ready, data);
-        history
-            .join()
-            .map_err(|_| "Se interrumpió el historial de video.")??;
+        history.join().map_err(|_| {
+            tr!(
+                "Se interrumpió el historial de video.",
+                "The video history was interrupted."
+            )
+        })??;
         result
     })
 }
@@ -690,7 +709,7 @@ fn record_frames(
         windows::Win32::System::Threading::THREAD_PRIORITY_HIGHEST,
     );
     let mut capture = Capture::open(target, include_cursor, config.fps)
-        .map_err(|error| format!("Captura: {error}"))?;
+        .map_err(|error| trf!("Captura: {error}", "Capture: {error}"))?;
     crate::priority::boost_gpu(capture.device());
     let (mut encoder, config, software) =
         Encoder::select(capture.device(), config, codec, force_software)?;
@@ -713,9 +732,12 @@ fn record_frames(
     let (mut nv12, mut layer) = scaling(&capture, source_size, include_cursor, target, &config)?;
     let mut painter = Painter::new(capture.device(), &config);
     let timer = FrameTimer::new();
-    ready
-        .send((config, codec, software))
-        .map_err(|_| "Se canceló el inicio de la captura.")?;
+    ready.send((config, codec, software)).map_err(|_| {
+        tr!(
+            "Se canceló el inicio de la captura.",
+            "Capture startup was canceled."
+        )
+    })?;
     let mut packets = Vec::new();
     let interval = Duration::from_nanos(1_000_000_000 / u64::from(config.fps));
     let mut next = Duration::ZERO;
@@ -731,25 +753,42 @@ fn record_frames(
     let mut stats = CaptureStats::new(config.fps);
     while !stop.load(Ordering::Relaxed) {
         stats.report(data);
-        encoder
-            .poll(&mut packets)
-            .map_err(|error| format!("Salida del codificador {}: {error}", codec.name()))?;
+        encoder.poll(&mut packets).map_err(|error| {
+            trf!(
+                "Salida del codificador {}: {error}",
+                "{} encoder output: {error}",
+                codec.name()
+            )
+        })?;
         for packet in packets.drain(..) {
             let parameters = packet.is_keyframe.then(|| encoder.parameters.clone());
-            tx.send((packet, parameters))
-                .map_err(|_| "Se cerró el historial de video.")?;
+            tx.send((packet, parameters)).map_err(|_| {
+                tr!(
+                    "Se cerró el historial de video.",
+                    "The video history closed."
+                )
+            })?;
             has_output = true;
         }
         if !has_output && initial.elapsed() > Duration::from_secs(8) {
-            return Err(format!("El codificador no entregó fotogramas {}.", codec.name()).into());
+            return Err(trf!(
+                "El codificador no entregó fotogramas {}.",
+                "The encoder didn't deliver any {} frames.",
+                codec.name()
+            )
+            .into());
         }
         while encoder.accepts_input() {
             let Some((frame, timestamp)) = prepared.pop_front() else {
                 break;
             };
-            encoder
-                .submit(&frame, timestamp)
-                .map_err(|error| format!("Entrada del codificador {}: {error}", codec.name()))?;
+            encoder.submit(&frame, timestamp).map_err(|error| {
+                trf!(
+                    "Entrada del codificador {}: {error}",
+                    "{} encoder input: {error}",
+                    codec.name()
+                )
+            })?;
         }
         let now = clock.now()?;
         let mut advanced = false;
@@ -769,7 +808,7 @@ fn record_frames(
                 generation = capture.generation();
                 let size = capture.size();
                 (nv12, layer) = scaling(&capture, size, include_cursor, target, &config)
-                    .map_err(|error| format!("Captura: {error}"))?;
+                    .map_err(|error| trf!("Captura: {error}", "Capture: {error}"))?;
                 crate::log_info!(
                     "Captura: origen {}x{} → {}x{} tras reabrir la pantalla.",
                     source_size.0,
@@ -872,7 +911,11 @@ fn record_frames(
                 }
                 if prepared.is_empty() && encoder.accepts_input() {
                     encoder.submit(&input, next).map_err(|error| {
-                        format!("Entrada del codificador {}: {error}", codec.name())
+                        trf!(
+                            "Entrada del codificador {}: {error}",
+                            "{} encoder input: {error}",
+                            codec.name()
+                        )
                     })?;
                 } else {
                     prepared.push_back((input, next));

@@ -313,7 +313,7 @@ fn validate_shortcuts(
     if talk.is_some_and(|talk| !talk.valid_talk() || talk == save || !registered) {
         return Err(tr!(
             "Elige un atajo de voz válido y distinto al de guardar.",
-            "Choose a valid talk shortcut that's different from the save one."
+            "Choose a valid push-to-talk shortcut that's different from the save shortcut."
         ));
     }
     Ok(())
@@ -1086,7 +1086,7 @@ impl Controller {
                         }) {
                             self.notice(tr!(
                                 "Elige un atajo de voz válido y distinto al de guardar.",
-                                "Choose a valid talk shortcut that's different from the save one."
+                                "Choose a valid push-to-talk shortcut that's different from the save shortcut."
                             ));
                             continue;
                         }
@@ -1485,6 +1485,7 @@ impl Controller {
                             self.change(|s| {
                                 s.window_capture = window_capture();
                                 s.notice.clear();
+                                s.recorded.clear();
                             });
                         }
                     }
