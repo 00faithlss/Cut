@@ -164,7 +164,7 @@ const STEPS: [Step; 6] = [
         title: text("Avisos más claros", "Clearer notices"),
         body: text(
             "Si un clip está dañado o ya no está en su carpeta, la Biblioteca te lo dice en vez de mostrarlo en negro. Los avisos de abajo se quitan solos después de unos segundos.",
-            "If a clip is damaged or no longer in its folder, the Library tells you instead of showing it black. The notices at the bottom go away on their own after a few seconds.",
+            "If a clip is damaged or no longer in its folder, the Library tells you instead of showing a black screen. The notices at the bottom go away on their own after a few seconds.",
         ),
         action: text("Ir a la Biblioteca", "Go to Library"),
         go: Go::To(Tab::Library),

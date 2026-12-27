@@ -476,6 +476,8 @@ pub enum Command {
     Logs,
     /// Un aviso para la ventana, sin anotarlo en el registro.
     Notice(String),
+    /// Una ventana ya mostró el aviso con ese número: no hace falta repetirlo.
+    NoticeSeen(u64),
     /// Encender, apagar o borrar la medición del consumo.
     Telemetry(crate::telemetry::Order),
 }
@@ -928,7 +930,10 @@ impl Controller {
                                 replay.pause();
                             }
                             crate::log_info!("Se pausó la captura.");
-                            self.change(|s| s.paused = true);
+                            self.change(|s| {
+                                s.paused = true;
+                                s.notice.clear();
+                            });
                         } else {
                             crate::log_info!("Se reanudó la captura.");
                             self.change(|s| s.paused = false);
@@ -1438,6 +1443,11 @@ impl Controller {
                         self.notice(error);
                     }
                     Command::Notice(message) => self.notice(message),
+                    Command::NoticeSeen(number) => self.change(|s| {
+                        if s.noticed == number {
+                            s.notice.clear();
+                        }
+                    }),
                     Command::Logs => {
                         if let Err(e) = crate::export_folder::open(&crate::logs::directory()) {
                             self.warn(trf!(
@@ -1875,6 +1885,7 @@ impl Controller {
             if visible {
                 let (buffer_bytes, fresh_fps) = replay.as_ref().map_or((0, None), Replay::metrics);
                 let (seconds, error) = replay.as_ref().map_or((0, None), Replay::status);
+                let error = error.filter(|_| !paused);
                 let waves = replay
                     .as_ref()
                     .filter(|_| active)
@@ -1905,7 +1916,9 @@ impl Controller {
                         s.waves = waves;
                         s.tape = tape;
                         s.notices = notices;
-                        if let Some(error) = error {
+                        if let Some(error) = error
+                            && error != s.notice
+                        {
                             s.say(error);
                         }
                     });
