@@ -243,7 +243,8 @@ mod tests {
     fn el_idioma_del_instalador_conserva_los_demas_ajustes_de_fabrica() {
         let prefs: Preferences = serde_json::from_str(r#"{"language":"english"}"#).unwrap();
         assert_eq!(prefs.language, crate::lang::Language::English);
-        assert!(prefs.tutorial && prefs.sound && prefs.seen_version.is_empty());
+        assert!(prefs.sound && prefs.seen_version.is_empty());
+        assert!(!prefs.needs_news(false, "2.0.0"));
         let prefs: Preferences = serde_json::from_str(r#"{"language":"spanish"}"#).unwrap();
         assert_eq!(prefs.language, crate::lang::Language::Spanish);
     }
