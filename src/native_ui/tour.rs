@@ -37,109 +37,51 @@ struct Step {
     art: fn(&Theme) -> Div,
 }
 
-const STEPS: [Step; 6] = [
+const STEPS: [Step; 3] = [
     Step {
-        name: "Editor",
-        title: "Sonido y video a la par",
-        body: "Corregimos un fallo que podía cortar el sonido del Editor y dejarlo atrasado respecto de la imagen, sobre todo al avanzar por la línea de tiempo.",
+        name: "Flechas",
+        title: "De un clip a otro",
+        body: "Con un clip o un pantallazo abierto, pasa al anterior o al siguiente con las flechas del teclado o los botones de los lados. Para retroceder o avanzar 5 segundos en el video, usa Mayús y las flechas.",
         action: "Ir a la Biblioteca",
         go: Go::To(Tab::Library),
         art: |th| {
             rows(
                 th,
                 &[
-                    ("clock", "Línea de tiempo", "Avanza el clip", false),
-                    ("sound", "Sonido", "Junto a la imagen", true),
+                    ("chevl", "Flecha izquierda", "El clip anterior", false),
+                    ("chevr", "Flecha derecha", "El clip siguiente", true),
                 ],
             )
         },
     },
     Step {
-        name: "Discord",
-        title: "Copiar un tramo para Discord",
-        body: "En Recorte rápido, elige una parte del clip y cópiala lista para pegar en Discord, sin guardar un clip nuevo en la Biblioteca.",
+        name: "Biblioteca",
+        title: "Sin clics en el fondo",
+        body: "Corregimos un error de la Biblioteca que dejaba usar los botones de atrás, como Ordenar, mientras veías un clip o un pantallazo.",
         action: "Ir a la Biblioteca",
         go: Go::To(Tab::Library),
         art: |th| {
             rows(
                 th,
                 &[
-                    ("scissors", "Recorte rápido", "Elige el tramo", false),
-                    ("discord", "Copiar para Discord", "Pega con Ctrl V", true),
+                    ("play", "Ves un clip", "Sus controles responden", true),
+                    ("sliders", "El fondo", "Espera a que lo cierres", false),
                 ],
             )
         },
     },
     Step {
-        name: "Rendimiento",
-        title: "Cut descansa si no estás",
-        body: "El replay se apaga tras 10 minutos sin teclado, mouse, sonido ni un juego abierto, y vuelve solo cuando regresas. Además, mostrar las teclas en todas partes le quita menos tiempo a la captura mientras juegas.",
-        action: "Ver la opción",
-        go: Go::Show("set-pause-away"),
-        art: |th| {
-            rows(
-                th,
-                &[
-                    ("moon", "Nadie usa el PC", "El replay descansa", false),
-                    ("play", "Vuelves", "Graba de nuevo solo", true),
-                ],
-            )
-        },
-    },
-    Step {
-        name: "Lateral",
-        title: "Un lateral más simple",
-        body: "El botón Más reúne las actualizaciones, la web, el repositorio y los reportes. Las pestañas y los menús cambian con más suavidad.",
+        name: "Web",
+        title: "Cut tiene nueva dirección",
+        body: "La página ahora es cutreplay.cl, y los enlaces de la app te llevan ahí.",
         action: "Abrir Más",
         go: Go::More,
         art: |th| {
             rows(
                 th,
                 &[
-                    ("refresh", "Actualizaciones", "Búscalas en Más", true),
-                    ("globe", "Web, repositorio y reportes", "A un clic", false),
-                ],
-            )
-        },
-    },
-    Step {
-        name: "Telemetría",
-        title: "Cuánto consume Cut",
-        body: "En Ajustes › Telemetría, mira el promedio y el pico de procesador, gráfica y memoria, y con qué juego o programa Cut consume más. Las mediciones se quedan en tu PC.",
-        action: "Ver el consumo",
-        go: Go::Show("usage-tiles"),
-        art: |th| {
-            rows(
-                th,
-                &[
-                    (
-                        "chart",
-                        "Procesador, gráfica y memoria",
-                        "Promedio y pico",
-                        true,
-                    ),
-                    (
-                        "game",
-                        "Tus juegos y programas",
-                        "Con cuál consume más",
-                        false,
-                    ),
-                ],
-            )
-        },
-    },
-    Step {
-        name: "Registros",
-        title: "Registros a la vista",
-        body: "En Ajustes › Registros, revisa qué hizo Cut cada día, filtra los avisos y errores, y busca o copia lo que necesites. Ahora anotan más detalles y se entienden mejor.",
-        action: "Ver los registros",
-        go: Go::Show("records-list"),
-        art: |th| {
-            rows(
-                th,
-                &[
-                    ("list", "Lo que hizo Cut", "Por día y por hora", false),
-                    ("alert", "Avisos y errores", "Fáciles de encontrar", true),
+                    ("globe", "Página web", "cutreplay.cl", true),
+                    ("flag", "Reportar un problema", "También ahí", false),
                 ],
             )
         },

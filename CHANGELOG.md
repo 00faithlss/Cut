@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.2
+
+- **De un clip a otro.** Con un clip o un pantallazo abierto, pasa al anterior o al siguiente con las flechas del teclado o los botones de los lados. Para retroceder o avanzar 5 segundos en el video, usa Mayús y las flechas.
+- **Sin clics en el fondo.** Corregimos un error de la Biblioteca que dejaba usar los botones de atrás, como Ordenar, mientras veías un clip o un pantallazo.
+- **Cut tiene nueva dirección.** La página ahora es cutreplay.cl, y los enlaces de la app te llevan ahí.
+
 ## 1.0.1
 
 - **Sonido y video a la par.** Corregimos un fallo que podía cortar el sonido del Editor y dejarlo atrasado respecto de la imagen, sobre todo al avanzar por la línea de tiempo.

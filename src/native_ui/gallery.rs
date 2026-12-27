@@ -5,7 +5,7 @@ use super::{
     editor::field::Field,
     photo::{PhotoEvent, PhotoViewer},
     theme::{self, Theme, hex, hexa, px},
-    viewer::{Mode, Viewer, ViewerEvent},
+    viewer::{Handoff, Mode, Near, Viewer, ViewerEvent},
     widgets::{self, cta, ghost, icon},
 };
 use crate::{
@@ -259,6 +259,22 @@ pub(super) struct Gallery {
 fn picture(image: Image) -> Option<Arc<RenderImage>> {
     let buffer = image::RgbaImage::from_raw(image.width, image.height, image.data)?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+}
+
+/// El vecino de `path` en la lista; en los extremos no da la vuelta.
+fn beside<'a>(row: &'a [PathBuf], path: &Path, ahead: bool) -> Option<&'a PathBuf> {
+    let at = row.iter().position(|p| p == path)?;
+    row.get(if ahead { at + 1 } else { at.checked_sub(1)? })
+}
+
+/// Si tiene la misma forma que su miniatura.
+fn wide(entry: &Entry) -> bool {
+    let (w, h) = match &entry.media {
+        Media::Clip(clip) => (clip.recorded.w, clip.recorded.h),
+        Media::Photo(w, h) => (*w, *h),
+    };
+    let shape = f64::from(w) / f64::from(h.max(1));
+    (shape - f64::from(POSTER.0) / f64::from(POSTER.1)).abs() < 0.01
 }
 
 fn file_name(path: &Path) -> std::borrow::Cow<'_, str> {
@@ -1230,9 +1246,22 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_viewer(path, mode, None, window, cx);
+    }
+
+    /// `from` llega al pasar de un clip a otro sin cerrar el visor.
+    fn show_viewer(
+        &mut self,
+        path: &PathBuf,
+        mode: Mode,
+        from: Option<Handoff>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(entry) = self.gallery.find(path) else {
             return;
         };
+        let near = self.near(path, cx);
         self.gallery.menu = None;
         self.gallery.toast = None;
         let light = self.light;
@@ -1241,7 +1270,14 @@ impl Studio {
             Media::Photo(width, height) => {
                 let (size, crop) = ((*width, *height), mode == Mode::Trim);
                 let owner = self.hwnd;
-                let photo = cx.new(|cx| PhotoViewer::new(entry, size, crop, light, owner, cx));
+                let photo = cx.new(|cx| {
+                    let mut photo = PhotoViewer::new(entry, size, crop, light, owner, cx);
+                    photo.set_near(near, cx);
+                    if let Some(from) = from {
+                        photo.take_over(from);
+                    }
+                    photo
+                });
                 cx.subscribe_in(&photo, window, |this, _, event: &PhotoEvent, window, cx| {
                     this.photo_event(event, window, cx)
                 })
@@ -1253,7 +1289,14 @@ impl Studio {
             }
         };
         let directory = self.state.directory.clone();
-        let viewer = cx.new(|cx| Viewer::new(entry, source, mode, light, directory, window, cx));
+        let viewer = cx.new(|cx| {
+            let mut viewer = Viewer::new(entry, source, mode, light, directory, window, cx);
+            viewer.set_near(near, cx);
+            if let Some(from) = from {
+                viewer.take_over(from);
+            }
+            viewer
+        });
         cx.subscribe_in(
             &viewer,
             window,
@@ -1267,18 +1310,92 @@ impl Studio {
         cx.notify();
     }
 
-    fn viewer_event(&mut self, event: &ViewerEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// Lo que se recorre con las flechas, en el mismo orden en que se ve: la lista con sus
+    /// filtros o, desde Captura, los clips del más nuevo al más antiguo.
+    fn row_of_clips(&mut self, cx: &App) -> Vec<PathBuf> {
+        if self.tab == Tab::Library {
+            let view = self.library_view(cx);
+            view.groups
+                .iter()
+                .flat_map(|(group, _)| &group.items)
+                .map(|e| e.path.clone())
+                .collect()
+        } else {
+            self.gallery.live().map(|e| e.path.clone()).collect()
+        }
+    }
+
+    fn near(&mut self, path: &Path, cx: &App) -> Near {
+        let row = self.row_of_clips(cx);
+        Near {
+            back: beside(&row, path, false).is_some(),
+            ahead: beside(&row, path, true).is_some(),
+        }
+    }
+
+    /// La lista cambió con un visor abierto: puede haber un clip nuevo al lado, o ninguno.
+    pub(super) fn refresh_near(&mut self, cx: &mut Context<Self>) {
+        if let Some(viewer) = self.gallery.viewer.clone() {
+            let path = viewer.read(cx).path().clone();
+            let near = self.near(&path, cx);
+            viewer.update(cx, |viewer, cx| viewer.set_near(near, cx));
+        } else if let Some(photo) = self.gallery.photo.clone() {
+            let path = photo.read(cx).path().clone();
+            let near = self.near(&path, cx);
+            photo.update(cx, |photo, cx| photo.set_near(near, cx));
+        }
+    }
+
+    /// Cambia lo que se está viendo por lo anterior o lo siguiente, sin cerrar el visor.
+    fn step_viewer(&mut self, ahead: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (path, mut from) = if let Some(viewer) = &self.gallery.viewer {
+            let viewer = viewer.read(cx);
+            (viewer.path().clone(), viewer.handoff())
+        } else if let Some(photo) = &self.gallery.photo {
+            let photo = photo.read(cx);
+            (photo.path().clone(), photo.handoff())
+        } else {
+            return;
+        };
+        let row = self.row_of_clips(cx);
+        let Some(next) = beside(&row, &path, ahead) else {
+            return;
+        };
+        // La miniatura es de 16:9: en un video de otra forma saldría estirada.
+        from.poster = self
+            .gallery
+            .find(next)
+            .filter(|entry| wide(entry))
+            .and_then(|_| self.gallery.posters.get(next).cloned());
+        self.drop_viewer(cx);
+        self.show_viewer(next, Mode::Play, Some(from), window, cx);
+    }
+
+    /// Suelta el visor abierto y deja sus imágenes listas para salir de la memoria.
+    fn drop_viewer(&mut self, cx: &mut Context<Self>) {
         if let Some(viewer) = self.gallery.viewer.take() {
             let images = viewer.update(cx, |viewer, _| viewer.take_images());
             self.gallery.trash.extend(images);
         }
+        if let Some(photo) = self.gallery.photo.take() {
+            let images = photo.update(cx, |photo, _| photo.take_images());
+            self.gallery.trash.extend(images);
+        }
+    }
+
+    fn viewer_event(&mut self, event: &ViewerEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let ViewerEvent::Step(ahead) = event {
+            self.step_viewer(*ahead, window, cx);
+            return;
+        }
+        self.drop_viewer(cx);
         window.focus(&self.focus);
         // Al cerrar el reproductor, la ventana vuelve a su tamaño.
         if window.is_fullscreen() {
             window.toggle_fullscreen();
         }
         match event {
-            ViewerEvent::Close => {}
+            ViewerEvent::Close | ViewerEvent::Step(_) => {}
             ViewerEvent::Editor(path) => self.open_editor(&path.clone(), cx),
             ViewerEvent::Discord(path, trimmed) => {
                 self.copy_for_discord(path, Some((**trimmed).clone()), cx);
@@ -1307,14 +1424,18 @@ impl Studio {
     }
 
     fn photo_event(&mut self, event: &PhotoEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if let PhotoEvent::Reveal(path) = event {
-            self.reveal_files(vec![path.clone()]);
-            return;
+        match event {
+            PhotoEvent::Reveal(path) => {
+                self.reveal_files(vec![path.clone()]);
+                return;
+            }
+            PhotoEvent::Step(ahead) => {
+                self.step_viewer(*ahead, window, cx);
+                return;
+            }
+            _ => {}
         }
-        if let Some(photo) = self.gallery.photo.take() {
-            let images = photo.update(cx, |photo, _| photo.take_images());
-            self.gallery.trash.extend(images);
-        }
+        self.drop_viewer(cx);
         window.focus(&self.focus);
         if window.is_fullscreen() {
             window.toggle_fullscreen();
@@ -1326,7 +1447,7 @@ impl Studio {
                 self.say(format!("Recorte guardado: {file}"), false, cx);
                 self.rescan();
             }
-            PhotoEvent::Close | PhotoEvent::Reveal(_) => {}
+            PhotoEvent::Close | PhotoEvent::Reveal(_) | PhotoEvent::Step(_) => {}
         }
         cx.notify();
     }
@@ -4022,5 +4143,22 @@ impl Studio {
             .p(px(24.))
             .bg(th.modal_scrim)
             .child(modal)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::beside;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn arrows_follow_the_list_and_stop_at_its_ends() {
+        let row: Vec<PathBuf> = ["a.mp4", "b.png", "c.mp4"].map(PathBuf::from).into();
+        let go = |from: &str, ahead| beside(&row, Path::new(from), ahead).and_then(|p| p.to_str());
+        assert_eq!(go("a.mp4", true), Some("b.png"));
+        assert_eq!(go("c.mp4", false), Some("b.png"));
+        assert_eq!(go("a.mp4", false), None);
+        assert_eq!(go("c.mp4", true), None);
+        assert_eq!(go("borrado.mp4", true), None);
     }
 }

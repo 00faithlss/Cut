@@ -101,6 +101,7 @@ El replay se apaga tras 10 minutos sin teclado, mouse, sonido ni un juego abiert
 
 La Biblioteca se abre en su propia ventana, desde la barra lateral o desde la bandeja, y no ocupa memoria mientras está cerrada. Para recorrer un clip pasando el mouse por su miniatura, activa **Ajustes → General → Vista previa al pasar el mouse**.
 
+- **De un clip a otro.** Con un clip o un pantallazo abierto, las flechas izquierda y derecha pasan al anterior y al siguiente, en el orden de la lista. Mayús con las flechas retrocede o avanza 5 segundos; en **Recorte rápido** basta con las flechas.
 - **Favoritos.** Marca la estrella de un clip o pulsa F. Puedes ver solo los favoritos.
 - **Pantallazos.** Aparecen junto a los clips y tienen su propio filtro. Al abrir uno puedes recortarlo con R, copiar la imagen con Ctrl C o guardar el recorte como un PNG nuevo; el original no cambia.
 - **Renombrar.** Desde el menú del clip o con F2; también cambia el nombre del archivo.

@@ -10,48 +10,28 @@ use gpui::{prelude::*, *};
 use std::time::Duration;
 
 /// Página de Cut, su sección de novedades y el repositorio.
-pub(super) const WEBSITE: &str = "https://cutreplay.pages.dev";
-const NEWS_PAGE: &str = "https://cutreplay.pages.dev/#novedades";
+pub(super) const WEBSITE: &str = "https://cutreplay.cl";
+const NEWS_PAGE: &str = "https://cutreplay.cl/#novedades";
 pub(super) const REPOSITORY: &str = "https://github.com/00faithlss/Cut";
-pub(super) const LICENSE_PAGE: &str = "https://cutreplay.pages.dev/licencia/";
+pub(super) const LICENSE_PAGE: &str = "https://cutreplay.cl/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
-pub(super) const REPORT_PAGE: &str = "https://cutreplay.pages.dev/reportar/";
+pub(super) const REPORT_PAGE: &str = "https://cutreplay.cl/reportar/";
 
-const ITEMS: [(&str, &str, &str); 7] = [
+const ITEMS: [(&str, &str, &str); 3] = [
     (
-        "sound",
-        "Sonido y video a la par",
-        "Corregimos un fallo que podía cortar el sonido del Editor y dejarlo atrasado respecto de la imagen, sobre todo al avanzar por la línea de tiempo.",
+        "chevr",
+        "De un clip a otro",
+        "Con un clip o un pantallazo abierto, pasa al anterior o al siguiente con las flechas del teclado o los botones de los lados. Para retroceder o avanzar 5 segundos en el video, usa Mayús y las flechas.",
     ),
     (
-        "discord",
-        "Copiar un tramo para Discord",
-        "En Recorte rápido, elige una parte del clip y cópiala lista para pegar en Discord, sin guardar un clip nuevo en la Biblioteca.",
+        "pointer",
+        "Sin clics en el fondo",
+        "Corregimos un error de la Biblioteca que dejaba usar los botones de atrás, como Ordenar, mientras veías un clip o un pantallazo.",
     ),
     (
-        "moon",
-        "Cut descansa si no estás",
-        "El replay se apaga tras 10 minutos sin teclado, mouse, sonido ni un juego abierto, y vuelve solo cuando regresas. Puedes desactivarlo en Ajustes › Grabación.",
-    ),
-    (
-        "dots",
-        "Un lateral más simple",
-        "El botón Más reúne las actualizaciones, la web, el repositorio y los reportes. Las pestañas y los menús cambian con más suavidad.",
-    ),
-    (
-        "chart",
-        "Cuánto consume Cut",
-        "En Ajustes › Telemetría, mira el promedio y el pico de procesador, gráfica y memoria, y con qué juego o programa Cut consume más. Las mediciones se quedan en tu PC.",
-    ),
-    (
-        "list",
-        "Registros a la vista",
-        "En Ajustes › Registros, revisa qué hizo Cut cada día, filtra los avisos y errores, y busca o copia lo que necesites. Ahora anotan más detalles y se entienden mejor.",
-    ),
-    (
-        "keyboard",
-        "Teclado en pantalla más ligero",
-        "Con «En todas partes», mostrar las teclas en el video le quita menos tiempo a la captura mientras juegas.",
+        "globe",
+        "Cut tiene nueva dirección",
+        "La página ahora es cutreplay.cl, y los enlaces de la app te llevan ahí.",
     ),
 ];
 

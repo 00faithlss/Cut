@@ -1505,6 +1505,7 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                 let alive = this.update(cx, |this, cx| {
                                     shown = this.gallery_shown() && this.visible;
                                     if shown && this.gallery_poll() {
+                                        this.refresh_near(cx);
                                         cx.notify();
                                     }
                                 });

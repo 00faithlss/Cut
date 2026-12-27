@@ -53,6 +53,24 @@ pub(super) enum ViewerEvent {
     Saved(PathBuf, bool),
     /// Copiar el tramo elegido para Discord, sin guardarlo.
     Discord(PathBuf, Box<Edit>),
+    /// Pasar al clip anterior o, con `true`, al siguiente.
+    Step(bool),
+}
+
+/// Si en la Biblioteca hay algo antes y después de lo que se está viendo.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Near {
+    pub back: bool,
+    pub ahead: bool,
+}
+
+/// Lo que un visor le deja al siguiente al cambiar de clip, para que el cambio no parpadee.
+#[derive(Clone, Default)]
+pub(super) struct Handoff {
+    pub full: bool,
+    pub stage: Bounds<Pixels>,
+    /// La miniatura, mientras llega la imagen de verdad.
+    pub poster: Option<Arc<RenderImage>>,
 }
 
 impl EventEmitter<ViewerEvent> for Viewer {}
@@ -79,6 +97,10 @@ const PLAYHEAD_REACH: f32 = 6.;
 pub(super) struct Viewer {
     entry: Arc<Entry>,
     source: Arc<Clip>,
+    near: Near,
+    /// Se llegó desde otro clip: el diálogo ya estaba en pantalla y no vuelve a entrar.
+    stepped: bool,
+    poster: Option<Arc<RenderImage>>,
     /// El mismo clip con sus paquetes de audio, que la Biblioteca no guarda.
     clip: Option<Arc<Clip>>,
     light: bool,
@@ -163,6 +185,51 @@ pub(super) fn measure(area: &Area) -> impl IntoElement {
         .size_full()
 }
 
+/// Espacio a cada lado del diálogo, donde van las flechas.
+pub(super) const STEP_SIDE: f32 = 68.;
+
+/// Ancho útil del diálogo. Se calcula en vez de medirse: al pasar a un clip de otra forma,
+/// la medida anterior haría saltar el tamaño durante un cuadro.
+pub(super) fn inner_width(dialog: Pixels, view: Pixels, side: Pixels) -> f32 {
+    f32::from(dialog.min(view - side * 2.) - px(44.)) - 2.
+}
+
+/// Flecha para pasar al clip de al lado; apagada si no hay otro. Va pegada al borde de la
+/// ventana y no al diálogo, que cambia de ancho con cada video: así se puede pulsar
+/// varias veces seguidas sin caer en otro botón.
+pub(super) fn step_button(
+    th: &Theme,
+    id: &'static str,
+    name: &'static str,
+    on: bool,
+) -> Stateful<Div> {
+    ghost(th, id)
+        // En pantalla completa queda sobre el video, que también recibe clics.
+        .occlude()
+        .w(px(40.))
+        .h(px(40.))
+        .px(px(0.))
+        .justify_center()
+        .rounded(px(14.))
+        .bg(th.menu)
+        .when(!on, |d| d.opacity(0.35).cursor_default())
+        .child(icon(name, 18., th.text))
+}
+
+/// Pone una flecha en su costado, a media altura de la ventana.
+pub(super) fn step_side(ahead: bool, button: Stateful<Div>) -> Div {
+    div()
+        .absolute()
+        .top(px(46.))
+        .bottom_0()
+        .w(px(STEP_SIDE))
+        .map(|d| if ahead { d.right_0() } else { d.left_0() })
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(button)
+}
+
 pub(super) fn keycap(th: &Theme, key: &'static str) -> Div {
     div()
         .font_family(theme::mono())
@@ -238,8 +305,55 @@ impl Viewer {
             last: Instant::now(),
             left_at: 0.,
             today: Local::now(),
+            near: Near::default(),
+            stepped: false,
+            poster: None,
             entry,
             source,
+        }
+    }
+
+    pub(super) fn path(&self) -> &PathBuf {
+        &self.entry.path
+    }
+
+    pub(super) fn set_near(&mut self, near: Near, cx: &mut Context<Self>) {
+        if self.near != near {
+            self.near = near;
+            cx.notify();
+        }
+    }
+
+    /// Lo que recibe el visor que reemplaza a este.
+    pub(super) fn handoff(&self) -> Handoff {
+        Handoff {
+            full: self.full,
+            stage: self.stage.get(),
+            poster: None,
+        }
+    }
+
+    /// Sigue donde estaba el visor anterior, sin volver a entrar.
+    pub(super) fn take_over(&mut self, from: Handoff) {
+        self.stepped = true;
+        self.full = from.full;
+        self.stage.set(from.stage);
+        self.poster = from.poster;
+    }
+
+    /// Cambiar de clip a mitad de un recorte lo perdería.
+    fn can_step(&self) -> bool {
+        !self.trimming && self.saving.is_none() && !self.picking.load(Ordering::Acquire)
+    }
+
+    fn step(&mut self, ahead: bool, cx: &mut Context<Self>) {
+        let there = if ahead {
+            self.near.ahead
+        } else {
+            self.near.back
+        };
+        if there && self.can_step() {
+            cx.emit(ViewerEvent::Step(ahead));
         }
     }
 
@@ -362,10 +476,11 @@ impl Viewer {
     fn receive(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::Shown(shot, Ok(image)) => {
-                if let Some(image) = picture(image)
-                    && let Some((_, old)) = self.shown.replace((shot, image))
-                {
-                    self.trash.push(old);
+                if let Some(image) = picture(image) {
+                    self.poster = None;
+                    if let Some((_, old)) = self.shown.replace((shot, image)) {
+                        self.trash.push(old);
+                    }
                 }
             }
             Event::Shown(_, Err(error)) => {
@@ -798,13 +913,20 @@ impl Viewer {
             }
             "i" if self.trimming => self.mark_a(cx),
             "o" if self.trimming => self.mark_b(cx),
-            "left" => {
+            // En el recorte las flechas recorren el video; fuera de él, hace falta Mayús.
+            "left" if self.trimming || mods.shift => {
                 self.t = (self.t - 5.).max(0.);
                 cx.notify();
             }
-            "right" => {
+            "right" if self.trimming || mods.shift => {
                 self.t = (self.t + 5.).min(self.dur());
                 cx.notify();
+            }
+            // Con la tecla sostenida se abriría un video tras otro.
+            key @ ("left" | "right") => {
+                if !event.is_held {
+                    self.step(key == "right", cx);
+                }
             }
             _ => return,
         }
@@ -1497,9 +1619,25 @@ impl Render for Viewer {
         // En el recorte el video cede alto para que el panel quepa entero.
         let trim_h = (f32::from(view.height) - f32::from(px(46. + 40. + 42. + 54. + 40. + 330.)))
             .clamp(f32::from(px(120.)), f32::from(px(288.)));
+        // El diálogo crece con la ventana hasta donde el video entra entero.
+        let dialog_w = if trim {
+            px(1060.)
+        } else {
+            let room = f32::from(view.height) - f32::from(px(46. + 40. + 42. + 36. + 44. + 60.));
+            px(940.).max(gpui::px(room * aspect).min(view.width * 0.86) + px(46.))
+        };
+        let near = self.near;
+        let can_step = self.can_step();
+        let steps = (near.back || near.ahead) && !trim;
+        let side = px(if steps { STEP_SIDE } else { 20. });
         // Tamaño del video dentro del espacio que le toca.
         let stage = self.stage.get().size;
-        let sw = f32::from(stage.width).max(1.);
+        let sw = if full {
+            f32::from(stage.width)
+        } else {
+            inner_width(dialog_w, view.width, side)
+        }
+        .max(1.);
         let (vw, vh) = if full {
             let sh = f32::from(stage.height).max(1.);
             let w = sw.min(sh * aspect);
@@ -1520,14 +1658,11 @@ impl Render for Viewer {
             let w = sw.min(room * aspect);
             (w, w / aspect)
         };
-        // El diálogo crece con la ventana hasta donde el video entra entero.
-        let dialog_w = if trim {
-            px(1060.)
-        } else {
-            let room = f32::from(view.height) - f32::from(px(46. + 40. + 42. + 36. + 44. + 60.));
-            px(940.).max(gpui::px(room * aspect).min(view.width * 0.86) + px(46.))
-        };
-        let image = self.shown.as_ref().map(|(_, i)| i.clone());
+        let image = self
+            .shown
+            .as_ref()
+            .map(|(_, i)| i.clone())
+            .or_else(|| self.poster.clone());
         let silent = !self.muted.is_empty() && self.muted.iter().all(|m| *m);
         let video_area = self.video.clone();
         let video = div()
@@ -1715,6 +1850,7 @@ impl Render for Viewer {
             );
         let controls = self.controls(&th, cx);
         let panel = trim.then(|| self.trim_panel(&th, cx));
+        let stepped = self.stepped;
         let dialog = div()
             .id("viewer")
             .track_focus(&self.focus)
@@ -1752,6 +1888,8 @@ impl Render for Viewer {
             .children(panel);
         div()
             .id("viewer-scrim")
+            // Lo que queda detrás no recibe clics, ruedas ni el paso del mouse.
+            .occlude()
             .size_full()
             // La barra de título de Cut queda encima; el reproductor empieza debajo.
             .pt(px(46.))
@@ -1762,18 +1900,26 @@ impl Render for Viewer {
             .font_family(theme::sans())
             .text_size(px(16.))
             .bg(if full { hex(0x050505) } else { th.modal_scrim })
-            .when(!full, |d| d.px(px(20.)).pb(px(20.)).pt(px(46. + 20.)))
+            .when(!full, |d| d.px(side).pb(px(20.)).pt(px(46. + 20.)))
             // Fuera del diálogo: el arrastre sigue aunque el puntero salga de él.
             .on_mouse_move(cx.listener(Self::drag_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::drag_end))
             .child(dialog.with_animation(
                 "viewer-in",
                 Animation::new(Duration::from_millis(450)),
-                |el, d| {
-                    let k = widgets::ease_out(d);
+                move |el, d| {
+                    let k = if stepped { 1. } else { widgets::ease_out(d) };
                     el.opacity(k).mt(px(16. * (1. - k)))
                 },
             ))
+            .when(steps, |d| {
+                let back = step_button(&th, "viewer-back", "chevl", near.back && can_step)
+                    .on_click(cx.listener(|this, _, _, cx| this.step(false, cx)));
+                let ahead = step_button(&th, "viewer-ahead", "chevr", near.ahead && can_step)
+                    .on_click(cx.listener(|this, _, _, cx| this.step(true, cx)));
+                d.child(step_side(false, back))
+                    .child(step_side(true, ahead))
+            })
     }
 }
 
