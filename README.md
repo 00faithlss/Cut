@@ -161,7 +161,7 @@ Las ediciones LTSB 2015/2016, las primeras versiones de Windows 10 y Windows de 
 
 En **Ajustes** también puedes iniciar Cut con Windows, capturar el cursor, apagar los sonidos al guardar clips y pantallazos y elegir el tema oscuro, claro o el del sistema. Los tiburones del fondo se pueden pausar y se detienen solos al minimizar Cut.
 
-Cut empieza en español si Windows está en español, y en inglés con cualquier otro idioma. Puedes cambiarlo en **Ajustes → General → Idioma**. Si el Editor está abierto, toma el cambio la próxima vez que lo abras. Los registros se guardan siempre en español.
+Cut empieza en español si Windows está en español, y en inglés con cualquier otro idioma. Si en el instalador eliges uno distinto, empieza en ese. Puedes cambiarlo en **Ajustes → General → Idioma**. Si el Editor está abierto, toma el cambio la próxima vez que lo abras. Los registros se guardan siempre en español.
 
 ## Preguntas frecuentes
 

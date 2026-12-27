@@ -237,4 +237,14 @@ mod tests {
         assert!(!prefs.needs_news(true, "0.3.0"));
         assert!(!Preferences::default().needs_news(false, "0.3.0"));
     }
+
+    /// El instalador deja solo el idioma cuando no es el de Windows.
+    #[test]
+    fn el_idioma_del_instalador_conserva_los_demas_ajustes_de_fabrica() {
+        let prefs: Preferences = serde_json::from_str(r#"{"language":"english"}"#).unwrap();
+        assert_eq!(prefs.language, crate::lang::Language::English);
+        assert!(prefs.tutorial && prefs.sound && prefs.seen_version.is_empty());
+        let prefs: Preferences = serde_json::from_str(r#"{"language":"spanish"}"#).unwrap();
+        assert_eq!(prefs.language, crate::lang::Language::Spanish);
+    }
 }
