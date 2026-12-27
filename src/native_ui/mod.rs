@@ -51,6 +51,40 @@ const NEW_VERSION: Label = text(
 );
 const FAILED: Label = text("No se pudo", "Couldn't");
 
+/// Cuánto queda a la vista un aviso antes de retirarse.
+const NOTICE_TIME: Duration = Duration::from_secs(10);
+
+/// Desde cuándo se ve el aviso de abajo. El tiempo corre solo con la ventana a la
+/// vista, para no perder un aviso que llegó con Cut minimizado.
+#[derive(Default)]
+struct NoticeClock {
+    number: u64,
+    since: Option<std::time::Instant>,
+    gone: bool,
+}
+
+impl NoticeClock {
+    /// Con `true`, el aviso acaba de cumplir su tiempo.
+    fn tick(&mut self, number: u64, visible: bool, now: std::time::Instant) -> bool {
+        if self.number != number {
+            *self = Self {
+                number,
+                ..Self::default()
+            };
+        }
+        if !visible {
+            self.since = None;
+            return false;
+        }
+        let since = *self.since.get_or_insert(now);
+        if self.gone || now.duration_since(since) < NOTICE_TIME {
+            return false;
+        }
+        self.gone = true;
+        true
+    }
+}
+
 /// Durante la reproducción, avanzar con el refresco de la pantalla. Una espera
 /// fija de 15 ms limitaba incluso los clips de 90 y 120 FPS a menos de 67 FPS.
 /// En pausa o sin refresco (ventana minimizada) aún hay que atender los trabajos.
@@ -280,6 +314,7 @@ struct Studio {
     /// Biblioteca: clips, miniaturas, selección y reproductor.
     gallery: gallery::Gallery,
     fades: Fades,
+    notice_clock: NoticeClock,
 }
 
 /// Lo que se abre sobre la página y sigue dibujado mientras se cierra.
@@ -765,6 +800,7 @@ impl Studio {
                 || old.windows != fresh.windows
                 || old.hotkey != fresh.hotkey
                 || old.notice != fresh.notice
+                || old.noticed != fresh.noticed
                 || old.update != fresh.update
                 || old.progress != fresh.progress
                 || old.update_ready != fresh.update_ready;
@@ -779,6 +815,7 @@ impl Studio {
             || old.devices != fresh.devices
             || old.tracks != fresh.tracks
             || old.notice != fresh.notice
+            || old.noticed != fresh.noticed
             || old.active != fresh.active
             || old.paused != fresh.paused
             || old.waiting != fresh.waiting
@@ -1111,7 +1148,9 @@ impl Studio {
         let quiet = text.is_empty()
             || SAVED.iter().any(|saved| saved.starts(text))
             // La tarjeta de arriba a la derecha ya lo anuncia.
-            || NEW_VERSION.is(text);
+            || NEW_VERSION.is(text)
+            // Lo que sigue en curso termina en «…» y se queda hasta que cambia.
+            || (self.notice_clock.gone && !text.ends_with('…'));
         let wanted = (!quiet).then(|| text.clone());
         let (text, shown) = self.fades.toast.step(wanted, &mut self.beat)?;
         let bad = FAILED.starts(&text)
@@ -1645,6 +1684,11 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                                             }
                                         }
                                         let mut redraw = this.sync_state() || restored;
+                                        redraw |= this.notice_clock.tick(
+                                            this.state.noticed,
+                                            visible,
+                                            std::time::Instant::now(),
+                                        );
                                         redraw |= this.discord_poll();
                                         this.space_poll(cx);
                                         this.usage_poll(cx);
@@ -1816,6 +1860,7 @@ pub fn run(returning: bool, has_tray: bool, library: bool) -> crate::replay::Res
                             tape_slot: Rc::default(),
                             gallery,
                             fades: Fades::default(),
+                            notice_clock: NoticeClock::default(),
                         }
                     });
                     cx.new(|cx| Shell::new(studio, cx))
@@ -1952,5 +1997,43 @@ impl Render for Shell {
                 )
             })
             .child(div().absolute().top_0().left_0().w_full().child(titlebar))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NOTICE_TIME, NoticeClock};
+    use std::time::Instant;
+
+    #[test]
+    fn a_notice_leaves_after_a_while_in_sight() {
+        let start = Instant::now();
+        let mut clock = NoticeClock::default();
+        assert!(!clock.tick(1, true, start));
+        assert!(!clock.tick(1, true, start + NOTICE_TIME / 2));
+        assert!(clock.tick(1, true, start + NOTICE_TIME));
+        assert!(clock.gone);
+        // Ya se retiró: no hay nada más que redibujar.
+        assert!(!clock.tick(1, true, start + NOTICE_TIME * 2));
+    }
+
+    #[test]
+    fn the_same_notice_again_is_shown_again() {
+        let start = Instant::now();
+        let mut clock = NoticeClock::default();
+        clock.tick(1, true, start);
+        clock.tick(1, true, start + NOTICE_TIME);
+        assert!(!clock.tick(2, true, start + NOTICE_TIME));
+        assert!(!clock.gone);
+    }
+
+    #[test]
+    fn a_notice_waits_while_the_window_is_hidden() {
+        let start = Instant::now();
+        let mut clock = NoticeClock::default();
+        clock.tick(1, false, start);
+        assert!(!clock.tick(1, false, start + NOTICE_TIME * 3));
+        assert!(!clock.tick(1, true, start + NOTICE_TIME * 3));
+        assert!(clock.tick(1, true, start + NOTICE_TIME * 4));
     }
 }

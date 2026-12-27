@@ -18,7 +18,7 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.cl/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
 pub(super) const REPORT_PAGE: &str = "https://cutreplay.cl/reportar/";
 
-const ITEMS: [(&str, Label, Label); 5] = [
+const ITEMS: [(&str, Label, Label); 6] = [
     (
         "globe",
         text("Cut en inglés", "Cut in English"),
@@ -49,6 +49,14 @@ const ITEMS: [(&str, Label, Label); 5] = [
         text(
             "Corregimos un error de la Biblioteca que dejaba usar los botones de atrás, como Ordenar, mientras veías un clip o un pantallazo.",
             "We fixed a Library bug that let you use the buttons behind, like Sort, while viewing a clip or screenshot.",
+        ),
+    ),
+    (
+        "alert",
+        text("Avisos más claros", "Clearer notices"),
+        text(
+            "Si un clip está dañado o ya no está en su carpeta, la Biblioteca te lo dice en vez de mostrarlo en negro. Los avisos de abajo se quitan solos después de unos segundos.",
+            "If a clip is damaged or no longer in its folder, the Library tells you instead of showing it black. The notices at the bottom go away on their own after a few seconds.",
         ),
     ),
     (
