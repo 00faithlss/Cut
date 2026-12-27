@@ -25,8 +25,9 @@ SolidCompression=yes
 WizardStyle=modern
 
 [Languages]
-Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
+; If Windows is in neither language, Setup uses the first one, like the app.
 Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [Messages]
 spanish.WizardLicense=Licencia de Cut
@@ -53,6 +54,26 @@ spanish.FinishedLabelNoIcons=Puedes abrir Cut desde la carpeta de instalación.
 spanish.ClickFinish=Pulsa «Finalizar» para cerrar el instalador.
 english.WizardLicense=Cut license
 english.LicenseLabel=GNU General Public License, version 3 (GPL-3.0).
+english.LicenseLabel3=Read the Cut license and select “I accept the license” to continue.
+english.LicenseAccepted=I &accept the license
+english.LicenseNotAccepted=I &do not accept the license
+english.WizardSelectDir=Install folder
+english.SelectDirDesc=Choose where to install Cut.
+english.SelectDirLabel3=Cut will be installed in this folder.
+english.SelectDirBrowseLabel=Click “Next” to continue or “Browse” to choose another folder.
+english.WizardSelectTasks=Shortcut
+english.SelectTasksDesc=Choose how to open Cut.
+english.SelectTasksLabel2=Cut will be available in the Start menu. You can also add a desktop shortcut.
+english.WizardReady=Ready to install Cut
+english.ReadyLabel1=Review your options before continuing.
+english.ReadyLabel2a=Click “Install” to continue or “Back” to change your options.
+english.ReadyLabel2b=Click “Install” to continue.
+english.WizardInstalling=Installing Cut
+english.InstallingLabel=Please wait while the Cut files are copied.
+english.FinishedHeadingLabel=Cut is installed
+english.FinishedLabel=You can open Cut now or find it in the Start menu.
+english.FinishedLabelNoIcons=You can open Cut from the install folder.
+english.ClickFinish=Click “Finish” to close the installer.
 
 [CustomMessages]
 spanish.LaunchCut=Abrir Cut
