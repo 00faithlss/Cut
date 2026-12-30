@@ -18,17 +18,27 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.cl/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
 pub(super) const REPORT_PAGE: &str = "https://cutreplay.cl/reportar/";
 
-const ITEMS: [(&str, Label, Label); 1] = [(
-    "pointer",
-    text(
-        "Más gráfica para tu juego",
-        "More graphics power for your game",
+const ITEMS: [(&str, Label, Label); 2] = [
+    (
+        "sound",
+        text("Tu música suena bien", "Your music sounds right"),
+        text(
+            "Corregimos un fallo del Editor que hacía sonar a tirones los MP3 que agregabas, también en el video exportado.",
+            "We fixed an Editor bug that made the MP3s you added sound choppy, in the exported video too.",
+        ),
     ),
-    text(
-        "Si el puntero está a la vista, como en League of Legends, Cut ahora usa menos gráfica al grabar la pantalla. El video se ve igual.",
-        "When the pointer is visible, as in League of Legends, Cut now uses less of your graphics card while recording the screen. The video looks the same.",
+    (
+        "pointer",
+        text(
+            "Más gráfica para tu juego",
+            "More graphics power for your game",
+        ),
+        text(
+            "Si el puntero está a la vista, como en League of Legends, Cut ahora usa menos gráfica al grabar la pantalla. El video se ve igual.",
+            "When the pointer is visible, as in League of Legends, Cut now uses less of your graphics card while recording the screen. The video looks the same.",
+        ),
     ),
-)];
+];
 
 impl Studio {
     /// Decorative band: 3 × 32 tiles that echo the shark mosaic.

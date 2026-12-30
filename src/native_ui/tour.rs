@@ -20,7 +20,6 @@ pub(super) struct Tour {
 /// Adónde lleva el botón de un paso.
 #[derive(Clone, Copy)]
 enum Go {
-    #[allow(dead_code)]
     To(Tab),
     /// A una opción de Ajustes, que queda señalada. No todas las versiones tienen un paso así.
     #[allow(dead_code)]
@@ -39,38 +38,69 @@ struct Step {
     art: fn(&Theme) -> Div,
 }
 
-const STEPS: [Step; 1] = [Step {
-    name: text("Rendimiento", "Performance"),
-    title: text(
-        "Más gráfica para tu juego",
-        "More graphics power for your game",
-    ),
-    body: text(
-        "Si el puntero está a la vista, como en League of Legends, Cut ahora usa menos gráfica al grabar la pantalla. El video se ve igual.",
-        "When the pointer is visible, as in League of Legends, Cut now uses less of your graphics card while recording the screen. The video looks the same.",
-    ),
-    action: text("Ver cuánto usa Cut", "See what Cut uses"),
-    go: Go::Show("set-telemetry"),
-    art: |th| {
-        rows(
-            th,
-            &[
-                (
-                    "pointer",
-                    text("Puntero a la vista", "Visible pointer"),
-                    text("Usa menos gráfica", "Uses less graphics"),
-                    true,
-                ),
-                (
-                    "film",
-                    text("Tus clips", "Your clips"),
-                    text("Se ven igual", "Look the same"),
-                    false,
-                ),
-            ],
-        )
+const STEPS: [Step; 2] = [
+    Step {
+        name: text("Música", "Music"),
+        title: text("Tu música suena bien", "Your music sounds right"),
+        body: text(
+            "Corregimos un fallo del Editor que hacía sonar a tirones los MP3 que agregabas, también en el video exportado.",
+            "We fixed an Editor bug that made the MP3s you added sound choppy, in the exported video too.",
+        ),
+        action: text("Ir a la Biblioteca", "Go to Library"),
+        go: Go::To(Tab::Library),
+        art: |th| {
+            rows(
+                th,
+                &[
+                    (
+                        "sound",
+                        text("Tu MP3", "Your MP3"),
+                        text("Suena seguido", "Plays smoothly"),
+                        true,
+                    ),
+                    (
+                        "film",
+                        text("Al exportar", "When you export"),
+                        text("También", "There too"),
+                        false,
+                    ),
+                ],
+            )
+        },
     },
-}];
+    Step {
+        name: text("Rendimiento", "Performance"),
+        title: text(
+            "Más gráfica para tu juego",
+            "More graphics power for your game",
+        ),
+        body: text(
+            "Si el puntero está a la vista, como en League of Legends, Cut ahora usa menos gráfica al grabar la pantalla. El video se ve igual.",
+            "When the pointer is visible, as in League of Legends, Cut now uses less of your graphics card while recording the screen. The video looks the same.",
+        ),
+        action: text("Ver cuánto usa Cut", "See what Cut uses"),
+        go: Go::Show("set-telemetry"),
+        art: |th| {
+            rows(
+                th,
+                &[
+                    (
+                        "pointer",
+                        text("Puntero a la vista", "Visible pointer"),
+                        text("Usa menos gráfica", "Uses less graphics"),
+                        true,
+                    ),
+                    (
+                        "film",
+                        text("Tus clips", "Your clips"),
+                        text("Se ven igual", "Look the same"),
+                        false,
+                    ),
+                ],
+            )
+        },
+    },
+];
 
 fn label(text: &'static str, color: Hsla) -> Div {
     widgets::mono_text(text, 12., color).font_weight(FontWeight::MEDIUM)
