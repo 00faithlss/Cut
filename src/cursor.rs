@@ -23,9 +23,11 @@ pub struct Cursor {
     context: ID3D11DeviceContext,
     vertex: ID3D11VertexShader,
     pixels: [ID3D11PixelShader; 3],
-    desktop: ID3D11ShaderResourceView,
+    image: ID3D11Texture2D,
     target: ID3D11RenderTargetView,
-    texture: ID3D11Texture2D,
+    /// Copia de lo que tapa el puntero: el shader no puede leer la imagen en la que dibuja.
+    behind: ID3D11Texture2D,
+    desktop: ID3D11ShaderResourceView,
     shape: Option<Shape>,
     buffer: Vec<u8>,
     position: Option<(i32, i32)>,
@@ -34,9 +36,10 @@ pub struct Cursor {
 }
 
 impl Cursor {
+    /// Dibuja el puntero sobre `image`, que mide `width` x `height`.
     pub fn new(
         device: &ID3D11Device,
-        desktop: &ID3D11Texture2D,
+        image: &ID3D11Texture2D,
         width: u32,
         height: u32,
     ) -> Result<Self> {
@@ -62,17 +65,17 @@ impl Cursor {
                     "The cursor shader is missing."
                 ))?);
             }
-            let mut view = None;
-            device.CreateShaderResourceView(desktop, None, Some(&mut view))?;
-            let texture = texture(
+            let behind = texture(
                 device,
                 width,
                 height,
-                D3D11_BIND_RENDER_TARGET.0 as u32,
+                D3D11_BIND_SHADER_RESOURCE.0 as u32,
                 None,
             )?;
+            let mut view = None;
+            device.CreateShaderResourceView(&behind, None, Some(&mut view))?;
             let mut target = None;
-            device.CreateRenderTargetView(&texture, None, Some(&mut target))?;
+            device.CreateRenderTargetView(image, None, Some(&mut target))?;
             Ok(Self {
                 device: device.clone(),
                 context: device.GetImmediateContext()?,
@@ -91,7 +94,8 @@ impl Cursor {
                     "No se pudo preparar la textura del cursor.",
                     "Couldn't prepare the cursor texture."
                 ))?,
-                texture,
+                image: image.clone(),
+                behind,
                 shape: None,
                 buffer: Vec::new(),
                 position: None,
@@ -197,9 +201,11 @@ impl Cursor {
         self.position.is_some() && self.shape.is_some()
     }
 
-    pub fn render<'a>(&'a self, desktop: &'a ID3D11Texture2D) -> &'a ID3D11Texture2D {
+    /// Dibuja el puntero en la imagen. Copia solo lo que tapa: copiarla entera en cada
+    /// fotograma le quita tiempo de gráfica al juego.
+    pub fn render(&self) {
         let (Some((x, y)), Some(shape)) = (self.position, &self.shape) else {
-            return desktop;
+            return;
         };
         let scale_x = self.output.0 as f32 / self.source.0 as f32;
         let scale_y = self.output.1 as f32 / self.source.1 as f32;
@@ -211,8 +217,20 @@ impl Cursor {
             MinDepth: 0.,
             MaxDepth: 1.,
         };
+        let Some(covered) = covered(&viewport, self.output) else {
+            return;
+        };
         unsafe {
-            self.context.CopyResource(&self.texture, desktop);
+            self.context.CopySubresourceRegion(
+                &self.behind,
+                0,
+                covered.left,
+                covered.top,
+                0,
+                &self.image,
+                0,
+                Some(&covered),
+            );
             self.context.OMSetRenderTargets(
                 Some(&[Some(self.target.clone())]),
                 None::<&ID3D11DepthStencilView>,
@@ -231,8 +249,22 @@ impl Cursor {
             self.context
                 .OMSetRenderTargets(None, None::<&ID3D11DepthStencilView>);
         }
-        &self.texture
     }
+}
+
+/// Los píxeles de la imagen que toca el puntero; `None` si queda fuera.
+fn covered(viewport: &D3D11_VIEWPORT, (width, height): (u32, u32)) -> Option<D3D11_BOX> {
+    let (left, top) = (viewport.TopLeftX, viewport.TopLeftY);
+    // La conversión a entero deja en 0 lo que se sale por arriba o por la izquierda.
+    let area = D3D11_BOX {
+        left: left.floor() as u32,
+        top: top.floor() as u32,
+        front: 0,
+        right: ((left + viewport.Width).ceil() as u32).min(width),
+        bottom: ((top + viewport.Height).ceil() as u32).min(height),
+        back: 1,
+    };
+    (area.left < area.right && area.top < area.bottom).then_some(area)
 }
 
 fn texture(
@@ -307,4 +339,33 @@ fn compile(entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
 
 fn bytes(blob: &ID3DBlob) -> &[u8] {
     unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copia_solo_lo_que_tapa_el_puntero() {
+        let area = |x, y, side| {
+            let viewport = D3D11_VIEWPORT {
+                TopLeftX: x,
+                TopLeftY: y,
+                Width: side,
+                Height: side,
+                MinDepth: 0.,
+                MaxDepth: 1.,
+            };
+            covered(&viewport, (1920, 1080)).map(|a| (a.left, a.top, a.right, a.bottom))
+        };
+        assert_eq!(area(400., 300., 32.), Some((400, 300, 432, 332)));
+        // Con la imagen reducida, el borde cae entre dos píxeles.
+        assert_eq!(area(10.5, 20.25, 21.5), Some((10, 20, 32, 42)));
+        // A medias fuera de la pantalla.
+        assert_eq!(area(-9., -5., 32.), Some((0, 0, 23, 27)));
+        assert_eq!(area(1913., 1069., 32.), Some((1913, 1069, 1920, 1080)));
+        // Del todo fuera, como cuando está en otra pantalla.
+        assert_eq!(area(-40., 5., 32.), None);
+        assert_eq!(area(5000., 10., 32.), None);
+    }
 }

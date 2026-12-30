@@ -18,56 +18,17 @@ pub(super) const LICENSE_PAGE: &str = "https://cutreplay.cl/licencia/";
 /// Formulario para reportar un problema; Cut agrega su versión en `?v=`.
 pub(super) const REPORT_PAGE: &str = "https://cutreplay.cl/reportar/";
 
-const ITEMS: [(&str, Label, Label); 6] = [
-    (
-        "globe",
-        text("Cut en inglés", "Cut in English"),
-        text(
-            "Ahora puedes usar Cut en español o en inglés. Cut elige uno según el idioma de Windows, y lo cambias cuando quieras en Ajustes › General.",
-            "You can now use Cut in English or Spanish. Cut picks one based on your Windows language, and you can change it anytime in Settings › General.",
-        ),
+const ITEMS: [(&str, Label, Label); 1] = [(
+    "pointer",
+    text(
+        "Más gráfica para tu juego",
+        "More graphics power for your game",
     ),
-    (
-        "chevr",
-        text("De un clip a otro", "From one clip to the next"),
-        text(
-            "Con un clip o un pantallazo abierto, pasa al anterior o al siguiente con las flechas del teclado o los botones de los lados. Para retroceder o avanzar 5 segundos en el video, usa Mayús y las flechas.",
-            "With a clip or screenshot open, go to the previous or next one with the arrow keys or the buttons on the sides. To jump back or forward 5 seconds in the video, use Shift and the arrows.",
-        ),
+    text(
+        "Si el puntero está a la vista, como en League of Legends, Cut ahora usa menos gráfica al grabar la pantalla. El video se ve igual.",
+        "When the pointer is visible, as in League of Legends, Cut now uses less of your graphics card while recording the screen. The video looks the same.",
     ),
-    (
-        "sound",
-        text("Un sonido para cada cosa", "A sound for each type of save"),
-        text(
-            "Los clips, los clips cortos y los pantallazos ahora suenan distinto, para que sepas qué guardaste sin salir del juego. Puedes apagar los sonidos en Ajustes › Grabación.",
-            "Clips, short clips, and screenshots now sound different, so you know what you saved without leaving the game. You can turn the sounds off in Settings › Recording.",
-        ),
-    ),
-    (
-        "pointer",
-        text("Sin clics en el fondo", "No clicks in the background"),
-        text(
-            "Corregimos un error de la Biblioteca que dejaba usar los botones de atrás, como Ordenar, mientras veías un clip o un pantallazo.",
-            "We fixed a Library bug that let you use the buttons behind, like Sort, while viewing a clip or screenshot.",
-        ),
-    ),
-    (
-        "alert",
-        text("Avisos más claros", "Clearer notices"),
-        text(
-            "Si un clip está dañado o ya no está en su carpeta, la Biblioteca te lo dice en vez de mostrarlo en negro. Los avisos de abajo se quitan solos después de unos segundos.",
-            "If a clip is damaged or no longer in its folder, the Library tells you instead of showing a black screen. The notices at the bottom go away on their own after a few seconds.",
-        ),
-    ),
-    (
-        "external",
-        text("Cut tiene nueva dirección", "Cut has a new address"),
-        text(
-            "La página ahora es cutreplay.cl, y los enlaces de la app te llevan ahí.",
-            "The website is now cutreplay.cl, and the links in the app take you there.",
-        ),
-    ),
-];
+)];
 
 impl Studio {
     /// Decorative band: 3 × 32 tiles that echo the shark mosaic.
