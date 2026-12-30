@@ -6,7 +6,7 @@ use super::{
     theme::{self, Theme, px},
     widgets::{self, cta, ghost, icon, mark},
 };
-use crate::lang::{Label, same, text};
+use crate::lang::{Label, text};
 use gpui::{prelude::*, *};
 use std::time::Duration;
 
@@ -38,40 +38,13 @@ struct Step {
     art: fn(&Theme) -> Div,
 }
 
-const STEPS: [Step; 6] = [
+const STEPS: [Step; 2] = [
     Step {
-        name: text("Idioma", "Language"),
-        title: text("Cut en inglés", "Cut in English"),
+        name: text("Música", "Music"),
+        title: text("Tu música suena bien", "Your music sounds right"),
         body: text(
-            "Ahora puedes usar Cut en español o en inglés. Cut elige uno según el idioma de Windows, y lo cambias cuando quieras en Ajustes › General.",
-            "You can now use Cut in English or Spanish. Cut picks one based on your Windows language, and you can change it anytime in Settings › General.",
-        ),
-        action: text("Elegir el idioma", "Choose language"),
-        go: Go::Show("set-language"),
-        art: |th| {
-            let english = crate::lang::english();
-            let mark = |on| {
-                if on {
-                    text("En uso", "In use")
-                } else {
-                    same("")
-                }
-            };
-            rows(
-                th,
-                &[
-                    ("globe", same("Español"), mark(!english), !english),
-                    ("globe", same("English"), mark(english), english),
-                ],
-            )
-        },
-    },
-    Step {
-        name: text("Flechas", "Arrows"),
-        title: text("De un clip a otro", "From one clip to the next"),
-        body: text(
-            "Con un clip o un pantallazo abierto, pasa al anterior o al siguiente con las flechas del teclado o los botones de los lados. Para retroceder o avanzar 5 segundos en el video, usa Mayús y las flechas.",
-            "With a clip or screenshot open, go to the previous or next one with the arrow keys or the buttons on the sides. To jump back or forward 5 seconds in the video, use Shift and the arrows.",
+            "Corregimos un fallo del Editor que hacía sonar a tirones los MP3 que agregabas, también en el video exportado.",
+            "We fixed an Editor bug that made the MP3s you added sound choppy, in the exported video too.",
         ),
         action: text("Ir a la Biblioteca", "Go to Library"),
         go: Go::To(Tab::Library),
@@ -80,79 +53,15 @@ const STEPS: [Step; 6] = [
                 th,
                 &[
                     (
-                        "chevl",
-                        text("Flecha izquierda", "Left arrow"),
-                        text("El clip anterior", "The previous clip"),
-                        false,
-                    ),
-                    (
-                        "chevr",
-                        text("Flecha derecha", "Right arrow"),
-                        text("El clip siguiente", "The next clip"),
+                        "sound",
+                        text("Tu MP3", "Your MP3"),
+                        text("Suena seguido", "Plays smoothly"),
                         true,
                     ),
-                ],
-            )
-        },
-    },
-    Step {
-        name: text("Sonidos", "Sounds"),
-        title: text("Un sonido para cada cosa", "A sound for each type of save"),
-        body: text(
-            "Los clips, los clips cortos y los pantallazos ahora suenan distinto, para que sepas qué guardaste sin salir del juego. Puedes apagar los sonidos en Ajustes › Grabación.",
-            "Clips, short clips, and screenshots now sound different, so you know what you saved without leaving the game. You can turn the sounds off in Settings › Recording.",
-        ),
-        action: text("Ver la opción", "See the option"),
-        go: Go::Show("set-sound"),
-        art: |th| {
-            rows(
-                th,
-                &[
                     (
                         "film",
-                        same("Clip"),
-                        text("El de siempre", "Same as before"),
-                        false,
-                    ),
-                    (
-                        "clock",
-                        text("Clip corto", "Short clip"),
-                        text("Sonido nuevo", "New sound"),
-                        true,
-                    ),
-                    (
-                        "camera",
-                        text("Pantallazo", "Screenshot"),
-                        text("Sonido nuevo", "New sound"),
-                        true,
-                    ),
-                ],
-            )
-        },
-    },
-    Step {
-        name: text("Biblioteca", "Library"),
-        title: text("Sin clics en el fondo", "No clicks in the background"),
-        body: text(
-            "Corregimos un error de la Biblioteca que dejaba usar los botones de atrás, como Ordenar, mientras veías un clip o un pantallazo.",
-            "We fixed a Library bug that let you use the buttons behind, like Sort, while viewing a clip or screenshot.",
-        ),
-        action: text("Ir a la Biblioteca", "Go to Library"),
-        go: Go::To(Tab::Library),
-        art: |th| {
-            rows(
-                th,
-                &[
-                    (
-                        "play",
-                        text("Ves un clip", "You're watching a clip"),
-                        text("Sus controles responden", "Its controls respond"),
-                        true,
-                    ),
-                    (
-                        "sliders",
-                        text("El fondo", "The background"),
-                        text("Espera a que lo cierres", "Waits until you close it"),
+                        text("Al exportar", "When you export"),
+                        text("También", "There too"),
                         false,
                     ),
                 ],
@@ -160,57 +69,31 @@ const STEPS: [Step; 6] = [
         },
     },
     Step {
-        name: text("Avisos", "Notices"),
-        title: text("Avisos más claros", "Clearer notices"),
-        body: text(
-            "Si un clip está dañado o ya no está en su carpeta, la Biblioteca te lo dice en vez de mostrarlo en negro. Los avisos de abajo se quitan solos después de unos segundos.",
-            "If a clip is damaged or no longer in its folder, the Library tells you instead of showing a black screen. The notices at the bottom go away on their own after a few seconds.",
+        name: text("Rendimiento", "Performance"),
+        title: text(
+            "Más gráfica para tu juego",
+            "More graphics power for your game",
         ),
-        action: text("Ir a la Biblioteca", "Go to Library"),
-        go: Go::To(Tab::Library),
+        body: text(
+            "Si el puntero está a la vista, como en League of Legends, Cut ahora usa menos gráfica al grabar la pantalla. El video se ve igual.",
+            "When the pointer is visible, as in League of Legends, Cut now uses less of your graphics card while recording the screen. The video looks the same.",
+        ),
+        action: text("Ver cuánto usa Cut", "See what Cut uses"),
+        go: Go::Show("set-telemetry"),
         art: |th| {
             rows(
                 th,
                 &[
                     (
-                        "alert",
-                        text("Un clip dañado", "A damaged clip"),
-                        text("Te dice qué pasó", "Tells you what happened"),
+                        "pointer",
+                        text("Puntero a la vista", "Visible pointer"),
+                        text("Usa menos gráfica", "Uses less graphics"),
                         true,
                     ),
                     (
-                        "clock",
-                        text("Un aviso", "A notice"),
-                        text("Se quita solo", "Goes away on its own"),
-                        false,
-                    ),
-                ],
-            )
-        },
-    },
-    Step {
-        name: same("Web"),
-        title: text("Cut tiene nueva dirección", "Cut has a new address"),
-        body: text(
-            "La página ahora es cutreplay.cl, y los enlaces de la app te llevan ahí.",
-            "The website is now cutreplay.cl, and the links in the app take you there.",
-        ),
-        action: text("Abrir Más", "Open More"),
-        go: Go::More,
-        art: |th| {
-            rows(
-                th,
-                &[
-                    (
-                        "globe",
-                        text("Página web", "Website"),
-                        same("cutreplay.cl"),
-                        true,
-                    ),
-                    (
-                        "flag",
-                        text("Reportar un problema", "Report a problem"),
-                        text("También ahí", "There too"),
+                        "film",
+                        text("Tus clips", "Your clips"),
+                        text("Se ven igual", "Look the same"),
                         false,
                     ),
                 ],

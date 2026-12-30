@@ -850,10 +850,12 @@ fn record_frames(
                         return Ok(nv12.stretch(frame, &input.texture, input.index)?);
                     };
                     bgra.stretch(frame, target, 0)?;
-                    let image = cursor.map_or(&**target, |cursor| cursor.render(target));
-                    **shown = Some(image.clone());
+                    if let Some(cursor) = cursor {
+                        cursor.render();
+                    }
+                    **shown = Some(target.clone());
                     nv12.stretch_texture(
-                        &painter.paint(image),
+                        &painter.paint(target),
                         config.width,
                         config.height,
                         &input.texture,

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.1
+
+- **Tu música suena bien.** Corregimos un fallo del Editor que hacía sonar a tirones los MP3 que agregabas, también en el video exportado.
+- **Más gráfica para tu juego.** Si el puntero está a la vista, como en League of Legends, Cut ahora usa menos gráfica al grabar la pantalla. El video se ve igual.
+
 ## 2.0.0
 
 - **Cut en inglés.** Ahora puedes usar Cut en español o en inglés. Cut elige uno según el idioma de Windows, y lo cambias cuando quieras en Ajustes › General.

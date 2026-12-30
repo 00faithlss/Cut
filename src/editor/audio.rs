@@ -36,6 +36,12 @@ enum Decoder {
         reader: IMFSourceReader,
         stream: u32,
         channels: usize,
+        /// Windows salta mal dentro de un MP3: solo se lee seguido o desde el principio.
+        mp3: bool,
+        /// El último bloque leído y la muestra en la que empieza.
+        block: Vec<i16>,
+        at: i64,
+        ended: bool,
     },
 }
 
@@ -65,12 +71,16 @@ impl Lane {
                 *rate,
             ),
             Source::Stream(stream) => {
-                let (reader, rate, channels) = open_stream(path, *stream)?;
+                let (reader, rate, channels, mp3) = open_stream(path, *stream)?;
                 (
                     Decoder::Stream {
                         reader,
                         stream: *stream,
                         channels,
+                        mp3,
+                        block: Vec::new(),
+                        at: 0,
+                        ended: false,
                     },
                     rate,
                 )
@@ -172,11 +182,33 @@ impl Decoder {
                 reader,
                 stream,
                 channels,
+                mp3,
+                block,
+                at,
+                ended,
             } => {
-                let begin = (from as f64 / f64::from(rate) - 0.1).max(0.);
-                let position = PROPVARIANT::from((begin * 1e7) as i64);
-                unsafe { reader.SetCurrentPosition(&GUID::zeroed(), &position)? };
+                let after = |block: &[i16], at: i64| at + (block.len() / *channels) as i64;
+                // Cada salto deja un corte, así que se sigue leyendo mientras se pueda.
+                let far = !*mp3 && from > after(block, *at) + i64::from(rate);
+                let mut jumped = from < *at || far;
+                if jumped {
+                    let begin = if *mp3 {
+                        0.
+                    } else {
+                        (from as f64 / f64::from(rate) - 0.1).max(0.)
+                    };
+                    let position = PROPVARIANT::from((begin * 1e7) as i64);
+                    unsafe { reader.SetCurrentPosition(&GUID::zeroed(), &position)? };
+                    block.clear();
+                    *at = 0;
+                    *ended = false;
+                }
                 loop {
+                    put(block, *channels, *at, from, out);
+                    let expected = after(block, *at);
+                    if *ended || expected >= to {
+                        break;
+                    }
                     let (mut flags, mut time, mut sample) = (0u32, 0i64, None);
                     unsafe {
                         reader.ReadSample(
@@ -188,12 +220,19 @@ impl Decoder {
                             Some(&mut sample),
                         )?;
                     }
-                    let at = place(time as f64 / 1e7);
+                    *ended = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0;
+                    block.clear();
+                    *at = expected;
                     if let Some(sample) = sample {
-                        put(&samples_of(&sample)?, *channels, at, from, out);
-                    }
-                    if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || at >= to {
-                        break;
+                        *block = samples_of(&sample)?;
+                        // La marca de tiempo solo manda tras un salto o si falta sonido. En
+                        // un MP3 es aproximada: los bloques van uno detrás del otro.
+                        let marked = place(time as f64 / 1e7);
+                        let gap = (marked - expected).abs() > i64::from(rate) / 20;
+                        if !*mp3 && (jumped || gap) {
+                            *at = marked;
+                        }
+                        jumped = false;
                     }
                 }
             }
@@ -302,11 +341,13 @@ fn samples_of(sample: &IMFSample) -> Result<Vec<i16>> {
     }
 }
 
-fn open_stream(path: &Path, stream: u32) -> Result<(IMFSourceReader, u32, usize)> {
+fn open_stream(path: &Path, stream: u32) -> Result<(IMFSourceReader, u32, usize, bool)> {
     unsafe {
         let reader = clip::open_reader(path, None)?;
         reader.SetStreamSelection(clip::ALL, false)?;
         reader.SetStreamSelection(stream, true)?;
+        let native = reader.GetNativeMediaType(stream, 0)?;
+        let mp3 = native.GetGUID(&MF_MT_SUBTYPE)? == MFAudioFormat_MP3;
         let wanted = MFCreateMediaType()?;
         wanted.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
         wanted.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
@@ -322,7 +363,7 @@ fn open_stream(path: &Path, stream: u32) -> Result<(IMFSourceReader, u32, usize)
             )
             .into());
         }
-        Ok((reader, rate, channels))
+        Ok((reader, rate, channels, mp3))
     }
 }
 
@@ -611,5 +652,89 @@ mod tests {
         put(&[10, -10, 20, -20], 2, 12, 10, &mut out);
         assert_eq!(left(&out), [0, 0, 10]);
         assert_eq!(out[2][1], -10. / 32768.);
+    }
+
+    /// Escribe un tono con el codificador de MP3 de Windows.
+    fn tone(path: &Path, seconds: usize) -> Result<()> {
+        const RATE: u32 = 44_100;
+        clip::start()?;
+        unsafe {
+            let kind = |subtype: &GUID, bytes: u32| -> Result<IMFMediaType> {
+                let kind = MFCreateMediaType()?;
+                kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                kind.SetGUID(&MF_MT_SUBTYPE, subtype)?;
+                kind.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+                kind.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE)?;
+                kind.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bytes)?;
+                Ok(kind)
+            };
+            let writer = MFCreateSinkWriterFromURL(
+                &windows::core::HSTRING::from(path.as_os_str()),
+                None,
+                None,
+            )?;
+            let stream = writer.AddStream(&kind(&MFAudioFormat_MP3, 24_000)?)?;
+            let input = kind(&MFAudioFormat_PCM, RATE * 4)?;
+            input.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+            input.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
+            writer.SetInputMediaType(stream, &input, None)?;
+            writer.BeginWriting()?;
+            for second in 0..seconds {
+                let pcm: Vec<u8> = (0..RATE as usize)
+                    .flat_map(|i| {
+                        let t = (second * RATE as usize + i) as f64 / f64::from(RATE);
+                        let v = ((std::f64::consts::TAU * 440. * t).sin() * 16_000.) as i16;
+                        let [a, b] = v.to_le_bytes();
+                        [a, b, a, b]
+                    })
+                    .collect();
+                let buffer = MFCreateMemoryBuffer(pcm.len() as u32)?;
+                let mut data = std::ptr::null_mut();
+                buffer.Lock(&mut data, None, None)?;
+                std::ptr::copy_nonoverlapping(pcm.as_ptr(), data, pcm.len());
+                buffer.Unlock()?;
+                buffer.SetCurrentLength(pcm.len() as u32)?;
+                let sample = MFCreateSample()?;
+                sample.AddBuffer(&buffer)?;
+                sample.SetSampleTime(second as i64 * 10_000_000)?;
+                sample.SetSampleDuration(10_000_000)?;
+                writer.WriteSample(stream, &sample)?;
+            }
+            writer.Finalize()?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Requiere el codificador de MP3 de Windows"]
+    fn un_mp3_suena_seguido_y_se_repite_igual_al_volver() -> Result<()> {
+        let _com = crate::com::Mta::enter()?;
+        let path = std::env::temp_dir().join(format!("cut-tono-{}.mp3", std::process::id()));
+        tone(&path, 8)?;
+        let track = AudioTrack {
+            name: String::new(),
+            source: Source::Stream(0),
+            channels: 2,
+            kind: clip::Kind::Game,
+            is_mix: true,
+        };
+        let mut lane = Lane::open(&path, &track)?;
+        let seconds = (0..7).map(|n| lane.chunk(n)).collect::<Result<Vec<_>>>()?;
+        let all: Vec<f32> = seconds
+            .iter()
+            .flat_map(|c| c.iter().map(|s| s[0]))
+            .collect();
+        // Un corte o un salto rompe la onda: el tono nunca cambia más de 0,04 por muestra.
+        let jump = all[22_050..]
+            .windows(2)
+            .fold(0f32, |most, w| most.max((w[1] - w[0]).abs()));
+        assert!(jump < 0.04, "salto de {jump}");
+        // Al volver atrás o empezar por la mitad se oye lo mismo.
+        lane.chunks.clear();
+        assert!(lane.chunk(2)? == seconds[2]);
+        assert!(Lane::open(&path, &track)?.chunk(5)? == seconds[5]);
+        drop(lane);
+        std::fs::remove_file(path)?;
+        Ok(())
     }
 }
